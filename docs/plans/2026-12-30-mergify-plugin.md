@@ -773,7 +773,7 @@ git commit -m "feat(application): locate the pull requests of local workspaces"
 ### Task 7a: Application — atomic tracking updates
 **Risk:** high
 
-Approved change to a shared contract. `TrackingStore` had `load` and `save`, so two writers could overwrite each other: a refresh loads, spends seconds on `gh` and Mergify, then saves over a dismiss, a seen mark, a queue request, a fix dispatch or a disconnect made meanwhile. **Task 8's code is already on the branch** (commits `1513692` and `f2a5f39`): this task changes the code as it stands, `markSeen` and `dismiss` included.
+Approved change to a shared contract. `TrackingStore` had `load` and `save`, so two writers could overwrite each other: a refresh loads, spends seconds on `gh` and Mergify, then saves over a dismiss, a seen mark, a queue request, a fix dispatch or a disconnect made meanwhile. **Task 8's code is already on the branch** (commits `8ade213` and `ee50d05`): this task changes the code as it stands, `markSeen` and `dismiss` included.
 
 **Files:**
 - Modify: `src/application/ports.ts`, `src/application/fakes.ts`, `src/application/connection.ts`, `src/application/watch-queue.ts`
@@ -857,7 +857,7 @@ git commit -m "fix: keep Node's own launch errors out of the execFile edge"
 ### Task 8: Application — standings, departures and notifications
 **Risk:** normal
 
-**Already on the branch** as commits `1513692` and `f2a5f39`, with its store writes made atomic by Task 7a. Verify that the tests below exist and the gate passes; change nothing that already meets them.
+**Already on the branch** as commits `8ade213` and `ee50d05`, with its store writes made atomic by Task 7a. Verify that the tests below exist and the gate passes; change nothing that already meets them.
 
 **Files:**
 - Modify: `src/application/watch-queue.ts`
@@ -1862,7 +1862,7 @@ A `quarantine-not-in-plan` answer asked for before `reset()` and arriving after 
 ### Task 20: Orca adapter — workspaces
 **Risk:** normal
 
-**Already on the branch** as commit `cd2cf18`, changed by Task 19a to answer results. Verify that the tests below exist and the gate passes; change nothing that already meets them.
+**Already on the branch** as commit `353d470`, changed by Task 19a to answer results. Verify that the tests below exist and the gate passes; change nothing that already meets them.
 
 **Files:**
 - Create: `src/adapters/orca/workspaces.ts`
