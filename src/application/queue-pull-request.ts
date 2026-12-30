@@ -1,0 +1,68 @@
+import { pullRequestKey, type PullRequestRef } from '../domain/queue.ts'
+import { type Clock, type MergeQueue, type Notifier, ok, type Result, refuse, type TrackingStore, type Workspaces } from './ports.ts'
+
+export type QueueActions = {
+  /** Also requeues: a row that left the queue is asked for again. */
+  queue(key: string): Promise<Result<void>>
+  dequeue(key: string): Promise<Result<void>>
+  queueFocused(): Promise<void>
+  dequeueFocused(): Promise<void>
+}
+
+export function createQueueActions(deps: {
+  mergeQueue: MergeQueue
+  workspaces: Workspaces
+  store: TrackingStore
+  notifier: Notifier
+  clock: Clock
+  refresh: () => Promise<void>
+}): QueueActions {
+  const { mergeQueue, workspaces, store, notifier, clock, refresh } = deps
+
+  /** Asks Mergify about a tracked pull request, then reads back what became of it, whatever the answer. */
+  async function ask(key: string, command: (pullRequest: PullRequestRef) => Promise<Result<void>>): Promise<Result<void>> {
+    const row = (await store.load()).pullRequests[key]
+    if (!row) return refuse('no-pull-request')
+    const result = await command(row.ref)
+    await refresh()
+    return result
+  }
+
+  async function recordRequest(key: string): Promise<void> {
+    await store.update((latest) => {
+      const row = latest.pullRequests[key]
+      if (!row) return latest
+      return { ...latest, pullRequests: { ...latest.pullRequests, [key]: { ...row, standing: { kind: 'requested', at: clock.now() } } } }
+    })
+  }
+
+  function queue(key: string): Promise<Result<void>> {
+    return ask(key, async (pullRequest) => {
+      const result = await mergeQueue.queue(pullRequest)
+      // Before the refresh, which would otherwise not know the pull request is expected in the queue.
+      if (result.ok) await recordRequest(key)
+      return result
+    })
+  }
+
+  function dequeue(key: string): Promise<Result<void>> {
+    return ask(key, (pullRequest) => mergeQueue.dequeue(pullRequest))
+  }
+
+  async function actOnFocused(act: (key: string) => Promise<Result<void>>): Promise<Result<PullRequestRef>> {
+    const workspace = await workspaces.focused()
+    if (!workspace) return refuse('no-workspace')
+    // By branch too: a departure stays on show after its workspace has moved to another branch.
+    const row = Object.values((await store.load()).pullRequests).find((r) => r.workspaceId === workspace.id && r.branch === workspace.branch)
+    if (!row) return refuse('no-pull-request')
+    const result = await act(pullRequestKey(row.ref))
+    return result.ok ? ok(row.ref) : result
+  }
+
+  return {
+    queue,
+    dequeue,
+    queueFocused: async () => notifier.notify({ kind: 'command', command: 'queue', result: await actOnFocused(queue) }),
+    dequeueFocused: async () => notifier.notify({ kind: 'command', command: 'dequeue', result: await actOnFocused(dequeue) })
+  }
+}

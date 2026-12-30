@@ -8,6 +8,7 @@ import { createQueueWatch } from './watch-queue.ts'
 export const repo = { owner: 'acme', name: 'api' }
 export const ref409 = { repository: repo, number: 409 }
 export const ref412 = { repository: repo, number: 412 }
+export const ref418 = { repository: repo, number: 418 }
 const project: LocalProject = { id: 'p-api', name: 'api', path: '/work/api' }
 
 function workspace(number: number, path: string, branch: string): LocalWorkspace {
@@ -55,6 +56,7 @@ const queued415 = row(415, 'feat/export-csv', { kind: 'queued', entry: { number:
 
 export const stored412 = tracking(row(412, 'fix/cache-eviction', { kind: 'not-queued' }))
 export const stored412Queued = tracking(queued412)
+export const stored418Ready = tracking(row(418, 'chore/bump-deps', { kind: 'not-queued' }))
 export const stored412Left = tracking(left412)
 export const stored412LeftAnd415Queued = tracking(left412, queued415)
 export const stored409Queued = tracking(queued409)
