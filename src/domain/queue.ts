@@ -23,10 +23,14 @@ export type QueueStanding =
 /** A standing that has to do with the queue: on its way in, in it, or on show after leaving it. */
 export type QueueStay = Exclude<QueueStanding, { kind: 'not-queued' | 'merged' }>
 /** Where an open pull request is on its way through the queue. */
-export type PullRequestPhase = QueueStay['kind'] | 'ready' | 'draft'
-export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; now: number }
+export type PullRequestPhase = QueueStay['kind'] | 'open' | 'draft'
+/** Whether a pull request nobody has queued meets the conditions of the queue. */
+export type QueueReadiness = 'ready' | 'waiting'
+/** `isUnqueued`: whether Mergify lists it as one nobody has asked to queue; null when that is not known. */
+export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; isUnqueued: boolean | null; now: number }
 export type QueueTransition = { key: string; kind: 'merged' } | { key: string; kind: 'left'; reason: string | null }
 
+/** How long Mergify may take to act on a request; one that waits for the conditions of the queue can take any time. */
 const QUEUE_REQUEST_GRACE_MS = 300_000
 
 export function repositoryKey(r: RepositoryRef): string {
@@ -47,12 +51,21 @@ export function awaitsDeparture({ kind }: QueueStanding): boolean {
   return kind === 'queued' || kind === 'requested'
 }
 
+function isRecent({ at }: { at: number }, now: number): boolean {
+  return now - at < QUEUE_REQUEST_GRACE_MS
+}
+
+/** Whether news is to be expected soon. A request that has waited longer than Mergify takes waits for conditions, maybe for days. */
+export function isMoving(standing: QueueStanding, now: number): boolean {
+  return standing.kind === 'queued' || (standing.kind === 'requested' && isRecent(standing, now))
+}
+
 export function hasStay(standing: QueueStanding): standing is QueueStay {
   return awaitsDeparture(standing) || standing.kind === 'left'
 }
 
 export function nextStanding(previous: QueueStanding, seen: QueueObservation): QueueStanding {
-  const { entry, departure, state, now } = seen
+  const { entry, departure, state, isUnqueued, now } = seen
   if (entry) return { kind: 'queued', entry }
   // A departure from before the request belongs to an earlier stay in the queue.
   if (departure && !(previous.kind === 'requested' && departure.at < previous.at)) {
@@ -64,7 +77,8 @@ export function nextStanding(previous: QueueStanding, seen: QueueObservation): Q
     case 'left':
       return closed ? { kind: 'not-queued' } : previous
     case 'requested':
-      return now - previous.at < QUEUE_REQUEST_GRACE_MS ? previous : { kind: 'not-queued' }
+      if (closed) return { kind: 'not-queued' }
+      return isUnqueued === true && !isRecent(previous, now) ? { kind: 'not-queued' } : previous
     case 'queued':
       return closed ? { kind: 'not-queued' } : { kind: 'left', at: now, checksFailed: false, reason: null, batchId: null, failedChecks: [], seen: false }
     case 'merged':
@@ -91,7 +105,7 @@ export function diffQueue(previous: Record<string, QueueStanding>, next: Record<
 export function phaseOf(state: PullRequestState, standing: QueueStanding): PullRequestPhase | null {
   if (hasStay(standing)) return standing.kind
   if (standing.kind === 'merged') return null
-  if (state === 'open') return 'ready'
+  if (state === 'open') return 'open'
   return state === 'draft' ? 'draft' : null
 }
 

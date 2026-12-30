@@ -18,7 +18,7 @@ const MAX_GH_AT_ONCE = 6
 const GH_NOT_LOGGED_IN_EXIT = 4
 const TOKEN_ARGS = ['auth', 'token', '--api-url', 'https://api.mergify.com']
 const REPOSITORY_ARGS = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
-const PULL_REQUEST_ARGS = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url,title,updatedAt,statusCheckRollup']
+const PULL_REQUEST_ARGS = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url,title,updatedAt,statusCheckRollup,baseRefName']
 // What gh says, with exit 1, when there is nothing to find. Any other failure says nothing either way.
 const NO_PULL_REQUEST = /no pull requests? found/i
 const NO_GITHUB_REPOSITORY = /not a git repository|no git remotes found|none of the git remotes/i
@@ -32,6 +32,7 @@ type WirePullRequest = {
   url: string
   title?: string
   updatedAt?: string
+  baseRefName?: string
   statusCheckRollup?: unknown
 }
 type WireCheckRun = { name: string; workflowName?: string | null; status: string; conclusion?: string | null; startedAt?: string | null }
@@ -51,6 +52,7 @@ const isPullRequest = shape<WirePullRequest>({
   url: isString,
   title: optional(isString),
   updatedAt: optional(isString),
+  baseRefName: optional(isString),
   // Judged by itself: checks that are not understood must not cost the pull request.
   statusCheckRollup: (value): value is unknown => true
 })
@@ -118,8 +120,8 @@ function tallyOf(rollup: unknown): ChecksTally | null {
 
 function toPullRequest(json: unknown): LocatedPullRequest | null {
   if (!isPullRequest(json)) return null
-  const { number, headRefName, url, title = '', updatedAt, statusCheckRollup } = json
-  return { number, state: stateOf(json), headBranch: headRefName, url, title, updatedAt: timeOf(updatedAt), checks: tallyOf(statusCheckRollup) }
+  const { number, headRefName, url, title = '', updatedAt, statusCheckRollup, baseRefName = null } = json
+  return { number, state: stateOf(json), headBranch: headRefName, url, title, updatedAt: timeOf(updatedAt), checks: tallyOf(statusCheckRollup), base: baseRefName }
 }
 
 /** Runs at most `limit` tasks at once, the others in the order they came. */

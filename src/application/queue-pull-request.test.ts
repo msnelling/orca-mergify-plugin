@@ -1,14 +1,15 @@
 import { assert, test } from 'orca/testing'
 
 import type { RepositoryRef } from '../domain/queue.ts'
-import { fakeClock, fakeCredentials, fakeMergeQueue, fakeStore, fakeWorkspaces } from './fakes.ts'
+import { fakeClock, fakeCredentials, fakeLocator, fakeMergeQueue, fakeStore, fakeWorkspaces } from './fakes.ts'
 import { type Credentials, EMPTY_TRACKING, type LocalWorkspace, type MergeQueue, ok, type Result, refuse, type TrackingState } from './ports.ts'
 import { createQueueActions } from './queue-pull-request.ts'
-import { harness, ref409, ref412, ref418, repo, stored409Left, stored409Queued, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
+import { harness, openPullRequest, ref409, ref412, ref418, repo, stored409Left, stored409Queued, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
 
 function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; focusedRefusal?: Result<never>; queue?: MergeQueue['queue'] } = {}) {
   const mergeQueue = fakeMergeQueue()
   const workspaces = fakeWorkspaces()
+  const locator = fakeLocator()
   const store = fakeStore(tracking)
   const credentials = fakeCredentials('mut_test_0000')
   const clock = fakeClock()
@@ -19,13 +20,14 @@ function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; 
     credentials,
     mergeQueue,
     workspaces,
+    locator,
     store,
     clock,
     refresh: async (repository) => {
       refreshed.push(repository)
     }
   })
-  return { actions, credentials, mergeQueue, store, clock, refreshed }
+  return { actions, locator, credentials, mergeQueue, store, clock, refreshed }
 }
 
 test('queue asks Mergify, records the pending request, and refreshes', async () => {
@@ -52,8 +54,8 @@ test('a request the store saves later keeps the time it was made', async () => {
 
 test('queueing on an idle repository brings its next read to the active interval', async () => {
   const h = harness({ tracking: stored418Ready })
-  const { credentials, mergeQueue, workspaces, store, clock, watch } = h
-  const actions = createQueueActions({ credentials, mergeQueue, workspaces, store, clock, refresh: (repository) => watch.refresh({ repository }) })
+  const { credentials, mergeQueue, workspaces, locator, store, clock, watch } = h
+  const actions = createQueueActions({ credentials, mergeQueue, workspaces, locator, store, clock, refresh: (repository) => watch.refresh({ repository }) })
   await watch.refresh()
   assert.equal(watch.nextDelayMs(), 300_000)
   await actions.queue('acme/api#418')
@@ -75,8 +77,8 @@ test("a refusal is relayed with Mergify's code, changes nothing, and still refre
 
 test('a departed row dismissed while Mergify is asked is tracked again once the request is accepted, even without its workspace', async () => {
   const h = harness({ tracking: stored409Left, workspaces: [] })
-  const { credentials, mergeQueue, workspaces, store, clock, watch } = h
-  const actions = createQueueActions({ credentials, mergeQueue, workspaces, store, clock, refresh: (repository) => watch.refresh({ repository }) })
+  const { credentials, mergeQueue, workspaces, locator, store, clock, watch } = h
+  const actions = createQueueActions({ credentials, mergeQueue, workspaces, locator, store, clock, refresh: (repository) => watch.refresh({ repository }) })
   await watch.restore()
   mergeQueue.queue = async () => {
     await watch.dismiss('acme/api#409')
@@ -143,6 +145,20 @@ test('dequeue asks Mergify and refreshes; it does not invent a standing', async 
 
 test('the focused commands act on the focused workspace and answer its pull request', async () => {
   const m = make(stored418Ready, { focused: ws418 })
+  assert.deepEqual(await m.actions.queueFocused(), ok(ref418))
+})
+
+test('a draft is refused before Mergify is asked, unless it has been marked ready since', async () => {
+  const row = stored418Ready.pullRequests['acme/api#418']
+  assert.ok(row)
+  const m = make({ ...stored418Ready, pullRequests: { 'acme/api#418': { ...row, state: 'draft' } } }, { focused: ws418 })
+  const now = (state: 'draft' | 'open') => async () => ok({ ...openPullRequest(418, 'chore/bump-deps'), state })
+  m.locator.pullRequest = now('draft')
+  assert.deepEqual(await m.actions.queueFocused(), refuse('draft-pull-request'))
+  m.locator.pullRequest = async () => refuse('unavailable')
+  assert.deepEqual(await m.actions.queueFocused(), refuse('unavailable'))
+  assert.equal(m.mergeQueue.calls.length, 0)
+  m.locator.pullRequest = now('open')
   assert.deepEqual(await m.actions.queueFocused(), ok(ref418))
 })
 

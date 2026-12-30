@@ -27,7 +27,7 @@ const urlOf = (number: number) => `https://github.com/acme/api/pull/${number}`
 /** A pull request of the user's, ready to queue unless told otherwise. */
 export function own(number: number, title: string, over: Partial<PullRequestRow> = {}): PullRequestRow {
   return {
-    key: `acme/api#${number}`, number, title, branch: `feat/task-${number}`, url: urlOf(number), projectId: 'p-api', isFocused: false, kind: 'ready',
+    key: `acme/api#${number}`, number, title, branch: `feat/task-${number}`, url: urlOf(number), projectId: 'p-api', isFocused: false, kind: 'open', readiness: 'ready',
     updatedAt: NOW - 10 * MINUTE, checks: { passed: 22, failed: 0, running: 0 }, progress: null, reason: null, tests: [], failedChecks: [], ...over
   }
 }
@@ -76,7 +76,7 @@ const merged = [
 
 export const readyView: RepositoryView = {
   ...emptyView,
-  pullRequests: [own(418, 'Drop the unused queue settings', { isFocused: true }), own(421, 'Paginate the export', { checks: { passed: 9, failed: 2, running: 1 } }), own(422, 'Try the new parser', { kind: 'draft' })],
+  pullRequests: [own(418, 'Drop the unused queue settings', { isFocused: true }), own(421, 'Paginate the export', { readiness: 'waiting', checks: { passed: 9, failed: 2, running: 1 } }), own(422, 'Try the new parser', { kind: 'draft' })],
   merged,
   tests: { isLoaded: true, note: null, rows: tests }
 }

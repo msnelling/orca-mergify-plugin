@@ -89,6 +89,8 @@ test('tracks the pull request of each local workspace branch', async () => {
       title: 'Change 412',
       updatedAt: 1_699_999_000_000,
       checks: { passed: 3, failed: 0, running: 1 },
+      base: 'main',
+      readiness: null,
       standing: undefined,
       failedTests: undefined
     }
@@ -1454,4 +1456,43 @@ test('a row takes the facts of the latest lookup, and keeps those it has while g
   h.locator.pullRequest = async () => refuse('unavailable')
   await h.watch.refresh()
   assert.deepEqual(factsOf(), facts)
+})
+
+const listing = (readiness: [number, 'ready' | 'waiting'][], isPartial = false) => async () => ok({ readiness: new Map(readiness), isPartial })
+const readinessOf = (h: ReturnType<typeof harness>) => Object.fromEntries(Object.values(h.store.current().pullRequests).map(({ ref, readiness }) => [ref.number, readiness]))
+
+test('a pull request that is not queued is known to be ready or to wait, by its base branch, in one request for each', async () => {
+  const h = harness({ pullRequests: { 'chore/bump-deps': { ...openPullRequest(418, 'chore/bump-deps'), base: 'release' } } })
+  h.mergeQueue.unqueued = async (_, base) => ok({ readiness: new Map(base === 'main' ? [[412, 'ready' as const]] : [[418, 'waiting' as const]]), isPartial: false })
+  await h.watch.refresh()
+  assert.deepEqual(readinessOf(h), { 412: 'ready', 418: 'waiting' })
+  assert.deepEqual(h.mergeQueue.calls.filter(({ method }) => method === 'unqueued').map(({ args }) => args[1]).sort(), ['main', 'release'])
+})
+
+test('with nothing to know it of, Mergify is not asked; a refusal is no problem, and leaves it unknown', async () => {
+  const h = harness({ workspaces: [ws412], read: ok(readingOf(entry412)) })
+  await h.watch.refresh()
+  assert.ok(!h.mergeQueue.calls.some(({ method }) => method === 'unqueued'))
+  const refused = harness({ workspaces: [ws418] })
+  refused.mergeQueue.unqueued = async () => refuse('rate-limited')
+  await refused.watch.refresh()
+  assert.deepEqual([readinessOf(refused), refused.watch.state().problems], [{ 418: null }, []])
+})
+
+test('a request that waits for the conditions of the queue stays, is read at the idle interval, and ends when Mergify does not know of it', async () => {
+  const h = harness({ workspaces: [ws418] })
+  await h.watch.refresh()
+  await setStanding(h, 'acme/api#418', { kind: 'requested', at: h.clock.now() })
+  const kind = () => h.store.current().pullRequests['acme/api#418']?.standing.kind
+  h.clock.advance(300_000)
+  await h.watch.refresh()
+  assert.deepEqual([kind(), h.watch.nextDelayMs()], ['requested', 300_000])
+  h.mergeQueue.unqueued = listing([], true)
+  h.clock.advance(300_000)
+  await h.watch.refresh()
+  assert.equal(kind(), 'requested')
+  h.mergeQueue.unqueued = listing([[418, 'waiting']])
+  h.clock.advance(300_000)
+  await h.watch.refresh()
+  assert.deepEqual([kind(), readinessOf(h)], ['not-queued', { 418: 'waiting' }])
 })

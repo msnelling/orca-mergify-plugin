@@ -91,11 +91,12 @@ const action = (over: Partial<PullRequestRow>) => card(over).buttons.filter(({ l
 
 test("the focused workspace's pull request comes first, with its title, state, checks and the one thing to do", () => {
   const { text } = draw(fixtures.ready)
-  assert.match(text, /^api \| Queue \| 0 \| Flaky tests \| 3 \| #418 \| Not queued \| Drop the unused queue settings \| Updated 10m ago \| Add to merge queue \| 22 passing \| Merge queue \|/)
+  assert.match(text, /^api \| Queue \| 0 \| Flaky tests \| 3 \| #418 \| Ready \| Drop the unused queue settings \| Updated 10m ago \| Add to merge queue \| 22 passing \| Merge queue \|/)
 })
 
 test('what can be done follows its state', () => {
-  assert.deepEqual(action({ kind: 'ready' }), [['merge', 'Add to merge queue']])
+  assert.deepEqual([action({}), action({ readiness: null })], [[['merge', 'Add to merge queue']], [['merge', 'Add to merge queue']]])
+  assert.deepEqual(card({ readiness: 'waiting' }).buttons.find(({ label }) => label === 'Queue when ready')?.look, 'secondary')
   assert.deepEqual(action({ kind: 'queued', progress: { position: 2, checks: null, estimatedMergeAt: null } }), [['secondary', 'Leave merge queue']])
   assert.deepEqual(action({ kind: 'left' }), [['merge', 'Add back to merge queue']])
   assert.deepEqual([action({ kind: 'draft' }), action({ kind: 'requested' })], [[], []])
@@ -106,7 +107,8 @@ test('its state is said in words, with its place when it is queued', () => {
   for (const [position, words] of [[1, '1st'], [2, '2nd'], [3, '3rd'], [11, '11th'], [12, '12th'], [13, '13th'], [21, '21st']] as const) {
     assert.ok(said({ kind: 'queued', progress: { position, checks: null, estimatedMergeAt: null } }).includes(`${words} in queue`))
   }
-  assert.ok(said({ kind: 'draft' }).includes('Draft') && said({ kind: 'requested' }).includes('Joining queue'))
+  assert.ok(said({ kind: 'draft' }).includes('Draft') && said({ kind: 'requested' }).includes('Joins when ready'))
+  assert.ok(said({}).includes('Ready') && said({ readiness: 'waiting' }).includes('Waiting for conditions') && said({ readiness: null }).includes('Not queued'))
 })
 
 test('what is not known of it is left out: the branch stands in for a title', () => {
@@ -121,7 +123,7 @@ test('the others that are not queued have rows of their own; those that are stan
   assert.match(text, /Your other pull requests \| 1 \| #418 \| Drop the unused queue settings \| Queue/)
   assert.equal(count(text, 'Export reports as CSV'), 1)
   assert.ok(buttons.some(({ label, press }) => label === 'Take #415 out of the merge queue' && 'name' in press && press.name === 'queue.remove'))
-  assert.match(draw(fixtures.ready).text, /#422 \| Try the new parser \| Draft/)
+  assert.match(draw(fixtures.ready).text, /#421 \| Paginate the export \| Queue when ready \| #422 \| Try the new parser \| Draft/)
 })
 
 // The line

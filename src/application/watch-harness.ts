@@ -27,12 +27,12 @@ export const wsNotGitHub: LocalWorkspace = { ...workspace(1, '/work/notes', 'mai
 export const wsGhFails = workspace(409, '/work/api-login', 'fix/login-timeout')
 
 export function openPullRequest(number: number, branch: string): LocatedPullRequest {
-  return { number, state: 'open', headBranch: branch, url: `https://github.com/acme/api/pull/${number}`, title: `Change ${number}`, updatedAt: 1_699_999_000_000, checks: { passed: 3, failed: 0, running: 1 } }
+  return { number, state: 'open', headBranch: branch, url: `https://github.com/acme/api/pull/${number}`, title: `Change ${number}`, updatedAt: 1_699_999_000_000, checks: { passed: 3, failed: 0, running: 1 }, base: 'main' }
 }
 
 function row(number: number, branch: string, standing: QueueStanding): TrackedPullRequest {
   const { headBranch, number: _, ...told } = openPullRequest(number, branch)
-  return { ref: { repository: repo, number }, workspaceId: `identity:ws-${number}`, projectId: project.id, branch: headBranch, ...told, standing, failedTests: [] }
+  return { ref: { repository: repo, number }, workspaceId: `identity:ws-${number}`, projectId: project.id, branch: headBranch, ...told, standing, readiness: null, failedTests: [] }
 }
 
 function tracking(...rows: TrackedPullRequest[]): TrackingState {

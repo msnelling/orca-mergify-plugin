@@ -1,5 +1,5 @@
 import { pullRequestKey, type PullRequestRef, type RepositoryRef } from '../domain/queue.ts'
-import { type Clock, type Credentials, type MergeQueue, ok, type Result, refuse, type TrackedPullRequest, type TrackingStore, type Workspaces } from './ports.ts'
+import { type Clock, type Credentials, type LocalWorkspace, type MergeQueue, ok, type PullRequestLocator, type Result, refuse, type TrackedPullRequest, type TrackingStore, type Workspaces } from './ports.ts'
 import { pullRequestOf } from './workspace-pull-request.ts'
 
 export type QueueActions = {
@@ -20,11 +20,12 @@ export function createQueueActions(deps: {
   credentials: Credentials
   mergeQueue: MergeQueue
   workspaces: Workspaces
+  locator: PullRequestLocator
   store: TrackingStore
   clock: Clock
   refresh: (repository: RepositoryRef) => Promise<void>
 }): QueueActions {
-  const { credentials, mergeQueue, workspaces, store, clock, refresh } = deps
+  const { credentials, mergeQueue, workspaces, locator, store, clock, refresh } = deps
 
   /** Asks Mergify about a tracked pull request, then reads back what became of it, whatever the answer. */
   async function ask(key: string, command: (row: TrackedPullRequest) => Promise<Result<void>>): Promise<Result<void>> {
@@ -65,21 +66,33 @@ export function createQueueActions(deps: {
     return ask(key, ({ ref }) => mergeQueue.dequeue(ref))
   }
 
-  async function actOnFocused(act: (key: string) => Promise<Result<void>>): Promise<Result<PullRequestRef>> {
+  /** What is held may be from before it was marked ready for review, so a draft is asked about again. */
+  async function isNoDraft({ state, branch }: TrackedPullRequest, workspace: LocalWorkspace): Promise<Result<void>> {
+    if (state !== 'draft') return ok(undefined)
+    const now = await locator.pullRequest(workspace.path, branch, { maxAgeMs: 0 })
+    if (!now.ok) return now
+    return now.value?.state === 'draft' ? refuse('draft-pull-request') : ok(undefined)
+  }
+
+  async function actOnFocused(act: (key: string, row: TrackedPullRequest, workspace: LocalWorkspace) => Promise<Result<void>>): Promise<Result<PullRequestRef>> {
     const focused = await workspaces.focused()
     if (!focused.ok) return focused
     const workspace = focused.value
     if (!workspace) return refuse('no-workspace')
     const row = pullRequestOf(workspace, Object.values((await store.load()).pullRequests))
     if (!row) return refuse('no-pull-request')
-    const result = await act(pullRequestKey(row.ref))
+    const result = await act(pullRequestKey(row.ref), row, workspace)
     return result.ok ? ok(row.ref) : result
   }
 
   return {
     queue,
     dequeue,
-    queueFocused: () => actOnFocused(queue),
+    queueFocused: () =>
+      actOnFocused(async (key, row, workspace) => {
+        const allowed = await isNoDraft(row, workspace)
+        return allowed.ok ? queue(key) : allowed
+      }),
     dequeueFocused: () => actOnFocused(dequeue)
   }
 }

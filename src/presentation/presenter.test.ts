@@ -26,7 +26,9 @@ function row(number: number, standing: QueueStanding, prState: PullRequestState 
     title: `Change ${number}`,
     updatedAt: now - number,
     checks: { passed: 3, failed: 0, running: 1 },
+    base: 'main',
     standing,
+    readiness: null,
     failedTests: []
   }
 }
@@ -98,15 +100,15 @@ test('disconnected, the snapshot is that and why, if there is a reason', () => {
 const kinds = (rows: PullRequestRow[]) => rows.map(({ number, kind }) => [number, kind])
 const everyKind = [draft(422), draft(421), open(418), open(417), requested(420), queued(412, 2, null, null), queued(415, 1, null, null), left409b, left409, row(400, { kind: 'merged' }, 'merged'), row(401, { kind: 'not-queued' }, 'closed')]
 
-test('pull requests come as those that left, are queued by position, requested, ready and draft, then by number; one merged or closed is not shown', () => {
+test('pull requests come as those that left, are queued by position, requested, open and draft, then by number; one merged or closed is not shown', () => {
   assert.deepEqual(kinds(shown(state({ rows: everyKind })).pullRequests), [
     [409, 'left'],
     [410, 'left'],
     [415, 'queued'],
     [412, 'queued'],
     [420, 'requested'],
-    [417, 'ready'],
-    [418, 'ready'],
+    [417, 'open'],
+    [418, 'open'],
     [421, 'draft'],
     [422, 'draft']
   ])
@@ -128,7 +130,7 @@ test('a pull request that left does not count as focused once its workspace has 
 
 test('a row tells what GitHub knows of the pull request, and leaves unknown what is not known', () => {
   const unknown = { ...open(417), title: '', updatedAt: null, checks: null }
-  const [first, second] = shown(state({ rows: [open(418), unknown] })).pullRequests
+  const [first, second] = shown(state({ rows: [{ ...open(418), readiness: 'waiting' }, unknown] })).pullRequests
   assert.deepEqual([first.title, first.updatedAt, first.checks], ['', null, null])
   assert.deepEqual(second, {
     key: 'acme/api#418',
@@ -138,7 +140,8 @@ test('a row tells what GitHub knows of the pull request, and leaves unknown what
     url: 'https://github.com/acme/api/pull/418',
     projectId: 'p-api',
     isFocused: false,
-    kind: 'ready',
+    kind: 'open',
+    readiness: 'waiting',
     updatedAt: now - 418,
     checks: { passed: 3, failed: 0, running: 1 },
     progress: null,
@@ -243,7 +246,7 @@ for (const [means, code, program, title, remedy, canRetry] of [
 test('of the repositories that are not on show it tells how long their queue is, and which pull requests are the user\'s', () => {
   const watch = state({ rows: [queued(412, 1, null, null), open(418)] })
   const [api] = snapshotOf(watch, { current: null }).watching
-  assert.deepEqual([api.name, api.pullRequests.map(({ number, kind, isFocused }) => [number, kind, isFocused])], ['acme/api', [[412, 'queued', false], [418, 'ready', false]]])
+  assert.deepEqual([api.name, api.pullRequests.map(({ number, kind, isFocused }) => [number, kind, isFocused])], ['acme/api', [[412, 'queued', false], [418, 'open', false]]])
   assert.equal(api.inLine, 0)
 })
 
@@ -457,7 +460,7 @@ test("every refusal code has its own sentence, and Mergify's detail follows when
   const every: Record<RefusalCode, true> = {
     'not-connected': true, 'credential-rejected': true, 'secrets-unavailable': true, 'invalid-token': true, 'cli-missing': true, 'cli-not-logged-in': true,
     'repository-inaccessible': true, 'no-merge-queue': true, 'already-queued': true, 'queue-requested': true, 'leaving-queue': true, 'not-queueable': true,
-    'not-queued': true, 'pull-request-not-found': true, 'command-restricted': true, 'write-role-required': true, 'configuration-invalid': true,
+    'not-queued': true, 'draft-pull-request': true, 'pull-request-not-found': true, 'command-restricted': true, 'write-role-required': true, 'configuration-invalid': true,
     'quarantine-not-in-plan': true, 'test-engine-not-set-up': true, 'branch-not-tracked': true, 'already-quarantined': true, 'ambiguous-test-name': true,
     'rate-limited': true, 'unavailable': true, 'unexpected-response': true, 'no-pull-request': true, 'no-workspace': true, 'no-project': true,
     'no-default-branch': true, 'duplicate-dispatch': true, 'setup-failed': true, 'brief-too-long': true, 'host-unavailable': true, 'unknown': true

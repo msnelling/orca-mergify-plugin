@@ -68,14 +68,15 @@ function tally({ passed, failed, running }: ChecksTally): Html {
   return html`<p class="tally">${passed > 0 && html`<span>${icon('circle-check', 'good')}${passed} passing</span>`}${failed > 0 && html`<span>${icon('circle-x', 'bad')}${failed} failing</span>`}${running > 0 && html`<span>${icon('circle', 'warn')}${running} running</span>`}</p>`
 }
 
-function standingBadge({ kind, progress }: PullRequestRow): Html {
+function standingBadge({ kind, progress, readiness }: PullRequestRow): Html {
   switch (kind) {
     case 'draft':
       return badge('plain', 'Draft')
-    case 'ready':
-      return badge('plain', 'Not queued')
+    case 'open':
+      if (readiness === null) return badge('plain', 'Not queued')
+      return readiness === 'ready' ? badge('good', 'Ready') : badge('warn', 'Waiting for conditions')
     case 'requested':
-      return badge('warn', 'Joining queue')
+      return badge('warn', 'Joins when ready')
     case 'queued':
       return badge('good', progress ? `${ordinal(progress.position)} in queue` : 'Queued')
     case 'left':
@@ -83,10 +84,11 @@ function standingBadge({ kind, progress }: PullRequestRow): Html {
   }
 }
 
-function mainAction(model: PanelModel, { key, kind }: PullRequestRow, canFix: boolean): Part {
+function mainAction(model: PanelModel, { key, kind, readiness }: PullRequestRow, canFix: boolean): Part {
   switch (kind) {
-    case 'ready':
-      return button(model, 'merge', 'Add to merge queue', queue(key), 'Adding…')
+    case 'open':
+      // Mergify takes the request at any time, and holds it until the conditions are met.
+      return readiness === 'waiting' ? button(model, 'secondary', 'Queue when ready', queue(key), 'Asking…') : button(model, 'merge', 'Add to merge queue', queue(key), 'Adding…')
     case 'left':
       return button(model, canFix ? 'secondary' : 'merge', 'Add back to merge queue', queue(key), 'Adding…')
     case 'queued':
@@ -117,17 +119,19 @@ function card({ model, now }: Shown, row: PullRequestRow): Html {
   </section>`
 }
 
-function stateIcon({ kind, checks }: PullRequestRow): Html {
+function stateIcon({ kind, checks, readiness }: PullRequestRow): Html {
   if (kind === 'draft') return icon('git-pull-request-draft', 'faint')
   if (kind === 'left' || (checks !== null && checks.failed > 0)) return icon('circle-x', 'bad')
-  return checks !== null && checks.running > 0 ? icon('circle', 'warn') : icon('git-pull-request', 'good')
+  if (checks !== null && checks.running > 0) return icon('circle', 'warn')
+  return kind === 'requested' || readiness === 'waiting' ? icon('clock', 'warn') : icon('git-pull-request', 'good')
 }
 
 /** One line for a pull request of the user's: what can be done about it takes the place of its state. */
 function ownRow(model: PanelModel, row: PullRequestRow): Html {
-  const { key, kind, number, title, branch, url } = row
+  const { key, kind, readiness, number, title, branch, url } = row
+  const label = readiness === 'waiting' ? 'Queue when ready' : 'Queue'
   return html`<li id="own ${key}"><div class="row">${stateIcon(row)}${opener(model, key, url, html`<i>#${number}</i> ${title || branch}`)}
-    ${kind === 'ready' ? button(model, 'secondary', 'Queue', queue(key), 'Adding…') : standingBadge(row)}</div>${refusalAt(model, key)}</li>`
+    ${kind === 'open' ? button(model, readiness === 'waiting' ? 'quiet' : 'secondary', label, queue(key), 'Adding…') : standingBadge(row)}</div>${refusalAt(model, key)}</li>`
 }
 
 /** What is not queued yet; those that are stand in the line. */

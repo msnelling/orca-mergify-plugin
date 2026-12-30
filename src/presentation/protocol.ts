@@ -23,7 +23,8 @@ export type QueueProgress = { position: number; checks: { passed: number; total:
 export type ChecksTally = { passed: number; failed: number; running: number }
 /**
  * A pull request of one of the user's workspaces. `isFocused` when that workspace is the focused one. `title` is empty,
- * and `updatedAt` (epoch milliseconds) and `checks` are null, while not known. Only a queued one has `progress`; `reason`
+ * and `updatedAt` (epoch milliseconds) and `checks` are null, while not known. `readiness` says whether an open one meets the conditions of the queue,
+ * as far as Mergify tells. Only a queued one has `progress`; `reason`
  * is why Mergify says one left.
  */
 export type PullRequestRow = {
@@ -34,7 +35,8 @@ export type PullRequestRow = {
   url: string
   projectId: string | null
   isFocused: boolean
-  kind: 'draft' | 'ready' | 'requested' | 'queued' | 'left'
+  kind: 'draft' | 'open' | 'requested' | 'queued' | 'left'
+  readiness: 'ready' | 'waiting' | null
   updatedAt: number | null
   checks: ChecksTally | null
   progress: QueueProgress | null
@@ -60,7 +62,7 @@ export type MergedRow = { number: number; title: string; url: string; author: st
 /** Empty until the tests have been loaded: they never are without being asked for. */
 export type TestsSection = { isLoaded: boolean; note: string | null; rows: TestRow[] }
 /**
- * `pullRequests` are the user's own: the focused one first, then those that left, are queued, requested, ready and draft.
+ * `pullRequests` are the user's own: the focused one first, then those that left, are queued, requested, open and draft.
  * `line` is the whole queue in order. `placeholder` is what to say in place of a queue that has not been read or is not
  * there; an empty `line` without one is an empty queue. `pause` is set while the queue is paused. `merged` holds the latest
  * few, newest first. `tests` is null when there is no queue to go with them.

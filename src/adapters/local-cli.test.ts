@@ -6,7 +6,7 @@ import { answered, type ExecScript, fakeExec } from './fake-exec.ts'
 import { createLocalCli } from './local-cli.ts'
 import { type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
 
-const VIEW_412 = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url,title,updatedAt,statusCheckRollup', '--']
+const VIEW_412 = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url,title,updatedAt,statusCheckRollup,baseRefName', '--']
 const PR_412 = {
   number: 412,
   state: 'OPEN',
@@ -15,6 +15,7 @@ const PR_412 = {
   url: 'https://github.com/acme/api/pull/412',
   title: 'Evict stale cache entries',
   updatedAt: '2026-12-30T09:00:00Z',
+  baseRefName: 'main',
   statusCheckRollup: []
 }
 const REPO = { nameWithOwner: 'acme/api', defaultBranchRef: { name: 'main' } }
@@ -98,7 +99,8 @@ test('a pull request is resolved by branch with its state', async () => {
       url: 'https://github.com/acme/api/pull/412',
       title: 'Evict stale cache entries',
       updatedAt: Date.parse('2026-12-30T09:00:00Z'),
-      checks: { passed: 0, failed: 0, running: 0 }
+      checks: { passed: 0, failed: 0, running: 0 },
+      base: 'main'
     })
   )
   assert.deepEqual(x.exec.calls, [

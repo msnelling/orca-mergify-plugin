@@ -557,3 +557,22 @@ test('a 404 with no error_code means Test Engine is not set up, on every Test En
   ])
     assert.deepEqual(answer, refuse('test-engine-not-set-up', 'Not found'))
 })
+
+const UNQUEUED = '/repos/acme/api/merge-queue/unqueued-pulls'
+const unqueuedPage = (pulls: [number, string][], next?: string) => ({
+  status: 200, body: { pull_requests: pulls.map(([number, state]) => ({ number, state, title: 'x' })) }, headers: next ? { Link: `<${next}>; rel="next"` } : undefined
+})
+
+test('those nobody has queued are read for a base branch, ready or waiting for the conditions', async () => {
+  const c = client([['GET', UNQUEUED, unqueuedPage([[418, 'ready'], [421, 'waiting_for_conditions']])]])
+  assert.deepEqual(await c.api.unqueued(repo, 'release/1 & 2'), ok({ readiness: new Map([[418, 'ready'], [421, 'waiting']]), isPartial: false }))
+  const asked = new URL(c.fetch.calls[0].url).searchParams
+  assert.deepEqual([asked.get('branch'), asked.get('per_page')], ['release/1 & 2', '100'])
+})
+
+test('too many of them to read is said to be so', async () => {
+  const c = client([['GET', UNQUEUED, unqueuedPage([[418, 'ready']], `${API}${UNQUEUED}?cursor=2`)]])
+  const answer = await c.api.unqueued(repo, 'main')
+  assert.ok(answer.ok && answer.value.isPartial)
+  assert.equal(c.fetch.calls.length, 3)
+})

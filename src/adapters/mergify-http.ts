@@ -4,6 +4,7 @@ import {
   type MergeQueue,
   ok,
   type QueueReading,
+  type UnqueuedPullRequests,
   type RefusalCode,
   refuse,
   type Result,
@@ -12,7 +13,7 @@ import {
 } from '../application/ports.ts'
 import type { DepartureEvent, PullRequestRef, QueueMerge, QueuePlace, RepositoryRef } from '../domain/queue.ts'
 import { type FailureSample, type Health, type Impact, mergeVerdicts, type TestVerdict } from '../domain/test-health.ts'
-import { arrayOf, isBoolean, isHealth, isImpact, isNumber, isObject, isString, nullable, optional, parseJson, shape } from './guards.ts'
+import { arrayOf, isBoolean, isHealth, isImpact, isNumber, isObject, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
 
 export type FetchLike = (
   url: string,
@@ -24,6 +25,7 @@ const API_VERSION = '2026-12-14'
 const TIMEOUT_MS = 20_000
 const DETAIL_LIMIT = 200
 const LOG_PAGE_LIMIT = 5
+const UNQUEUED_PAGE_LIMIT = 3
 const SEARCH_PAGE_ROWS = 100
 const SEARCH_PAGE_SIZE = { per_page: String(SEARCH_PAGE_ROWS) }
 const BACKLOG_PAGE_LIMIT = BACKLOG_LIMIT / SEARCH_PAGE_ROWS
@@ -94,6 +96,7 @@ type WireLeaveEvent = {
     unsuccessful_checks: { name: string }[]
   }
 }
+type WireUnqueued = { pull_requests: { number: number; state: 'ready' | 'waiting_for_conditions' }[] }
 type WireLogs = { events: WireLeaveEvent[] }
 /** One row per test, pipeline and job. */
 type WireTest = {
@@ -146,6 +149,10 @@ const isJournal = shape<WireJournal>({
       )
     })
   )
+})
+
+const isUnqueued = shape<WireUnqueued>({
+  pull_requests: arrayOf(shape<WireUnqueued['pull_requests'][number]>({ number: isNumber, state: oneOf<'ready' | 'waiting_for_conditions'>({ ready: true, waiting_for_conditions: true }) }))
 })
 
 const isLeaveEvent = shape<WireLeaveEvent>({
@@ -445,6 +452,17 @@ export function createMergifyClient(deps: {
     return ok({ pages, truncated: path !== null })
   }
 
+  async function unqueued(repository: RepositoryRef, base: string): Promise<Result<UnqueuedPullRequests>> {
+    const answer = await readPages(`${repositoryPath(repository)}/merge-queue/unqueued-pulls`, isUnqueued, {
+      limit: UNQUEUED_PAGE_LIMIT,
+      query: { branch: base, per_page: '100' }
+    })
+    if (!answer.ok) return answer
+    const { pages, truncated } = answer.value
+    const listed = pages.flatMap(({ pull_requests }) => pull_requests)
+    return ok({ readiness: new Map(listed.map(({ number, state }) => [number, state === 'ready' ? 'ready' : 'waiting'])), isPartial: truncated })
+  }
+
   async function departuresSince(repository: RepositoryRef, since: number): Promise<Result<DepartureEvent[]>> {
     const answer = await readPages(`${repositoryPath(repository)}/logs`, isLogs, {
       limit: LOG_PAGE_LIMIT,
@@ -496,6 +514,7 @@ export function createMergifyClient(deps: {
       return isUser(user.value) ? ok({ login: user.value.login }) : refuse('unexpected-response')
     },
     read,
+    unqueued,
     departuresSince,
     merges,
     queue: (pullRequest) => command(pullRequest, 'queue'),

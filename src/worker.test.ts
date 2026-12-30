@@ -86,6 +86,7 @@ function routes({ queued = [412], merged = [], statusAnswers = 200, userAnswers 
   return [
     ['GET', '/user', { status: userAnswers, body: { login: 'octo-dev' } }],
     ['GET', '/repos/acme/api/merge-queue/status', { status: statusAnswers, get body() { return { batches: [batchOf(queued)], waiting_pull_requests: [] } } }],
+    ['GET', '/repos/acme/api/merge-queue/unqueued-pulls', { status: 200, body: { pull_requests: [{ number: 418, state: 'waiting_for_conditions' }] } }],
     ['GET', '/repos/acme/web/merge-queue/status', { status: 404, body: {} }],
     ['GET', '/repos/acme/api/logs', { status: 200, get body() { return { events: merged.map(mergeEvent) } } }],
     ['GET', JOURNAL, { status: journalAnswers, body: { commits: [journalCommit] } }],
@@ -104,7 +105,7 @@ const commandLine: ExecScript = (file, args, { cwd }) => {
   const branch = args.at(-1) ?? ''
   const number = BRANCHES[branch]
   if (number === undefined) return { exitCode: 1, stdout: '', stderr: 'no pull requests found' }
-  return answered({ number, state: 'OPEN', isDraft: false, headRefName: branch, url: `https://github.com/acme/api/pull/${number}` })
+  return answered({ number, state: 'OPEN', isDraft: false, headRefName: branch, baseRefName: 'main', url: `https://github.com/acme/api/pull/${number}` })
 }
 
 /** What Orca says of the focused workspace. */
@@ -364,7 +365,7 @@ test('a dismissed departure whose workspace is gone is nowhere in the next post,
   await b.settle()
   const timers = b.clock.scheduled.length
   assert.deepEqual(await b.worker.request('departure.dismiss', { pullRequest: 'acme/api#409' }), { ok: true })
-  assert.deepEqual(lastShown(b).pullRequests.map(({ number, kind }) => [number, kind]), [[418, 'ready'], [412, 'queued']])
+  assert.deepEqual(lastShown(b).pullRequests.map(({ number, kind }) => [number, kind]), [[418, 'open'], [412, 'queued']])
   assert.equal(b.clock.scheduled.length, timers + 1)
   assert.equal(b.clock.cancelled, timers)
   await b.worker.deactivate()
@@ -713,5 +714,12 @@ test('Refresh in the panel reads everything again', async () => {
   const before = b.exec.calls.length
   assert.deepEqual(await b.worker.request('state.refresh'), { ok: true })
   assert.ok(b.exec.calls.length > before)
+  await b.worker.deactivate()
+})
+
+test('the panel is told which pull request still waits for the conditions of the queue', async () => {
+  const b = await boot()
+  await b.settle()
+  assert.deepEqual(lastShown(b).pullRequests.map(({ number, kind, readiness }) => [number, kind, readiness]).find(([number]) => number === 418), [418, 'open', 'waiting'])
   await b.worker.deactivate()
 })

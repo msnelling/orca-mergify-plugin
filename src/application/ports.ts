@@ -1,11 +1,11 @@
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
-import type { ChecksTally, DepartureEvent, PullRequestRef, PullRequestState, QueueMerge, QueuePause, QueuePlace, QueueStanding, RepositoryRef } from '../domain/queue.ts'
+import type { ChecksTally, DepartureEvent, PullRequestRef, PullRequestState, QueueMerge, QueuePause, QueuePlace, QueueReadiness, QueueStanding, RepositoryRef } from '../domain/queue.ts'
 import type { FailureSample, TestVerdict } from '../domain/test-health.ts'
 
 export type RefusalCode =
   | 'not-connected' | 'credential-rejected' | 'secrets-unavailable' | 'invalid-token' | 'cli-missing' | 'cli-not-logged-in'
   | 'repository-inaccessible' | 'no-merge-queue' | 'already-queued' | 'queue-requested' | 'leaving-queue' | 'not-queueable'
-  | 'not-queued' | 'pull-request-not-found' | 'command-restricted' | 'write-role-required' | 'configuration-invalid'
+  | 'not-queued' | 'draft-pull-request' | 'pull-request-not-found' | 'command-restricted' | 'write-role-required' | 'configuration-invalid'
   | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked' | 'already-quarantined' | 'ambiguous-test-name'
   | 'rate-limited' | 'unavailable' | 'unexpected-response' | 'no-pull-request' | 'no-workspace' | 'no-project'
   | 'no-default-branch' | 'duplicate-dispatch' | 'setup-failed' | 'brief-too-long' | 'host-unavailable' | 'unknown'
@@ -25,8 +25,8 @@ export function refuse(code: RefusalCode, detail: string | null = null, retryAft
 export type QueueReading = { places: QueuePlace[]; pause: QueuePause | null }
 /** `defaultBranch` is empty when gh reports none. */
 export type LocatedRepository = { repository: RepositoryRef; defaultBranch: string }
-/** What GitHub tells of a pull request that is only for show. While not known, `title` is empty and the others are null. */
-export type PullRequestFacts = { title: string; updatedAt: number | null; checks: ChecksTally | null }
+/** What GitHub tells of a pull request besides its state; `base` is the branch it is to merge into. While not known, `title` is empty and the others are null. */
+export type PullRequestFacts = { title: string; updatedAt: number | null; checks: ChecksTally | null; base: string | null }
 export type LocatedPullRequest = PullRequestFacts & { number: number; state: PullRequestState; headBranch: string; url: string }
 /** `id` is the id Orca lists the workspace under, not its raw id. */
 export type LocalWorkspace = { id: string; projectId: string | null; path: string; branch: string | null }
@@ -40,6 +40,8 @@ export type TrackedPullRequest = PullRequestFacts & {
   url: string
   state: PullRequestState
   standing: QueueStanding
+  /** Null when it is in the queue or asked for, and when Mergify does not say. */
+  readiness: QueueReadiness | null
   /** Null while Mergify has not yet answered which tests failed on departure. */
   failedTests: TestVerdict[] | null
 }
@@ -54,7 +56,10 @@ export type Notice =
   | { kind: 'disconnect-refused'; refusal: Refusal }
 export type PollIntervals = { activeMs: number; idleMs: number }
 
+/** By number, those of a base branch that nobody has queued; `isPartial` when there were too many to read. */
+export type UnqueuedPullRequests = { readiness: Map<number, QueueReadiness>; isPartial: boolean }
 export interface MergeQueue {
+  unqueued(repository: RepositoryRef, base: string): Promise<Result<UnqueuedPullRequests>>
   read(repository: RepositoryRef): Promise<Result<QueueReading>>
   departuresSince(repository: RepositoryRef, since: number): Promise<Result<DepartureEvent[]>>
   /** The latest merges of the queue, newest first. */

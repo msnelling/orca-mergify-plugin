@@ -4,10 +4,12 @@ import {
   type DepartureEvent,
   diffQueue,
   hasStay,
+  isMoving,
   nextStanding,
   type PullRequestState,
   pullRequestKey,
   type QueueEntry,
+  type QueueReadiness,
   type QueueStanding,
   type QueueTransition,
   type RepositoryRef,
@@ -29,6 +31,7 @@ import {
   type PollIntervals,
   type PullRequestLocator,
   type QueueReading,
+  type UnqueuedPullRequests,
   type Refusal,
   refuse,
   type Result,
@@ -93,6 +96,7 @@ type UnansweredBranches = Map<string, string>
 type Readings = Map<string, { queue: QueueReading; repository: RepositoryRef; readAt: number }>
 /** By pull request number, the latest departure of each. */
 type Departures = Map<number, DepartureEvent>
+type Listing = QueueReadiness | false | null
 type Resolution = {
   pullRequests: Rows
   /** By repository key, how far its departures have now been read. */
@@ -319,8 +323,8 @@ export function createQueueWatch(deps: {
       const { number, headBranch: _, ...told } = pullRequest
       const ref = { repository: own.repository, number }
       const key = pullRequestKey(ref)
-      const { standing, failedTests }: Pick<TrackedPullRequest, 'standing' | 'failedTests'> = tracked[key] ?? { standing: { kind: 'not-queued' }, failedTests: [] }
-      found[key] = { ref, workspaceId: id, projectId, branch, ...told, standing, failedTests }
+      const { standing, readiness, failedTests }: Pick<TrackedPullRequest, 'standing' | 'readiness' | 'failedTests'> = tracked[key] ?? { standing: { kind: 'not-queued' }, readiness: null, failedTests: [] }
+      found[key] = { ref, workspaceId: id, projectId, branch, ...told, standing, readiness, failedTests }
     }
     return { found, unanswered }
   }
@@ -384,8 +388,26 @@ export function createQueueWatch(deps: {
     return lookup.value?.number === ref.number ? lookup.value.state : state
   }
 
+  /**
+   * How the pull requests that are not in the queue stand with it: false for one that Mergify does not list as unqueued,
+   * null when that is not known. It costs a request for each branch they are to merge into, and none without any. A
+   * refusal is no problem to report: the queue itself was read.
+   */
+  async function readUnqueued(repository: RepositoryRef, rows: readonly TrackedPullRequest[]): Promise<(row: TrackedPullRequest) => Listing> {
+    const asks = rows.filter(({ state, standing }) => state === 'open' || standing.kind === 'requested')
+    const lists = new Map<string, UnqueuedPullRequests>()
+    for (const base of new Set(asks.flatMap((row) => (row.base === null ? [] : [row.base])))) {
+      const answer = await mergeQueue.unqueued(repository, base)
+      if (answer.ok) lists.set(base, answer.value)
+    }
+    return ({ ref, base }) => {
+      const list = base === null ? undefined : lists.get(base)
+      return list ? (list.readiness.get(ref.number) ?? (list.isPartial ? null : false)) : null
+    }
+  }
+
   /** A row whose fate cannot be learnt keeps its standing until a later refresh can. */
-  async function resolveRow(row: TrackedPullRequest, entry: QueueEntry | null, departures: Departures | null, askGitHub: () => Promise<PullRequestState | null>): Promise<TrackedPullRequest> {
+  async function resolveRow(row: TrackedPullRequest, entry: QueueEntry | null, departures: Departures | null, listing: Listing, askGitHub: () => Promise<PullRequestState | null>): Promise<TrackedPullRequest> {
     const missing = entry === null && awaitsDeparture(row.standing)
     if (missing && departures === null) return row
     const departure = missing ? (departures?.get(row.ref.number) ?? null) : null
@@ -396,7 +418,9 @@ export function createQueueWatch(deps: {
       if (fresh === null) return row
       state = fresh
     }
-    return { ...row, state, standing: nextStanding(row.standing, { entry, departure, state, now: clock.now() }) }
+    const isUnqueued = listing === null ? null : listing !== false
+    const standing = nextStanding(row.standing, { entry, departure, state, isUnqueued, now: clock.now() })
+    return { ...row, state, standing, readiness: standing.kind === 'not-queued' ? listing || null : null }
   }
 
   async function lookUpFailedTests(repository: RepositoryRef, batchId: string | null): Promise<Result<TestVerdict[]>> {
@@ -441,9 +465,10 @@ export function createQueueWatch(deps: {
           record(result.refusal, problems, repository)
         }
       }
+      const listingOf = await readUnqueued(repository, own.flatMap(([, row]) => (queued.has(row.ref.number) ? [] : [row])))
       const resolved: Rows = {}
       for (const [rowKey, row] of own) {
-        resolved[rowKey] = await resolveRow(row, queued.get(row.ref.number) ?? null, departures, () => freshState(row, local, located, problems))
+        resolved[rowKey] = await resolveRow(row, queued.get(row.ref.number) ?? null, departures, listingOf(row), () => freshState(row, local, located, problems))
       }
       const transitions = new Map(diffQueue(standingsOf(Object.fromEntries(own)), standingsOf(resolved)).map((transition) => [transition.key, transition]))
       for (const [rowKey, row] of Object.entries(resolved)) {
@@ -509,7 +534,7 @@ export function createQueueWatch(deps: {
       return applied.tracking
     })
     const now = clock.now()
-    const busy = new Set(Object.values(tracking.pullRequests).flatMap((row) => (awaitsDeparture(row.standing) ? [repositoryKey(row.ref.repository)] : [])))
+    const busy = new Set(Object.values(tracking.pullRequests).flatMap((row) => (isMoving(row.standing, now) ? [repositoryKey(row.ref.repository)] : [])))
     const repositories: Repositories = new Map()
     for (const [key, ref] of covered) {
       const last = previous.get(key)

@@ -2,7 +2,7 @@ import { assert, test } from 'orca/testing'
 import {
   awaitsDeparture,
   diffQueue,
-  hasStay,
+  hasStay, isMoving,
   phaseOf,
   nextStanding,
   parseRepositoryKey,
@@ -20,7 +20,7 @@ const left = (at: number, seen = false): QueueStanding => ({
 const dep = (at: number, merged: boolean) => ({
   number: 412, at, merged, checksFailed: !merged, reason: 'checks failed', batchId: 'b-1', failedChecks: ['ci / test']
 })
-const see = (o: Partial<QueueObservation>): QueueObservation => ({ entry: null, departure: null, state: 'open', now: 10_000, ...o })
+const see = (o: Partial<QueueObservation>): QueueObservation => ({ entry: null, departure: null, state: 'open', isUnqueued: null, now: 10_000, ...o })
 
 test('keys', () => {
   assert.equal(repositoryKey({ owner: 'acme', name: 'api' }), 'acme/api')
@@ -39,8 +39,11 @@ const cases: [string, QueueStanding, QueueObservation, QueueStanding][] = [
   ['merged on GitHub with no event', { kind: 'queued', entry }, see({ state: 'merged' }), { kind: 'merged' }],
   ['a left row stays until closed', left(9, true), see({}), left(9, true)],
   ['a left row goes when closed', left(9), see({ state: 'closed' }), { kind: 'not-queued' }],
-  ['a request waits within the grace period', { kind: 'requested', at: 10_000 - 299_999 }, see({}), { kind: 'requested', at: 10_000 - 299_999 }],
-  ['a request lapses after the grace period', { kind: 'requested', at: 10_000 - 300_000 }, see({}), { kind: 'not-queued' }],
+  ['a request Mergify has yet to act on is not given up', { kind: 'requested', at: 10_000 - 299_999 }, see({ isUnqueued: true }), { kind: 'requested', at: 10_000 - 299_999 }],
+  ['a request Mergify does not know of lapses after that', { kind: 'requested', at: 10_000 - 300_000 }, see({ isUnqueued: true }), { kind: 'not-queued' }],
+  ['a request waits for the conditions of the queue as long as it takes', { kind: 'requested', at: 0 }, see({ isUnqueued: false }), { kind: 'requested', at: 0 }],
+  ['a request is not given up while nobody can tell', { kind: 'requested', at: 0 }, see({}), { kind: 'requested', at: 0 }],
+  ['a request ends when its pull request is closed', { kind: 'requested', at: 9_999 }, see({ state: 'closed' }), { kind: 'not-queued' }],
   ['gone from the queue with no record', { kind: 'queued', entry }, see({}), { kind: 'left', at: 10_000, checksFailed: false, reason: null, batchId: null, failedChecks: [], seen: false }],
   ['gone from the queue and closed', { kind: 'queued', entry }, see({ state: 'closed' }), { kind: 'not-queued' }],
   ['merged stays merged', { kind: 'merged' }, see({}), { kind: 'merged' }],
@@ -73,12 +76,17 @@ test('a queued or requested pull request awaits its departure; one that left sti
   assert.deepEqual(standings.filter(hasStay).map(({ kind }) => kind), ['requested', 'queued', 'left'])
 })
 
-test('without a stay in the queue a pull request is ready or a draft, and nothing once it is merged or closed', () => {
+test('without a stay in the queue a pull request is open or a draft, and nothing once it is merged or closed', () => {
   const states = ['open', 'draft', 'merged', 'closed'] as const
-  assert.deepEqual(states.map((state) => phaseOf(state, { kind: 'not-queued' })), ['ready', 'draft', null, null])
+  assert.deepEqual(states.map((state) => phaseOf(state, { kind: 'not-queued' })), ['open', 'draft', null, null])
 })
 
 test('a stay in the queue tells the phase whatever GitHub says, and a merge ends it', () => {
   const standings: QueueStanding[] = [{ kind: 'requested', at: 1 }, { kind: 'queued', entry }, left(9), { kind: 'merged' }]
   for (const state of ['open', 'draft'] as const) assert.deepEqual(standings.map((standing) => phaseOf(state, standing)), ['requested', 'queued', 'left', null])
+})
+
+test('news is expected of what is queued or was just asked for, not of a request that waits for its conditions', () => {
+  const standings: QueueStanding[] = [{ kind: 'queued', entry }, { kind: 'requested', at: 300_000 }, { kind: 'requested', at: 0 }, { kind: 'not-queued' }, left(9)]
+  assert.deepEqual(standings.map((standing) => isMoving(standing, 300_000)), [true, true, false, false, false])
 })

@@ -50,11 +50,11 @@ test('a departure whose failed tests are not learnt yet survives storage', async
 })
 
 test('what an earlier version stored still loads, its missing facts unknown', async () => {
-  const older = Object.entries(stored409Left.pullRequests).map(([key, { title, updatedAt, checks, ...row }]) => [key, row])
+  const older = Object.entries(stored409Left.pullRequests).map(([key, { title, updatedAt, checks, base, readiness, ...row }]) => [key, row])
   const m = await mountOrca({ storage: { tracking: { ...stored409Left, pullRequests: Object.fromEntries(older) } as never } })
   const loaded = await createTrackingStore(m.orca).load()
   const row = stored409Left.pullRequests['acme/api#409']
-  assert.deepEqual(loaded, { ...stored409Left, pullRequests: { 'acme/api#409': { ...row, title: '', updatedAt: null, checks: null } } })
+  assert.deepEqual(loaded, { ...stored409Left, pullRequests: { 'acme/api#409': { ...row, title: '', updatedAt: null, checks: null, base: null } } })
 })
 
 test('nothing stored is the empty state', async () => {

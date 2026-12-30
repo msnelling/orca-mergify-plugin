@@ -45,7 +45,7 @@ const REASON_LIMIT = 120
 const TOOLTIP_REFRESH = 'Mergify: press to refresh'
 const TRUNCATED_NOTE = 'Not all tests are shown.'
 const NO_TESTS_NOTE = 'None found.'
-const KIND_ORDER: Record<PullRequestPhase, number> = { left: 0, queued: 1, requested: 2, ready: 3, draft: 4 }
+const KIND_ORDER: Record<PullRequestPhase, number> = { left: 0, queued: 1, requested: 2, open: 3, draft: 4 }
 
 const SENTENCES: Record<RefusalCode, string> = {
   'not-connected': 'Mergify is not connected.',
@@ -61,6 +61,7 @@ const SENTENCES: Record<RefusalCode, string> = {
   'leaving-queue': 'This pull request is still leaving the queue.',
   'not-queueable': 'Mergify cannot queue this pull request.',
   'not-queued': 'This pull request is not in the queue.',
+  'draft-pull-request': 'This pull request is a draft. Mark it as ready for review first.',
   'pull-request-not-found': 'Mergify cannot find this pull request.',
   'command-restricted': 'Mergify does not allow you to run this command here.',
   'write-role-required': 'This needs write access to the repository.',
@@ -168,7 +169,7 @@ function checkRows(row: LeftRow, offers: Offers): CheckRow[] {
 }
 
 function pullRequestRow(row: TrackedPullRequest, kind: PullRequestPhase, isFocused: boolean, offers: Offers): PullRequestRow {
-  const { ref, title, branch, url, projectId, updatedAt, checks, standing } = row
+  const { ref, title, branch, url, projectId, updatedAt, checks, standing, readiness } = row
   return {
     key: pullRequestKey(ref),
     number: ref.number,
@@ -178,6 +179,7 @@ function pullRequestRow(row: TrackedPullRequest, kind: PullRequestPhase, isFocus
     projectId,
     isFocused,
     kind,
+    readiness,
     updatedAt,
     checks,
     progress: standing.kind === 'queued' ? progressOf(standing.entry) : null,

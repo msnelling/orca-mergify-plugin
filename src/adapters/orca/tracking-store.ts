@@ -1,7 +1,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { EMPTY_TRACKING, type PullRequestFacts, type TrackedPullRequest, type TrackingState, type TrackingStore } from '../../application/ports.ts'
 import type { FixDispatch, FixTarget } from '../../domain/fix-dispatch.ts'
-import type { ChecksProgress, ChecksTally, PullRequestRef, PullRequestState, QueueEntry, QueueStanding, RepositoryRef } from '../../domain/queue.ts'
+import type { ChecksProgress, ChecksTally, PullRequestRef, PullRequestState, QueueEntry, QueueReadiness, QueueStanding, RepositoryRef } from '../../domain/queue.ts'
 import type { TestVerdict } from '../../domain/test-health.ts'
 import { arrayOf, byKind, isBoolean, isHealth, isImpact, isNumber, isString, literal, nullable, oneOf, optional, recordOf, shape } from '../guards.ts'
 
@@ -59,14 +59,15 @@ export function createTrackingStore(orca: OrcaWorkerApi): TrackingStore {
   }
 }
 
-/** Earlier versions stored a pull request without its facts. */
-type StoredPullRequest = Omit<TrackedPullRequest, keyof PullRequestFacts> & Partial<PullRequestFacts>
+/** What earlier versions did not store. */
+type LaterFields = PullRequestFacts & Pick<TrackedPullRequest, 'readiness'>
+type StoredPullRequest = Omit<TrackedPullRequest, keyof LaterFields> & Partial<LaterFields>
 type StoredState = Omit<TrackingState, 'pullRequests'> & { pullRequests: Record<string, StoredPullRequest> }
 
-const UNKNOWN_FACTS: PullRequestFacts = { title: '', updatedAt: null, checks: null }
+const UNKNOWN: LaterFields = { title: '', updatedAt: null, checks: null, base: null, readiness: null }
 
 function toTracking(stored: StoredState): TrackingState {
-  return { ...stored, pullRequests: Object.fromEntries(Object.entries(stored.pullRequests).map(([key, row]) => [key, { ...UNKNOWN_FACTS, ...row }])) }
+  return { ...stored, pullRequests: Object.fromEntries(Object.entries(stored.pullRequests).map(([key, row]) => [key, { ...UNKNOWN, ...row }])) }
 }
 
 const isRepository = shape<RepositoryRef>({ owner: isString, name: isString })
@@ -115,6 +116,8 @@ const isStoredPullRequest = shape<StoredPullRequest>({
   failedTests: nullable(arrayOf(isVerdict)),
   title: optional(isString),
   updatedAt: optional(nullable(isNumber)),
+  base: optional(nullable(isString)),
+  readiness: optional(nullable(oneOf<QueueReadiness>({ ready: true, waiting: true }))),
   checks: optional(nullable(shape<ChecksTally>({ passed: isNumber, failed: isNumber, running: isNumber })))
 })
 
