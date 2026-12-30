@@ -3,7 +3,7 @@ import { assert, test } from 'orca/testing'
 import { fakeClock, fakeMergeQueue, fakeNotifier, fakeStore, fakeWorkspaces } from './fakes.ts'
 import { EMPTY_TRACKING, type LocalWorkspace, type MergeQueue, ok, refuse, type TrackingState } from './ports.ts'
 import { createQueueActions } from './queue-pull-request.ts'
-import { ref412, ref418, stored409Left, stored412Queued, stored418Ready, ws418 } from './watch-harness.ts'
+import { ref409, ref412, ref418, stored409Left, stored409Queued, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
 
 function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; queue?: MergeQueue['queue'] } = {}) {
   const mergeQueue = fakeMergeQueue()
@@ -85,6 +85,39 @@ test('a departure left behind by another branch is not the focused pull request'
   await m.actions.queueFocused()
   assert.equal(m.mergeQueue.calls.length, 0)
   assert.deepEqual(m.notifier.notices, [{ kind: 'command', command: 'queue', result: refuse('no-pull-request') }])
+})
+
+const ref420 = { ...ref409, number: 420 }
+
+/** The #409 row of `first`, then that of `second` as a newer #420: one workspace and branch, the older first in key order. */
+function with420(first: TrackingState, second: TrackingState): TrackingState {
+  const row = second.pullRequests['acme/api#409']
+  assert.ok(row)
+  return { ...first, pullRequests: { ...first.pullRequests, 'acme/api#420': { ...row, ref: ref420 } } }
+}
+
+test('a departed pull request gives way to a newer one on the same branch', async () => {
+  const m = make(with420(stored409Left, stored409Queued), { focused: ws409 })
+  await m.actions.dequeueFocused()
+  assert.deepEqual(m.mergeQueue.calls, [{ method: 'dequeue', args: [ref420] }])
+})
+
+test('a pull request that has not left the queue wins over a newer departed one', async () => {
+  const m = make(with420(stored409Queued, stored409Left), { focused: ws409 })
+  await m.actions.dequeueFocused()
+  assert.deepEqual(m.mergeQueue.calls, [{ method: 'dequeue', args: [ref409] }])
+})
+
+test('of two departed pull requests on the branch, the newer is requeued', async () => {
+  const m = make(with420(stored409Left, stored409Left), { focused: ws409 })
+  await m.actions.queueFocused()
+  assert.deepEqual(m.mergeQueue.calls, [{ method: 'queue', args: [ref420] }])
+})
+
+test('a departed pull request that is alone on the branch can be requeued', async () => {
+  const m = make(stored409Left, { focused: ws409 })
+  await m.actions.queueFocused()
+  assert.deepEqual(m.mergeQueue.calls, [{ method: 'queue', args: [ref409] }])
 })
 
 test('the focused commands report why they could not act', async () => {

@@ -1,5 +1,5 @@
 import { pullRequestKey, type PullRequestRef } from '../domain/queue.ts'
-import { type Clock, type MergeQueue, type Notifier, ok, type Result, refuse, type TrackingStore, type Workspaces } from './ports.ts'
+import { type Clock, type MergeQueue, type Notifier, ok, type Result, refuse, type TrackedPullRequest, type TrackingStore, type Workspaces } from './ports.ts'
 
 export type QueueActions = {
   /** Also requeues: a row that left the queue is asked for again. */
@@ -7,6 +7,15 @@ export type QueueActions = {
   dequeue(key: string): Promise<Result<void>>
   queueFocused(): Promise<void>
   dequeueFocused(): Promise<void>
+}
+
+/**
+ * Of the rows tracked for one branch, its current pull request: one that has not left the queue over a
+ * departed one, which stays on show after being replaced, and otherwise the newest.
+ */
+function currentPullRequest(rows: TrackedPullRequest[]): TrackedPullRequest | undefined {
+  const departed = ({ standing }: TrackedPullRequest) => Number(standing.kind === 'left')
+  return [...rows].sort((a, b) => departed(a) - departed(b) || b.ref.number - a.ref.number)[0]
 }
 
 export function createQueueActions(deps: {
@@ -53,7 +62,8 @@ export function createQueueActions(deps: {
     const workspace = await workspaces.focused()
     if (!workspace) return refuse('no-workspace')
     // By branch too: a departure stays on show after its workspace has moved to another branch.
-    const row = Object.values((await store.load()).pullRequests).find((r) => r.workspaceId === workspace.id && r.branch === workspace.branch)
+    const rows = Object.values((await store.load()).pullRequests)
+    const row = currentPullRequest(rows.filter((r) => r.workspaceId === workspace.id && r.branch === workspace.branch))
     if (!row) return refuse('no-pull-request')
     const result = await act(pullRequestKey(row.ref))
     return result.ok ? ok(row.ref) : result

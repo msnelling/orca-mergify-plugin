@@ -18,7 +18,7 @@ function workspace(number: number, path: string, branch: string): LocalWorkspace
 export const ws412 = workspace(412, '/work/api-cache', 'fix/cache-eviction')
 export const ws418 = workspace(418, '/work/api-deps', 'chore/bump-deps')
 /** The workspace of the stored #409 rows, whose pull request lookup answers. */
-const ws409 = workspace(409, '/work/api-timeout', 'fix/login-timeout')
+export const ws409 = workspace(409, '/work/api-timeout', 'fix/login-timeout')
 /** Its path is not a GitHub repository. */
 export const wsNotGitHub = workspace(1, '/work/notes', 'main')
 /** `gh` is not logged in for its pull request lookup. */
