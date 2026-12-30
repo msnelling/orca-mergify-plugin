@@ -115,6 +115,43 @@ test('a failed read is not remembered as the empty state', async () => {
   assert.deepEqual(await s.load(), stored409Left)
 })
 
+/** A host holding `stored` whose first `failures` reads are refused; writes work. */
+function mountUnreadable(stored: TrackingState, failures: number) {
+  let reads = 0
+  return mountOrca({
+    storage: { tracking: stored as never },
+    results: {
+      'storage.get': () => {
+        reads += 1
+        if (reads <= failures) throw hostError('unavailable')
+        return { value: stored }
+      }
+    }
+  })
+}
+
+const populated: TrackingState = { ...stored409Left, dispatches: [dispatchLogin] }
+const seenWebAt = (at: number) => (t: TrackingState) => ({ ...t, lastSeenAt: { ...t.lastSeenAt, 'acme/web': at } })
+
+test('an update whose read fails keeps what was stored', async () => {
+  const m = await mountUnreadable(populated, 1)
+  const s = createTrackingStore(m.orca)
+  await s.update(seenWebAt(1))
+  assert.deepEqual(m.host.data().storage.tracking, populated)
+  assert.deepEqual(await s.load(), seenWebAt(1)(populated))
+  assert.deepEqual(m.host.data().storage.tracking, seenWebAt(1)(populated))
+})
+
+test('changes made while storage cannot be read are all applied, in order, once it can', async () => {
+  const m = await mountUnreadable(populated, 2)
+  const s = createTrackingStore(m.orca)
+  await s.update(seenWebAt(2))
+  assert.deepEqual((await s.update(seenWebAt(3))).lastSeenAt, { 'acme/web': 3 })
+  assert.equal(m.host.callsOf('storage.set').length, 0)
+  assert.deepEqual(await s.load(), seenWebAt(3)(populated))
+  assert.deepEqual(m.host.data().storage.tracking, seenWebAt(3)(populated))
+})
+
 test('updates made at once run one after the other, each on the state the last one left', async () => {
   const m = await mountOrca({})
   const s = createTrackingStore(m.orca)

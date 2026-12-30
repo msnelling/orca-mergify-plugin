@@ -35,6 +35,20 @@ test('queue asks Mergify, records the pending request, and refreshes', async () 
   assert.equal(m.refreshes(), 1)
 })
 
+test('a request run again by the store keeps the time it was made', async () => {
+  const m = make(stored418Ready)
+  const requestedAt = m.clock.now()
+  const changes: Parameters<typeof m.store.update>[0][] = []
+  const update = m.store.update
+  m.store.update = (change) => {
+    changes.push(change)
+    return update(change)
+  }
+  await m.actions.queue('acme/api#418')
+  m.clock.advance(60_000)
+  assert.deepEqual(changes[0]?.(stored418Ready).pullRequests['acme/api#418']?.standing, { kind: 'requested', at: requestedAt })
+})
+
 test('requeue is queue on a left row: the left standing gives way to the request', async () => {
   const m = make(stored409Left)
   await m.actions.queue('acme/api#409')

@@ -88,6 +88,7 @@ export interface TrackingStore {
   /**
    * The only way to write. Changes run one at a time, each on the state the previous one left;
    * returns what is now stored. A change that returns the state it was given writes nothing.
+   * A change may run again later, on a newer state, so it takes nothing from the moment it runs.
    */
   update(change: (latest: TrackingState) => TrackingState): Promise<TrackingState>
 }

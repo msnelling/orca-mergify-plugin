@@ -38,10 +38,11 @@ export function createQueueActions(deps: {
   }
 
   async function recordRequest(key: string): Promise<void> {
+    const at = clock.now()
     await store.update((latest) => {
       const row = latest.pullRequests[key]
       if (!row) return latest
-      return { ...latest, pullRequests: { ...latest.pullRequests, [key]: { ...row, standing: { kind: 'requested', at: clock.now() } } } }
+      return { ...latest, pullRequests: { ...latest.pullRequests, [key]: { ...row, standing: { kind: 'requested', at } } } }
     })
   }
 
