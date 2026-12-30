@@ -212,7 +212,8 @@ Behaviour decided here:
   leaves, even if its workspace moves to another branch or is removed.
 - **Failures are not empty answers:** when Orca, `gh` or storage does not answer, the refresh says so,
   saves nothing it could not learn, and retries with a backoff. It never reads silence as "there
-  are no workspaces".
+  are no workspaces". Nor does it read a token it cannot get from Orca's secrets as "not connected":
+  what is stored stays on show with that reason.
 - **Polling:** every 30 s for a repository with a tracked pull request in the queue, every 5 min
   otherwise; both are settings. One status call per repository per tick. Back off on 429 and 5xx.
 - **Quarantine:** always sent with `unquarantine_when_healthy: true` and a reason naming the plugin

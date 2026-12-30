@@ -51,21 +51,21 @@ test('a pasted token is verified with Mergify before it is stored, then a refres
   const { connection, credentials, verifier, refreshes } = make()
   assert.deepEqual(await connection.connectWithToken('  mut_test_0000\n'), ok(undefined))
   assert.deepEqual(verifier.calls.map((c) => c.args), [['mut_test_0000']])
-  assert.equal(await credentials.token(), 'mut_test_0000')
+  assert.deepEqual(await credentials.token(), ok('mut_test_0000'))
   assert.equal(refreshes(), 1)
 })
 
 test('a token Mergify refuses is never stored', async () => {
   const { connection, credentials, refreshes } = make({ verify: async () => refuse('credential-rejected') })
   assert.equal((await connection.connectWithToken('mut_test_0000')).ok, false)
-  assert.equal(await credentials.token(), null)
+  assert.deepEqual(await credentials.token(), ok(null))
   assert.equal(refreshes(), 0)
 })
 
 test('an unverifiable token (Mergify unreachable) is not stored either', async () => {
   const { connection, credentials } = make({ verify: async () => refuse('unavailable') })
   assert.deepEqual(await connection.connectWithToken('mut_test_0000'), refuse('unavailable'))
-  assert.equal(await credentials.token(), null)
+  assert.deepEqual(await credentials.token(), ok(null))
 })
 
 for (const bad of ['', '   ', 'ghp_notmergify', 'mut_', 'mut_has space', 'mut_a\nmut_b']) {
@@ -85,13 +85,13 @@ test('the CLI import goes through the same verification', async () => {
   const { connection, credentials, verifier } = make({ importToken: async () => ok('mut_test_0000') })
   assert.deepEqual(await connection.connectWithCli(), ok(undefined))
   assert.equal(verifier.calls.length, 1)
-  assert.equal(await credentials.token(), 'mut_test_0000')
+  assert.deepEqual(await credentials.token(), ok('mut_test_0000'))
 })
 
 test('a failed CLI import is relayed and stores nothing', async () => {
   const { connection, credentials } = make({ importToken: async () => refuse('cli-not-logged-in') })
   assert.deepEqual(await connection.connectWithCli(), refuse('cli-not-logged-in'))
-  assert.equal(await credentials.token(), null)
+  assert.deepEqual(await credentials.token(), ok(null))
 })
 
 test('a secrets store that cannot protect the token refuses the connection', async () => {
@@ -102,7 +102,7 @@ test('a secrets store that cannot protect the token refuses the connection', asy
 test('a refused token leaves the previous account and what was tracked for it alone', async () => {
   const { connection, credentials, store, refreshes, backlogResets } = make({ token: 'mut_old_0000', tracking: tracked, store: async () => refuse('secrets-unavailable') })
   assert.deepEqual(await connection.connectWithToken('mut_test_0000'), refuse('secrets-unavailable'))
-  assert.equal(await credentials.token(), 'mut_old_0000')
+  assert.deepEqual(await credentials.token(), ok('mut_old_0000'))
   assert.deepEqual(store.current(), tracked)
   assert.deepEqual([refreshes(), backlogResets()], [0, 0])
 })
@@ -110,7 +110,7 @@ test('a refused token leaves the previous account and what was tracked for it al
 test('disconnect clears the token and every tracked fact of that account, then refreshes', async () => {
   const { connection, credentials, store, refreshes, backlogResets } = make({ token: 'mut_test_0000', tracking: tracked })
   assert.deepEqual(await connection.disconnect(), ok(undefined))
-  assert.equal(await credentials.token(), null)
+  assert.deepEqual(await credentials.token(), ok(null))
   assert.deepEqual(store.current(), EMPTY_TRACKING)
   assert.deepEqual([refreshes(), backlogResets()], [1, 1])
 })
@@ -125,14 +125,14 @@ test('a token that cannot be deleted stops the disconnect: it is still connected
 test('once the token is cleared, a failed reset does not stop the disconnect', async () => {
   const { connection, credentials, refreshes, backlogResets } = make({ token: 'mut_test_0000', tracking: tracked, unreadable: true })
   assert.deepEqual(await connection.disconnect(), ok(undefined))
-  assert.equal(await credentials.token(), null)
+  assert.deepEqual(await credentials.token(), ok(null))
   assert.deepEqual([refreshes(), backlogResets()], [1, 1])
 })
 
 test('while the tracking state cannot be read, connecting changes nothing: the previous account stays with its own state', async () => {
   const { connection, credentials, store, refreshes } = make({ token: 'mut_old_0000', tracking: tracked, unreadable: true })
   assert.deepEqual(await connection.connectWithToken('mut_test_0000'), refuse('host-unavailable'))
-  assert.equal(await credentials.token(), 'mut_old_0000')
+  assert.deepEqual(await credentials.token(), ok('mut_old_0000'))
   assert.deepEqual(credentials.calls.filter(({ method }) => method !== 'token'), [])
   assert.deepEqual(store.current(), tracked)
   assert.equal(refreshes(), 0)

@@ -236,6 +236,14 @@ test("each of the worker's notes is shown once", async () => {
   await view.unmount()
 })
 
+test('a note that says the same as the refusal of a press is shown once', async () => {
+  const message = 'Orca cannot reach its secret storage.'
+  const view = await connected({ ...fixtures.queued, notes: [message, 'Not everything is shown.'] }, { 'queue.add': { ok: false, message } })
+  await view.press({ testId: 'queue:acme/api#418' })
+  assert.deepEqual(view.findAll({ type: 'Callout' }).map((callout) => callout.text), [message, 'Not everything is shown.'])
+  await view.unmount()
+})
+
 test("a failed row shows Mergify's verdict beside Quarantine, and offers Fix only where the snapshot allows", async () => {
   const view = await connected(fixtures.failed)
   assert.ok(view.find({ text: /flaky · high impact/ }))

@@ -7,7 +7,7 @@ test('the token is stored only in secrets, under one key', async () => {
   const m = await mountOrca({})
   const c = createCredentials(m.orca)
   assert.deepEqual(await c.store('mut_test_0000'), ok(undefined))
-  assert.equal(await c.token(), 'mut_test_0000')
+  assert.deepEqual(await c.token(), ok('mut_test_0000'))
   assert.deepEqual(m.host.data().secrets, { 'mergify.token': 'mut_test_0000' })
   assert.deepEqual(m.host.data().storage, {})
   assert.deepEqual(m.host.data().settings, {})
@@ -20,7 +20,7 @@ test('absent is null; clear removes it; clearing twice is fine', async () => {
   const c = createCredentials(m.orca)
   assert.deepEqual(await c.clear(), ok(undefined))
   assert.deepEqual(await c.clear(), ok(undefined))
-  assert.equal(await c.token(), null)
+  assert.deepEqual(await c.token(), ok(null))
   assert.deepEqual(m.host.data().secrets, {})
 })
 
@@ -41,7 +41,7 @@ test('a failing secrets store is a refusal that carries no token', async () => {
   assert.deepEqual(m.worker.logs, [])
 })
 
-test('an unreadable secrets store reads as not connected rather than throwing', async () => {
+test('a token that cannot be read is a refusal, not reported as absent', async () => {
   const m = await mountOrca({ results: { 'secrets.get': unavailable } })
-  assert.equal(await createCredentials(m.orca).token(), null)
+  assert.deepEqual(await createCredentials(m.orca).token(), refuse('secrets-unavailable'))
 })

@@ -290,7 +290,7 @@ const pullRequestPath = ({ repository, number }: PullRequestRef) =>
 
 export function createMergifyClient(deps: {
   fetch: FetchLike
-  token: () => Promise<string | null>
+  token: () => Promise<Result<string | null>>
 }): MergeQueue & TestHealth & TokenVerifier {
   /** Null when no answer came back. The error is dropped, because its message may repeat the token. */
   async function send(token: string, method: string, path: string, { query = {}, body }: RequestOptions = {}): Promise<Reply | null> {
@@ -335,7 +335,9 @@ export function createMergifyClient(deps: {
   }
 
   async function request(method: string, path: string, options: EndpointOptions = {}): Promise<Result<Reply>> {
-    const token = await deps.token()
+    const stored = await deps.token()
+    if (!stored.ok) return stored
+    const token = stored.value
     if (token === null) return refuse('not-connected')
     const reply = await send(token, method, path, options)
     if (!reply) return refuse('unavailable')

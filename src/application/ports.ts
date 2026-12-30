@@ -101,7 +101,8 @@ export interface TrackingStore {
   update(change: (latest: TrackingState) => TrackingState): Promise<TrackingState>
 }
 export interface Credentials {
-  token(): Promise<string | null>
+  /** Null when none is stored; refused with 'secrets-unavailable' when that cannot be told. */
+  token(): Promise<Result<string | null>>
   store(token: string): Promise<Result<void>>
   /** Refused when the token could not be deleted: it is still stored. */
   clear(): Promise<Result<void>>

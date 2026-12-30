@@ -9,7 +9,7 @@ const QUEUE = '/repos/acme/api/merge-queue/pull/418/queue'
 const DEQUEUE = '/repos/acme/api/merge-queue/pull/418/dequeue'
 const octoDev = { status: 200, body: { id: 1, login: 'octo-dev' } }
 
-function client(routes: readonly FakeRoute[], token: string | null = 'mut_test_0000') {
+function client(routes: readonly FakeRoute[], token: Result<string | null> = ok('mut_test_0000')) {
   const fetch = fakeFetch(routes)
   return { api: createMergifyClient({ fetch, token: async () => token }), fetch }
 }
@@ -33,7 +33,7 @@ test('every request carries the bearer token, the pinned version, and goes only 
 })
 
 test('verify uses the token it is given, not the stored one', async () => {
-  const c = client([['GET', '/user', octoDev]], 'mut_old_0000')
+  const c = client([['GET', '/user', octoDev]], ok('mut_old_0000'))
   await c.api.verify('mut_test_0000')
   assert.equal(c.fetch.calls[0].headers.Authorization, 'Bearer mut_test_0000')
 })
@@ -45,10 +45,12 @@ for (const status of [401, 403])
     assert.equal(c.fetch.calls.length, 1)
   })
 
-test('with no stored token nothing is sent', async () => {
-  const c = client([], null)
-  assert.deepEqual(await c.api.dequeue(ref418), refuse('not-connected'))
-  assert.equal(c.fetch.calls.length, 0)
+test('with no stored token, or one that cannot be read, nothing is sent and the refusal says which', async () => {
+  for (const [token, refusal] of [[ok(null), refuse('not-connected')], [refuse('secrets-unavailable'), refuse('secrets-unavailable')]] as const) {
+    const c = client([], token)
+    assert.deepEqual(await c.api.dequeue(ref418), refusal)
+    assert.equal(c.fetch.calls.length, 0)
+  }
 })
 
 test('a 401 means the credential is rejected', async () => {

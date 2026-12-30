@@ -210,6 +210,12 @@ test("another repository's note, or one that tells something else, leaves the ba
   assert.equal(s.tests.note, describeRefusal(problem))
 })
 
+test("a backlog's problem that the notes already tell in the same words is not repeated", () => {
+  const problem = { code: 'secrets-unavailable', detail: null } as const
+  const s = shown(state({ problems: [problem] }), view('available', { problem }))
+  assert.deepEqual([s.notes, s.tests.note], [[describeRefusal(problem)], null])
+})
+
 test('the status bar: disconnected, idle, queued, and a departure not yet seen', () => {
   const bar = (watch: WatchState) => presentStatusBar({ watch, backlog: null, now })
   assert.deepEqual(bar({ ...state(), connected: false }), { text: 'Not connected', tone: 'neutral', tooltip: 'Mergify: open the panel to connect' })

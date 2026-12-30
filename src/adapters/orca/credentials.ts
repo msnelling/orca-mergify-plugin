@@ -8,9 +8,9 @@ export function createCredentials(orca: OrcaWorkerApi): Credentials {
   return {
     token: async () => {
       try {
-        return await orca.secrets.get(TOKEN_KEY)
+        return ok(await orca.secrets.get(TOKEN_KEY))
       } catch {
-        return null
+        return refuse('secrets-unavailable')
       }
     },
     store: async (token) => {

@@ -45,7 +45,10 @@ export type RepositoryStatus = 'ok' | 'no-queue' | 'inaccessible' | 'failing'
 export type WatchedRepository = { ref: RepositoryRef; status: RepositoryStatus; dueAt: number; failures: number; refusal: Refusal | null }
 export type WatchState = { connected: boolean; repositories: WatchedRepository[]; tracking: TrackingState; problems: Refusal[] }
 export type QueueWatch = {
-  /** Reads the credentials and the stored tracking: no network, no CLI. Tracking that cannot be read shows as empty until a refresh loads it. */
+  /**
+   * Reads the credentials and the stored tracking: no network, no CLI. Tracking that cannot be read
+   * shows as empty until a refresh loads it; a token that cannot be read counts as connected.
+   */
   restore(): Promise<void>
   /**
    * Never overlaps itself. A plain refresh reads only the repositories that are due, and `repository`
@@ -420,7 +423,10 @@ export function createQueueWatch(deps: {
     return tracking
   }
 
-  /** One pass over everything. Refused, with nothing saved, when Orca did not list what to watch or Mergify rejected the token that is still the stored one. */
+  /**
+   * One pass over everything. Refused, with nothing saved, when Orca did not list what to watch, the
+   * token could not be read, or Mergify rejected the token that is still the stored one.
+   */
   async function run(token: string, { full, repositories: named }: Demand): Promise<Result<void>> {
     const loaded = await store.load()
     if (full) locator.forget()
@@ -440,9 +446,11 @@ export function createQueueWatch(deps: {
     const resolution = await resolveStandings(rows, readings, local, located, loaded.lastSeenAt, problems)
     const listedWorkspaces = new Set(local.map(({ id }) => id))
     // Another account's results. A reset that follows this check is queued behind the update below.
-    if ((await credentials.token()) !== token) return ok(undefined)
-    const rejection = problems.get('credential-rejected')
-    if (rejection) return { ok: false, refusal: rejection }
+    const stored = await credentials.token()
+    if (!stored.ok) return stored
+    if (stored.value !== token) return ok(undefined)
+    const tokenRefusal = problems.get('credential-rejected') ?? problems.get('secrets-unavailable')
+    if (tokenRefusal) return { ok: false, refusal: tokenRefusal }
     let notices: Notice[] = []
     const tracking = await store.update((latest) => {
       const applied = applyRefresh(loaded, latest, { ...resolution, listedWorkspaces })
@@ -468,32 +476,42 @@ export function createQueueWatch(deps: {
     return ok(undefined)
   }
 
-  /** Counts a failed run on top of the `previous` ones and shows its reason on the state already there, unless that is now another account's. */
-  async function recordFailure(refusal: Refusal, token: string | null, previous: Failure | null): Promise<void> {
+  /**
+   * Counts a failed run on top of the `previous` ones and shows its reason on the state already there,
+   * unless that is now another account's. `used` is the token the run had, or why it had none.
+   */
+  async function recordFailure(refusal: Refusal, used: Result<string | null>, previous: Failure | null): Promise<void> {
     failure = { runs: (previous?.runs ?? 0) + 1, at: clock.now(), refusal }
-    if ((await credentials.token()) !== token) return
+    const stored = await credentials.token()
+    // Only two tokens that were read can differ.
+    if (used.ok && stored.ok && stored.value !== used.value) return
+    const connected = used.ok ? used.value !== null : current.connected
     // The reason of the previous failed run gives way; what the last completed one found still stands.
     const standing = current.problems.filter((problem) => problem !== previous?.refusal && problem.code !== refusal.code)
-    publish({ ...current, connected: token !== null, problems: [...standing, refusal] })
+    publish({ ...current, connected, problems: [...standing, refusal] })
+  }
+
+  async function runWith(token: string | null, demand: Demand): Promise<Result<void>> {
+    if (token !== null) return run(token, demand)
+    publish(DISCONNECTED)
+    return ok(undefined)
   }
 
   async function attempt(demand: Demand): Promise<Outcome> {
     const previous = failure
     // Before anything is published: subscribers who ask for the schedule must not see a failure this run makes good.
     failure = null
-    let token: string | null = null
+    const stored = await credentials.token()
     try {
-      token = await credentials.token()
       intervals = await deps.intervals()
-      if (token === null) publish(DISCONNECTED)
-      const result = token === null ? ok(undefined) : await run(token, demand)
+      const result = stored.ok ? await runWith(stored.value, demand) : stored
       if (!result.ok && result.refusal.code !== 'credential-rejected') {
-        await recordFailure(result.refusal, token, previous)
+        await recordFailure(result.refusal, stored, previous)
         return { kind: 'failed', thrown: null }
       }
       return { kind: result.ok ? 'completed' : 'credential-rejected' }
     } catch (error) {
-      await recordFailure({ code: 'unknown', detail: null }, token, previous)
+      await recordFailure({ code: 'unknown', detail: null }, stored, previous)
       return { kind: 'failed', thrown: { error } }
     }
   }
@@ -528,8 +546,11 @@ export function createQueueWatch(deps: {
 
   return {
     restore: async () => {
-      if ((await credentials.token()) === null) return
-      current = { ...current, connected: true, tracking: await store.load().catch(() => EMPTY_TRACKING) }
+      const stored = await credentials.token()
+      if (stored.ok && stored.value === null) return
+      // Not a failed run, but its reason gives way to the first run as that of one would.
+      if (!stored.ok) failure = { runs: 0, at: clock.now(), refusal: stored.refusal }
+      current = { ...current, connected: true, tracking: await store.load().catch(() => EMPTY_TRACKING), problems: stored.ok ? [] : [stored.refusal] }
     },
     refresh: (options) => {
       const repository = options?.repository

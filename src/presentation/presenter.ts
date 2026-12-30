@@ -207,23 +207,25 @@ function notesFor({ repositories, problems }: WatchState): string[] {
   return [...new Set([...notes, ...untold.map(problemNote)])]
 }
 
-function backlogNote({ repository, availability, truncated, problem }: BacklogView, repositories: WatchState['repositories']): string | null {
+/** Leaves out a problem that `notes`, or the note of its own repository, already tells. */
+function backlogNote({ repository, availability, truncated, problem }: BacklogView, repositories: WatchState['repositories'], notes: readonly string[]): string | null {
   if (availability !== 'available') return SENTENCES[availability]
   if (problem) {
     const key = repositoryKey(repository)
     const ownStatuses = repositories.filter(({ ref }) => repositoryKey(ref) === key).map(({ status }) => status)
-    return isTold(problem, ownStatuses) ? null : describeRefusal(problem)
+    const note = describeRefusal(problem)
+    return isTold(problem, ownStatuses) || notes.includes(note) ? null : note
   }
   return truncated ? TRUNCATED_NOTE : null
 }
 
-function testsSection(watch: WatchState, backlog: BacklogView | null, offers: Offers): TestsSection {
+function testsSection(watch: WatchState, backlog: BacklogView | null, notes: readonly string[], offers: Offers): TestsSection {
   const repositories = watch.repositories.map(({ ref }) => repositoryKey(ref))
   if (!backlog) return { repositories, selected: null, note: null, rows: [] }
   return {
     repositories,
     selected: repositoryKey(backlog.repository),
-    note: backlogNote(backlog, watch.repositories),
+    note: backlogNote(backlog, watch.repositories, notes),
     rows: backlog.availability === 'available' ? backlog.tests.map((test) => testRow(backlog.repository, test, 'backlog', offers)) : []
   }
 }
@@ -239,13 +241,14 @@ export function present({ watch, backlog, now }: PresenterInput): Snapshot {
     dispatches: watch.tracking.dispatches,
     noQuarantine: backlog?.availability === 'quarantine-not-in-plan' ? repositoryKey(backlog.repository) : null
   }
+  const notes = notesFor(watch)
   return {
     status: 'connected',
     queue: inQueueOrder(rows).map((row) => queueRow(row, offers, now)),
     ready: readyRows(rows),
-    notes: notesFor(watch),
+    notes,
     unseenDepartures: unseenDeparturesOf(rows).length,
-    tests: testsSection(watch, backlog, offers)
+    tests: testsSection(watch, backlog, notes, offers)
   }
 }
 

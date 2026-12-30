@@ -179,6 +179,18 @@ test('state.get still answers when what was tracked cannot be read', async () =>
   await b.worker.deactivate()
 })
 
+test('a token that cannot be read shows what is stored with the reason, not the way to connect, and is tried again', async () => {
+  const b = await boot({ storage: { tracking: stored409Left }, results: { 'secrets.get': unavailable } })
+  const shown = await b.worker.request('state.get')
+  assert.ok(shown.status === 'connected')
+  assert.deepEqual([shown.queue.map(({ number }) => number), shown.notes], [[409], ['Orca cannot reach its secret storage.']])
+  await b.settle()
+  assert.deepEqual(lastConnected(b).queue.map(({ number }) => number), [409])
+  assert.equal(b.clock.scheduled.at(-1)?.delayMs, 60_000)
+  assert.equal(b.fetch.calls.length, 0)
+  await b.worker.deactivate()
+})
+
 test('the poll timer follows the watch: active while a pull request is queued, rescheduled after each tick, cancelled on deactivate', async () => {
   const b = await boot()
   await b.settle()

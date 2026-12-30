@@ -131,6 +131,12 @@ function Notice(): OrcaNode {
   return message === null ? null : <Callout tone="danger">{message}</Callout>
 }
 
+/** What the worker has to say, without what the notice of the last press says already. */
+function Notes({ notes }: { notes: string[] }): OrcaNode {
+  const said = read(notice)
+  return notes.filter((note) => note !== said).map((note) => <Callout tone="warning">{note}</Callout>)
+}
+
 function NotConnected(): OrcaNode {
   return (
     <Stack>
@@ -315,9 +321,7 @@ function Overview({ state }: { state: Connected }): OrcaNode {
   return (
     <Stack gap="lg">
       <Notice />
-      {notes.map((note) => (
-        <Callout tone="warning">{note}</Callout>
-      ))}
+      <Notes notes={notes} />
       {queue.length === 0 && ready.length === 0 && <EmptyState title="No pull requests in local workspaces" />}
       <QueueSection rows={queue} />
       <ReadySection rows={ready} />

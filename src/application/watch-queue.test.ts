@@ -60,6 +60,15 @@ test('restore reports connected with nothing tracked when the state cannot be re
   assert.equal(h.watch.state().tracking.pullRequests['acme/api#409']?.standing.kind, 'left')
 })
 
+const tokenUnreadable = async () => refuse('secrets-unavailable')
+
+test('restore with a token that cannot be read shows what is stored, connected, and says why', async () => {
+  const h = harness({ tracking: stored412Left })
+  h.credentials.token = tokenUnreadable
+  await h.watch.restore()
+  assert.deepEqual(h.watch.state(), { connected: true, repositories: [], tracking: stored412Left, problems: [{ code: 'secrets-unavailable', detail: null }] })
+})
+
 test('tracks the pull request of each local workspace branch', async () => {
   const h = harness()
   await h.watch.refresh()
@@ -908,6 +917,81 @@ for (const over of [{ localRefusal: 'host-unavailable' }, { projectsRefusal: 'ho
 
 const listingRefused = async () => refuse('host-unavailable')
 const problemCodes = (h: Harness) => h.watch.state().problems.map((p) => p.code)
+
+test('a token that cannot be read is a failed run: the state held stays on show with the reason, and the retry backs off', async () => {
+  const h = harness({ tracking: stored409LeftAnd412Queued, read: ok({ entries: [entry412] }) })
+  await h.watch.refresh()
+  const before = { state: h.watch.state(), stored: h.store.current(), calls: h.workspaces.calls.length }
+  const { token } = h.credentials
+  h.credentials.token = tokenUnreadable
+  await h.watch.refresh()
+  assert.deepEqual(h.watch.state(), { ...before.state, problems: [{ code: 'secrets-unavailable', detail: null }] })
+  assert.deepEqual([h.store.current(), h.workspaces.calls.length], [before.stored, before.calls])
+  assert.equal(h.watch.nextDelayMs(), 60_000)
+  await h.watch.refresh()
+  assert.equal(h.watch.nextDelayMs(), 120_000)
+  h.credentials.token = token
+  await h.watch.refresh()
+  assert.deepEqual(problemCodes(h), [])
+})
+
+test('a token that cannot be read does not connect a disconnected plugin', async () => {
+  const h = harness({ token: null })
+  await h.watch.refresh()
+  h.credentials.token = tokenUnreadable
+  await h.watch.refresh()
+  assert.equal(h.watch.state().connected, false)
+})
+
+test("the reason restore gave goes with the first run, even one that fails for another", async () => {
+  const h = harness({ localRefusal: 'host-unavailable' })
+  const { token } = h.credentials
+  h.credentials.token = tokenUnreadable
+  await h.watch.restore()
+  h.credentials.token = token
+  await h.watch.refresh()
+  assert.deepEqual(problemCodes(h), ['host-unavailable'])
+  assert.equal(h.watch.nextDelayMs(), 60_000)
+})
+
+test('a token that can no longer be read during a run fails it: whose results they are is unknown, so none are saved or notified', async () => {
+  const h = harness({ tracking: stored409Queued, departures: ok([leave409]) })
+  await h.watch.restore()
+  const { token } = h.credentials
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  h.credentials.token = tokenUnreadable
+  read.release(emptyQueue)
+  await refresh
+  assert.deepEqual(h.store.current(), stored409Queued)
+  assert.deepEqual(h.watch.state(), { connected: true, repositories: [], tracking: stored409Queued, problems: [{ code: 'secrets-unavailable', detail: null }] })
+  assert.deepEqual(h.notifier.notices, [])
+  h.credentials.token = token
+  await h.watch.refresh()
+  assert.equal(h.notifier.notices.length, 1)
+})
+
+test('a run in which Mergify could not be asked for want of the token fails as a whole, though the token is readable again', async () => {
+  const h = harness({ tracking: stored409Queued, departures: ok([leave409]), failedTests: refuse('secrets-unavailable') })
+  await h.watch.restore()
+  await h.watch.refresh()
+  assert.deepEqual(h.store.current(), stored409Queued)
+  assert.deepEqual(problemCodes(h), ['secrets-unavailable'])
+  assert.equal(h.watch.nextDelayMs(), 60_000)
+})
+
+test('a listing refused while the token cannot be read is still told: that is no change of account', async () => {
+  const h = harness()
+  await h.watch.restore()
+  h.workspaces.local = async () => {
+    h.credentials.token = tokenUnreadable
+    return refuse('host-unavailable')
+  }
+  await h.watch.refresh()
+  assert.equal(h.watch.state().connected, true)
+  assert.deepEqual(problemCodes(h), ['host-unavailable'])
+})
 
 test('a first refresh that fails after connecting still shows the account as connected', async () => {
   const h = harness({ localRefusal: 'host-unavailable' })
