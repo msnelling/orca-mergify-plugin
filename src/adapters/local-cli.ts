@@ -9,6 +9,7 @@ import {
   USER_TOKEN
 } from '../application/ports.ts'
 import { type PullRequestState, parseRepositoryKey } from '../domain/queue.ts'
+import { isBoolean, isNumber, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
 import { type ExecFile, type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
 
 const TIMEOUT_MS = 15_000
@@ -32,31 +33,19 @@ type WirePullRequest = {
   url: string
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+const isRepository = shape<WireRepository>({
+  nameWithOwner: isString,
+  defaultBranchRef: optional(nullable(shape<{ name: string }>({ name: isString })))
+})
 
-const isRepository = (value: unknown): value is WireRepository =>
-  isRecord(value) &&
-  typeof value.nameWithOwner === 'string' &&
-  (value.defaultBranchRef === undefined ||
-    value.defaultBranchRef === null ||
-    (isRecord(value.defaultBranchRef) && typeof value.defaultBranchRef.name === 'string'))
-
-const isPullRequest = (value: unknown): value is WirePullRequest =>
-  isRecord(value) &&
-  typeof value.number === 'number' &&
-  (value.state === 'OPEN' || value.state === 'MERGED' || value.state === 'CLOSED') &&
-  typeof value.isDraft === 'boolean' &&
-  typeof value.headRefName === 'string' &&
-  typeof value.baseRefName === 'string' &&
-  typeof value.url === 'string'
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return undefined
-  }
-}
+const isPullRequest = shape<WirePullRequest>({
+  number: isNumber,
+  state: oneOf<WirePullRequest['state']>({ OPEN: true, MERGED: true, CLOSED: true }),
+  isDraft: isBoolean,
+  headRefName: isString,
+  baseRefName: isString,
+  url: isString
+})
 
 function toRepository(json: unknown): LocatedRepository | null {
   if (!isRepository(json)) return null

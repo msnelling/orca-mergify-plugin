@@ -2,7 +2,8 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { EMPTY_TRACKING, type TrackedPullRequest, type TrackingState, type TrackingStore } from '../../application/ports.ts'
 import type { FixDispatch, FixTarget } from '../../domain/fix-dispatch.ts'
 import type { ChecksProgress, PullRequestRef, PullRequestState, QueueEntry, QueueStanding, RepositoryRef } from '../../domain/queue.ts'
-import type { Health, Impact, TestVerdict } from '../../domain/test-health.ts'
+import type { TestVerdict } from '../../domain/test-health.ts'
+import { arrayOf, byKind, isBoolean, isHealth, isImpact, isNumber, isString, literal, nullable, oneOf, recordOf, shape } from '../guards.ts'
 
 const STORAGE_KEY = 'tracking'
 
@@ -58,45 +59,6 @@ export function createTrackingStore(orca: OrcaWorkerApi): TrackingStore {
   }
 }
 
-type Guard<T> = (value: unknown) => value is T
-
-const isString = (value: unknown): value is string => typeof value === 'string'
-const isNumber = (value: unknown): value is number => typeof value === 'number'
-const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean'
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
-
-function nullable<T>(guard: Guard<T>): Guard<T | null> {
-  return (value): value is T | null => value === null || guard(value)
-}
-
-function arrayOf<T>(guard: Guard<T>): Guard<T[]> {
-  return (value): value is T[] => Array.isArray(value) && value.every(guard)
-}
-
-function recordOf<T>(guard: Guard<T>): Guard<Record<string, T>> {
-  return (value): value is Record<string, T> => isObject(value) && Object.values(value).every(guard)
-}
-
-/** The mapped type makes the compiler ask for a guard on every field of `T`. */
-function shape<T>(fields: { [K in keyof T]-?: Guard<T[K]> }): Guard<T> {
-  return (value): value is T => isObject(value) && Object.entries<Guard<unknown>>(fields).every(([name, guard]) => guard(value[name]))
-}
-
-/** As `shape`, for a union told apart by `kind`: one set of fields per member. */
-function byKind<T extends { kind: string }>(members: { [K in T['kind']]: Guard<Extract<T, { kind: K }>> }): Guard<T> {
-  return (value): value is T =>
-    isObject(value) && isString(value.kind) && Object.hasOwn(members, value.kind) && (members as Record<string, Guard<T>>)[value.kind]?.(value) === true
-}
-
-/** The record type makes the compiler ask for every member of the union. */
-function oneOf<T extends string>(members: Record<T, true>): Guard<T> {
-  return (value): value is T => isString(value) && Object.hasOwn(members, value)
-}
-
-function literal<T extends string>(expected: T): Guard<T> {
-  return (value): value is T => value === expected
-}
-
 const isRepository = shape<RepositoryRef>({ owner: isString, name: isString })
 const isPullRequestRef = shape<PullRequestRef>({ repository: isRepository, number: isNumber })
 
@@ -128,8 +90,8 @@ const isStanding = byKind<QueueStanding>({
 const isVerdict = shape<TestVerdict>({
   testId: isString,
   name: isString,
-  health: oneOf<Health>({ healthy: true, flaky: true, broken: true, dormant: true }),
-  impact: nullable(oneOf<Impact>({ low: true, medium: true, high: true })),
+  health: isHealth,
+  impact: nullable(isImpact),
   quarantined: isBoolean
 })
 

@@ -12,6 +12,7 @@ import {
 } from '../application/ports.ts'
 import type { DepartureEvent, PullRequestRef, QueueEntry, RepositoryRef } from '../domain/queue.ts'
 import { type FailureSample, type Health, type Impact, mergeVerdicts, type TestVerdict } from '../domain/test-health.ts'
+import { arrayOf, isBoolean, isHealth, isImpact, isNumber, isObject, isString, nullable, optional, parseJson, shape } from './guards.ts'
 
 export type FetchLike = (
   url: string,
@@ -33,8 +34,6 @@ const VERDICT_PAGE_LIMIT = 20
 const FAILED_TEST_LIMIT = 50
 /** On `/ci/` paths a 404 that names no cause means the repository sends Test Engine nothing. */
 const TEST_ENGINE = { notFound: 'test-engine-not-set-up' } as const
-const HEALTHS: readonly unknown[] = ['healthy', 'flaky', 'broken', 'dormant'] satisfies Health[]
-const IMPACTS: readonly unknown[] = [null, 'low', 'medium', 'high'] satisfies (Impact | null)[]
 
 const REFUSAL_BY_ERROR_CODE = new Map<unknown, RefusalCode>([
   ['PULL_REQUEST_ALREADY_QUEUED', 'already-queued'],
@@ -62,14 +61,12 @@ type RequestOptions = { query?: Record<string, string | readonly string[]>; body
 type EndpointOptions = RequestOptions & { notFound?: RefusalCode }
 type Reply = { status: number; json: unknown; link: string | null; retryAfterMs: number | undefined }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
-const isUser = (value: unknown): value is { login: string } => isRecord(value) && typeof value.login === 'string'
+const isUser = shape<{ login: string }>({ login: isString })
 const succeeded = (reply: Reply) => reply.status >= 200 && reply.status < 300
 /** Mergify answers both for a refused credential and for a missing permission. */
 const deniesAccess = (reply: Reply) => reply.status === 401 || reply.status === 403
 
 // The wire shapes, down to the fields that are read.
-type WireEta = string | null | undefined
 type WireWaiting = { number: number; estimated_merge_at?: string | null }
 type WireBatch = {
   estimated_merge_at: string | null
@@ -102,70 +99,52 @@ type WireFailureFirst = { failed_jobs: { failing_tests: string[] }[] }
 type WireFailure = { exception_type: string; exception_message: string; failure_count: number }
 type WireFailures = { failures: WireFailure[] }
 
-const isArrayOf = <T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] =>
-  Array.isArray(value) && value.every(isItem)
-const isTimestamp = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value))
-const isEta = (value: unknown): value is WireEta => value === undefined || value === null || isTimestamp(value)
+const isTimestamp = (value: unknown): value is string => isString(value) && !Number.isNaN(Date.parse(value))
+const isWaiting = shape<WireWaiting>({ number: isNumber, estimated_merge_at: optional(nullable(isTimestamp)) })
 
-const isWaiting = (value: unknown): value is WireWaiting =>
-  isRecord(value) && typeof value.number === 'number' && isEta(value.estimated_merge_at)
+const isBatch = shape<WireBatch>({
+  estimated_merge_at: nullable(isTimestamp),
+  checks_summary: shape<WireBatch['checks_summary']>({ passed: isNumber, total: isNumber }),
+  pull_requests: arrayOf(isWaiting)
+})
 
-const isBatch = (value: unknown): value is WireBatch =>
-  isRecord(value) &&
-  (value.estimated_merge_at === null || isTimestamp(value.estimated_merge_at)) &&
-  isRecord(value.checks_summary) &&
-  typeof value.checks_summary.passed === 'number' &&
-  typeof value.checks_summary.total === 'number' &&
-  isArrayOf(value.pull_requests, isWaiting)
+const isStatus = shape<WireStatus>({
+  batches: arrayOf(isBatch),
+  waiting_pull_requests: arrayOf(isWaiting),
+  pause: optional(nullable(shape<{ paused: boolean }>({ paused: isBoolean })))
+})
 
-const isStatus = (value: unknown): value is WireStatus =>
-  isRecord(value) &&
-  isArrayOf(value.batches, isBatch) &&
-  isArrayOf(value.waiting_pull_requests, isWaiting) &&
-  (value.pause === undefined ||
-    value.pause === null ||
-    (isRecord(value.pause) && typeof value.pause.paused === 'boolean'))
+const isLeaveEvent = shape<WireLeaveEvent>({
+  received_at: isTimestamp,
+  pull_request: nullable(isNumber),
+  metadata: shape<WireLeaveEvent['metadata']>({
+    reason: isString,
+    merged: isBoolean,
+    dequeue_code: isString,
+    batch_id: nullable(isString),
+    unsuccessful_checks: arrayOf(shape<{ name: string }>({ name: isString }))
+  })
+})
 
-const isCheck = (value: unknown): value is { name: string } => isRecord(value) && typeof value.name === 'string'
+const isLogs = shape<WireLogs>({ events: arrayOf(isLeaveEvent) })
 
-const isLeaveEvent = (value: unknown): value is WireLeaveEvent =>
-  isRecord(value) &&
-  isTimestamp(value.received_at) &&
-  (value.pull_request === null || typeof value.pull_request === 'number') &&
-  isRecord(value.metadata) &&
-  typeof value.metadata.reason === 'string' &&
-  typeof value.metadata.merged === 'boolean' &&
-  typeof value.metadata.dequeue_code === 'string' &&
-  (value.metadata.batch_id === null || typeof value.metadata.batch_id === 'string') &&
-  isArrayOf(value.metadata.unsuccessful_checks, isCheck)
+const isTest = shape<WireTest>({
+  test_id: isString,
+  test_name: isString,
+  state: nullable(isString),
+  health_status: isHealth,
+  failed_executions_impact: nullable(isImpact)
+})
 
-const isLogs = (value: unknown): value is WireLogs => isRecord(value) && isArrayOf(value.events, isLeaveEvent)
+const isSearch = shape<WireSearch>({ tests: arrayOf(isTest) })
 
-const isString = (value: unknown): value is string => typeof value === 'string'
+const isFailureFirst = shape<WireFailureFirst>({
+  failed_jobs: arrayOf(shape<WireFailureFirst['failed_jobs'][number]>({ failing_tests: arrayOf(isString) }))
+})
 
-const isTest = (value: unknown): value is WireTest =>
-  isRecord(value) &&
-  isString(value.test_id) &&
-  isString(value.test_name) &&
-  (value.state === null || isString(value.state)) &&
-  HEALTHS.includes(value.health_status) &&
-  IMPACTS.includes(value.failed_executions_impact)
-
-const isSearch = (value: unknown): value is WireSearch => isRecord(value) && isArrayOf(value.tests, isTest)
-
-const isFailedJob = (value: unknown): value is WireFailureFirst['failed_jobs'][number] =>
-  isRecord(value) && isArrayOf(value.failing_tests, isString)
-
-const isFailureFirst = (value: unknown): value is WireFailureFirst =>
-  isRecord(value) && isArrayOf(value.failed_jobs, isFailedJob)
-
-const isFailure = (value: unknown): value is WireFailure =>
-  isRecord(value) &&
-  isString(value.exception_type) &&
-  isString(value.exception_message) &&
-  typeof value.failure_count === 'number'
-
-const isFailures = (value: unknown): value is WireFailures => isRecord(value) && isArrayOf(value.failures, isFailure)
+const isFailures = shape<WireFailures>({
+  failures: arrayOf(shape<WireFailure>({ exception_type: isString, exception_message: isString, failure_count: isNumber }))
+})
 
 const toVerdicts = (pages: readonly WireSearch[]): TestVerdict[] =>
   mergeVerdicts(
@@ -190,7 +169,7 @@ const toFailureSamples = ({ failures }: WireFailures): FailureSample[] =>
     count: failure.failure_count
   }))
 
-const timeOf = (eta: WireEta) => (eta ? Date.parse(eta) : null)
+const timeOf = (eta: string | null | undefined) => (eta ? Date.parse(eta) : null)
 
 /** Batched pull requests are ahead of waiting ones; each is behind the one listed before it. */
 function toReading({ batches, waiting_pull_requests, pause }: WireStatus): QueueReading {
@@ -244,14 +223,6 @@ function nextPagePath(link: string | null): string | null {
   return `${url.pathname.slice(api.pathname.length)}${url.search}`
 }
 
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return undefined
-  }
-}
-
 /** `Retry-After` is a number of seconds or an HTTP date. */
 function parseRetryAfter(header: string | null): number | undefined {
   if (header === null) return undefined
@@ -290,10 +261,10 @@ function batchByQueryLength(name: string, values: readonly string[], room: numbe
   return batches
 }
 
-const errorCodeOf = ({ json }: Reply) => REFUSAL_BY_ERROR_CODE.get(isRecord(json) ? json.error_code : undefined)
+const errorCodeOf = ({ json }: Reply) => REFUSAL_BY_ERROR_CODE.get(isObject(json) ? json.error_code : undefined)
 
 function detailOf({ json }: Reply, token: string): string | null {
-  const detail = isRecord(json) ? json.detail : null
+  const detail = isObject(json) ? json.detail : null
   // Checked before the cut, which could leave part of the token.
   return typeof detail === 'string' && !detail.includes(token) ? detail.slice(0, DETAIL_LIMIT) : null
 }
