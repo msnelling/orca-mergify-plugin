@@ -39,7 +39,8 @@ import {
 } from './ports.ts'
 
 export type RepositoryStatus = 'ok' | 'no-queue' | 'inaccessible' | 'failing'
-export type WatchedRepository = { ref: RepositoryRef; status: RepositoryStatus; dueAt: number; failures: number }
+/** A repository, how reading it last went (`refusal` is why it failed), and when to read it again. */
+export type WatchedRepository = { ref: RepositoryRef; status: RepositoryStatus; dueAt: number; failures: number; refusal: Refusal | null }
 export type WatchState = { connected: boolean; repositories: WatchedRepository[]; tracking: TrackingState; problems: Refusal[] }
 export type QueueWatch = {
   /** Reads the credentials and the stored tracking: no network, no CLI. Tracking that cannot be read shows as empty until a refresh loads it. */
@@ -78,9 +79,8 @@ type Resolution = {
   departureRefusals: Map<string, Refusal>
 }
 type RefreshResults = Resolution & { endedDispatches: FixDispatch[] }
-/** How reading a repository last went, and when to read it again. */
-type Poll = Pick<WatchedRepository, 'status' | 'failures' | 'dueAt'> & { refusal: Refusal | null }
-type Polls = Map<string, Poll>
+/** By repository key. */
+type Repositories = Map<string, WatchedRepository>
 
 /** What callers ask of one run; `repositories` holds the keys of those to read though not yet due. */
 type Demand = { full: boolean; repositories: ReadonlySet<string> }
@@ -97,11 +97,8 @@ const MIN_SCHEDULE_DELAY_MS = 1_000
 
 const DISCONNECTED: WatchState = { connected: false, repositories: [], tracking: EMPTY_TRACKING, problems: [] }
 
-function valueFrom<T>(result: Result<T>, problems: Problems): T | null {
-  if (result.ok) return result.value
-  const { code } = result.refusal
-  if (!problems.has(code)) problems.set(code, result.refusal)
-  return null
+function record(refusal: Refusal, problems: Problems): void {
+  if (!problems.has(refusal.code)) problems.set(refusal.code, refusal)
 }
 
 /** Whether the path is known to hold the repository with this key. */
@@ -111,7 +108,7 @@ function isCheckoutOf(located: RepositoriesByPath, path: string, key: string): b
 }
 
 /** A repository without a queue, or out of the token's reach, stays so until a full refresh asks again. */
-function isPolled({ status }: Pick<WatchedRepository, 'status'>): boolean {
+function isPolled({ status }: WatchedRepository): boolean {
   return status === 'ok' || status === 'failing'
 }
 
@@ -121,14 +118,14 @@ function statusAfter(refusal: Refusal | null): RepositoryStatus {
   return refusal.code === 'repository-inaccessible' ? 'inaccessible' : 'failing'
 }
 
-function pollAfter(refusal: Refusal | null, previous: Poll | undefined, baseMs: number, now: number): Poll {
+function afterReading(ref: RepositoryRef, refusal: Refusal | null, previous: WatchedRepository | undefined, baseMs: number, now: number): WatchedRepository {
   const failures = refusal ? (previous?.failures ?? 0) + 1 : 0
-  return { status: statusAfter(refusal), failures, dueAt: now + pollDelayMs({ baseMs, failures, retryAfterMs: refusal?.retryAfterMs }), refusal }
+  return { ref, status: statusAfter(refusal), failures, dueAt: now + pollDelayMs({ baseMs, failures, retryAfterMs: refusal?.retryAfterMs }), refusal }
 }
 
 /** A repository acted on is read at once, unless it is backing off. */
-function isDue(poll: Poll, named: boolean, now: number): boolean {
-  return isPolled(poll) && (now >= poll.dueAt || (named && poll.status === 'ok'))
+function isDue(repository: WatchedRepository, named: boolean, now: number): boolean {
+  return isPolled(repository) && (now >= repository.dueAt || (named && repository.status === 'ok'))
 }
 
 /** What one run has to do to answer both. */
@@ -206,11 +203,11 @@ export function createQueueWatch(deps: {
   const { credentials, mergeQueue, testHealth, locator, workspaces, store, notifier, clock } = deps
   const listeners = new Set<(state: WatchState) => void>()
   let current = DISCONNECTED
-  /** What the last published refresh learnt about each repository, and the token it asked with. */
-  let polled: { token: string | null; polls: Polls } = { token: null, polls: new Map() }
+  /** The repositories of the last completed refresh, and the token it asked with: they outlast a state without them, for when that token is back. */
+  let watched: { token: string | null; repositories: Repositories } = { token: null, repositories: new Map() }
   /** As of the last refresh, since the schedule is asked for synchronously. Until one has read them, the shortest delay. */
   let intervals: PollIntervals = { activeMs: MIN_SCHEDULE_DELAY_MS, idleMs: MIN_SCHEDULE_DELAY_MS }
-  /** Null once a run completes. */
+  /** Null from the start of a run until it fails. */
   let failure: Failure | null = null
   let flight: Promise<void> | null = null
   /** What the callers who arrived during a run ask of the run that follows it. */
@@ -221,12 +218,6 @@ export function createQueueWatch(deps: {
   function publish(next: WatchState): void {
     current = next
     for (const listener of listeners) listener(next)
-  }
-
-  /** What a completed run found. No failure stands any more, which subscribers who ask for the schedule must already see. */
-  function publishCompleted(next: WatchState): void {
-    failure = null
-    publish(next)
   }
 
   /** Asked once per project: its workspaces are checkouts of the same repository. A workspace that no listed project holds is asked about by itself. */
@@ -241,8 +232,8 @@ export function createQueueWatch(deps: {
     const asked = await Promise.all([...new Set(askedAt.values())].map(async (path) => ({ path, lookup: await locator.repository(path) })))
     const answers: RepositoriesByPath = new Map()
     for (const { path, lookup } of asked) {
-      const repository = valueFrom(lookup, problems)
-      answers.set(path, lookup.ok ? repository : undefined)
+      if (!lookup.ok) record(lookup.refusal, problems)
+      answers.set(path, lookup.ok ? lookup.value : undefined)
     }
     return new Map([...askedAt].map(([path, source]) => [path, answers.get(source)]))
   }
@@ -263,9 +254,13 @@ export function createQueueWatch(deps: {
     const asked = await Promise.all(answerable.map(async (workspace) => ({ ...workspace, lookup: await locator.pullRequest(workspace.path, workspace.branch) })))
     // In list order, whichever answered first: of two workspaces on one pull request, the last has its row.
     for (const { id, projectId, branch, own, lookup } of asked) {
-      if (!lookup.ok) unanswered.set(id, branch)
-      const pullRequest = valueFrom(lookup, problems)
-      if (!pullRequest) continue
+      if (!lookup.ok) {
+        unanswered.set(id, branch)
+        record(lookup.refusal, problems)
+        continue
+      }
+      const pullRequest = lookup.value
+      if (pullRequest === null) continue
       const ref = { repository: own.repository, number: pullRequest.number }
       const key = pullRequestKey(ref)
       const { standing, failedTests }: Pick<TrackedPullRequest, 'standing' | 'failedTests'> = tracked[key] ?? { standing: { kind: 'not-queued' }, failedTests: [] }
@@ -293,20 +288,24 @@ export function createQueueWatch(deps: {
   }
 
   /** Reads the queues that are due. A queue left unread keeps its last refusal on show. */
-  async function readQueues(covered: Map<string, RepositoryRef>, previous: Polls, named: ReadonlySet<string>, problems: Problems): Promise<{ readings: Readings; asked: Map<string, Refusal | null> }> {
+  async function readQueues(covered: Map<string, RepositoryRef>, previous: Repositories, named: ReadonlySet<string>, problems: Problems): Promise<{ readings: Readings; asked: Map<string, Refusal | null> }> {
     const readings: Readings = new Map()
     const asked = new Map<string, Refusal | null>()
     for (const [key, repository] of covered) {
       const last = previous.get(key)
       if (last && !isDue(last, named.has(key), clock.now())) {
-        if (last.refusal) valueFrom({ ok: false, refusal: last.refusal }, problems)
+        if (last.refusal) record(last.refusal, problems)
         continue
       }
       const readAt = clock.now()
       const result = await mergeQueue.read(repository)
-      const reading = valueFrom(result, problems)
-      if (reading) readings.set(key, { ...reading, repository, readAt })
-      asked.set(key, result.ok ? null : result.refusal)
+      if (!result.ok) {
+        asked.set(key, result.refusal)
+        record(result.refusal, problems)
+        continue
+      }
+      asked.set(key, null)
+      readings.set(key, { ...result.value, repository, readAt })
     }
     return { readings, asked }
   }
@@ -322,9 +321,11 @@ export function createQueueWatch(deps: {
     // A path whose repository is unknown might have been the one to ask.
     if (checkout === undefined) return [...located.values()].includes(undefined) ? null : state
     const lookup = await locator.pullRequest(checkout, branch, { fresh: true })
-    const found = valueFrom(lookup, problems)
-    if (!lookup.ok) return null
-    return found?.number === ref.number ? found.state : state
+    if (!lookup.ok) {
+      record(lookup.refusal, problems)
+      return null
+    }
+    return lookup.value?.number === ref.number ? lookup.value.state : state
   }
 
   /** A row whose fate cannot be learnt keeps its standing until a later refresh can. */
@@ -366,11 +367,15 @@ export function createQueueWatch(deps: {
       let departures: Departures | null = new Map()
       if (own.some(([, row]) => awaitsDeparture(row.standing) && !queued.has(row.ref.number))) {
         const result = await mergeQueue.departuresSince(repository, lastSeenAt[key] ?? readAt - FIRST_DEPARTURES_WINDOW_MS)
-        if (!result.ok) resolution.departureRefusals.set(key, result.refusal)
-        const events = valueFrom(result, problems)
-        departures = events && latestByNumber(events)
-        // From the reading, not from now: a pull request it still listed may have left since.
-        if (events) resolution.departuresReadTo[key] = readAt
+        if (result.ok) {
+          departures = latestByNumber(result.value)
+          // From the reading, not from now: a pull request it still listed may have left since.
+          resolution.departuresReadTo[key] = readAt
+        } else {
+          departures = null
+          resolution.departureRefusals.set(key, result.refusal)
+          record(result.refusal, problems)
+        }
       }
       const resolved: Rows = {}
       for (const [rowKey, row] of own) {
@@ -417,7 +422,7 @@ export function createQueueWatch(deps: {
     const { found, unanswered } = await locatePullRequests(local, located, loaded.pullRequests, problems)
     const rows = { ...carriedOver(loaded.pullRequests, unanswered), ...found }
     const covered = coveredRepositories(located, rows)
-    const previous: Polls = full || polled.token !== token ? new Map() : polled.polls
+    const previous: Repositories = full || watched.token !== token ? new Map() : watched.repositories
     const { readings, asked } = await readQueues(covered, previous, named, problems)
     const resolution = await resolveStandings(rows, readings, local, located, loaded.lastSeenAt, problems)
     const open = new Set(local.map(({ id }) => id))
@@ -434,16 +439,18 @@ export function createQueueWatch(deps: {
     })
     const now = clock.now()
     const busy = new Set(Object.values(tracking.pullRequests).flatMap((row) => (awaitsDeparture(row.standing) ? [repositoryKey(row.ref.repository)] : [])))
-    const polls: Polls = new Map()
-    const repositories = [...covered].map(([key, ref]): WatchedRepository => {
+    const repositories: Repositories = new Map()
+    for (const [key, ref] of covered) {
       const last = previous.get(key)
+      if (last && !asked.has(key)) {
+        repositories.set(key, last)
+        continue
+      }
       const refusal = asked.get(key) ?? resolution.departureRefusals.get(key) ?? null
-      const poll = !asked.has(key) && last ? last : pollAfter(refusal, last, busy.has(key) ? intervals.activeMs : intervals.idleMs, now)
-      polls.set(key, poll)
-      return { ref, status: poll.status, failures: poll.failures, dueAt: poll.dueAt }
-    })
-    polled = { token, polls }
-    publishCompleted({ connected: true, repositories, tracking, problems: [...problems.values()] })
+      repositories.set(key, afterReading(ref, refusal, last, busy.has(key) ? intervals.activeMs : intervals.idleMs, now))
+    }
+    watched = { token, repositories }
+    publish({ connected: true, repositories: [...repositories.values()], tracking, problems: [...problems.values()] })
     // Only after saving, so no later refresh can report the same departure again.
     for (const notice of notices) await notifier.notify(notice)
     return ok(undefined)
@@ -460,17 +467,18 @@ export function createQueueWatch(deps: {
 
   async function attempt(demand: Demand): Promise<Outcome> {
     const previous = failure
+    // Before anything is published: subscribers who ask for the schedule must not see a failure this run makes good.
+    failure = null
     let token: string | null = null
     try {
       token = await credentials.token()
       intervals = await deps.intervals()
-      if (token === null) publishCompleted(DISCONNECTED)
+      if (token === null) publish(DISCONNECTED)
       const result = token === null ? ok(undefined) : await run(token, demand)
       if (!result.ok && result.refusal.code !== 'credential-rejected') {
         await recordFailure(result.refusal, token, previous)
         return { kind: 'failed', thrown: null }
       }
-      failure = null
       return { kind: result.ok ? 'completed' : 'credential-rejected' }
     } catch (error) {
       await recordFailure({ code: 'unknown', detail: null }, token, previous)

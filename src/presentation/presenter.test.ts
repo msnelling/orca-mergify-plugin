@@ -50,7 +50,7 @@ const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target: fixLog
 function repoStatus(key: string, status: RepositoryStatus): WatchedRepository {
   const ref = parseRepositoryKey(key)
   assert.ok(ref)
-  return { ref, status, dueAt: now, failures: 0 }
+  return { ref, status, dueAt: now, failures: 0, refusal: null }
 }
 
 type Over = { rows?: TrackedPullRequest[]; repositories?: WatchedRepository[]; dispatches?: FixDispatch[]; problems?: WatchState['problems'] }
