@@ -41,6 +41,20 @@ test('restore reads the token and the stored tracking without touching anything 
   assert.deepEqual([h.workspaces.calls, h.locator.calls, h.mergeQueue.calls].map((c) => c.length), [0, 0, 0])
 })
 
+test('restore reports connected with nothing tracked when the state cannot be read, and the next refresh loads it', async () => {
+  const h = harness({ tracking: stored409Left })
+  const { load } = h.store
+  h.store.load = async () => {
+    throw new Error('tracking state could not be read')
+  }
+  await h.watch.restore()
+  assert.equal(h.watch.state().connected, true)
+  assert.deepEqual(h.watch.state().tracking, EMPTY_TRACKING)
+  h.store.load = load
+  await h.watch.refresh()
+  assert.equal(h.watch.state().tracking.pullRequests['acme/api#409']?.standing.kind, 'left')
+})
+
 test('tracks the pull request of each local workspace branch', async () => {
   const h = harness()
   await h.watch.refresh()

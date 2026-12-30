@@ -6,18 +6,15 @@ import type { Health, Impact, TestVerdict } from '../../domain/test-health.ts'
 
 const STORAGE_KEY = 'tracking'
 
-type Change = Parameters<TrackingStore['update']>[0]
-
 /**
  * The state is read from storage once and then held here, so this must be the only writer of its
  * key. A failed write keeps the new state in memory.
  *
- * The key is never written before it has been read: what it holds would be lost. Until then, changes
- * apply in memory to the empty state, and run again, in order, on the stored one once a read succeeds.
+ * The key is never written before it has been read: what it holds would be lost. While it cannot be
+ * read, `load` and `update` reject, and the next call reads again.
  */
 export function createTrackingStore(orca: OrcaWorkerApi): TrackingStore {
   let held: TrackingState | undefined
-  let unread: { state: TrackingState; changes: Change[] } = { state: EMPTY_TRACKING, changes: [] }
   let tail: Promise<unknown> = Promise.resolve()
 
   // Reads and writes take turns, so a slow read never puts an older state back.
@@ -33,23 +30,10 @@ export function createTrackingStore(orca: OrcaWorkerApi): TrackingStore {
     try {
       stored = await orca.storage.get(STORAGE_KEY)
     } catch {
-      // Not held: the next call reads again.
-      return unread.state
+      throw new Error('tracking state could not be read')
     }
-    const read = isTrackingState(stored) ? stored : EMPTY_TRACKING
-    const { changes } = unread
-    if (changes.length === 0) {
-      held = read
-      return read
-    }
-    const state = changes.reduce((latest, change) => change(latest), structuredClone(read))
-    await write(state)
-    return state
-  }
-
-  /** Keeps a change made before the key could be read. */
-  function defer(change: Change, state: TrackingState): void {
-    unread = { state, changes: [...unread.changes, change] }
+    held = isTrackingState(stored) ? stored : EMPTY_TRACKING
+    return held
   }
 
   async function write(state: TrackingState): Promise<void> {
@@ -68,10 +52,7 @@ export function createTrackingStore(orca: OrcaWorkerApi): TrackingStore {
       inTurn(async () => {
         const latest = structuredClone(await current())
         const next = change(latest)
-        if (next !== latest) {
-          if (held) await write(structuredClone(next))
-          else defer(change, structuredClone(next))
-        }
+        if (next !== latest) await write(structuredClone(next))
         return structuredClone(next)
       })
   }

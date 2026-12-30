@@ -3,7 +3,7 @@ import { type Credentials, ok, refuse } from '../../application/ports.ts'
 
 const TOKEN_KEY = 'mergify.token'
 
-/** Nothing here logs. A failed `clear` rejects, so a token that is still stored never passes for removed. */
+/** Nothing here logs. */
 export function createCredentials(orca: OrcaWorkerApi): Credentials {
   return {
     token: async () => {
@@ -24,6 +24,13 @@ export function createCredentials(orca: OrcaWorkerApi): Credentials {
         return refuse('secrets-unavailable')
       }
     },
-    clear: () => orca.secrets.delete(TOKEN_KEY)
+    clear: async () => {
+      try {
+        await orca.secrets.delete(TOKEN_KEY)
+        return ok(undefined)
+      } catch {
+        return refuse('secrets-unavailable')
+      }
+    }
   }
 }

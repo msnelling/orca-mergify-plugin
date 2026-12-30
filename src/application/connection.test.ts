@@ -10,6 +10,9 @@ type Overrides = {
   verify?: TokenVerifier['verify']
   importToken?: TokenImporter['importToken']
   store?: Credentials['store']
+  clear?: Credentials['clear']
+  /** Makes the reset of what is tracked fail, as when the stored state cannot be read. */
+  resetFails?: boolean
 }
 
 function make(over: Overrides = {}) {
@@ -18,6 +21,11 @@ function make(over: Overrides = {}) {
   const importer = fakeImporter()
   const store = fakeStore(over.tracking)
   if (over.store) credentials.store = over.store
+  if (over.clear) credentials.clear = over.clear
+  if (over.resetFails)
+    store.update = async () => {
+      throw new Error('tracking state could not be read')
+    }
   if (over.verify) verifier.verify = over.verify
   if (over.importToken) importer.importToken = over.importToken
   let refreshes = 0
@@ -91,10 +99,38 @@ test('a refused token leaves the previous account and what was tracked for it al
 
 test('disconnect clears the token and every tracked fact of that account, then refreshes', async () => {
   const { connection, credentials, store, refreshes } = make({ token: 'mut_test_0000', tracking: tracked })
-  await connection.disconnect()
+  assert.deepEqual(await connection.disconnect(), ok(undefined))
   assert.equal(await credentials.token(), null)
   assert.deepEqual(store.current(), EMPTY_TRACKING)
   assert.equal(refreshes(), 1)
+})
+
+test('a token that cannot be deleted stops the disconnect: it is still connected, so nothing else is reset', async () => {
+  const { connection, store, refreshes } = make({ token: 'mut_test_0000', tracking: tracked, clear: async () => refuse('secrets-unavailable') })
+  assert.deepEqual(await connection.disconnect(), refuse('secrets-unavailable'))
+  assert.deepEqual(store.current(), tracked)
+  assert.equal(refreshes(), 0)
+})
+
+test('once the token is cleared, a failed reset does not stop the disconnect', async () => {
+  const { connection, credentials, refreshes } = make({ token: 'mut_test_0000', tracking: tracked, resetFails: true })
+  assert.deepEqual(await connection.disconnect(), ok(undefined))
+  assert.equal(await credentials.token(), null)
+  assert.equal(refreshes(), 1)
+})
+
+test("a failed reset while connecting clears the new token again, so it never runs over another account's state", async () => {
+  const { connection, credentials, refreshes } = make({ token: 'mut_old_0000', tracking: tracked, resetFails: true })
+  assert.deepEqual(await connection.connectWithToken('mut_test_0000'), refuse('host-unavailable'))
+  assert.equal(await credentials.token(), null)
+  // The previous account is gone too, which only a refresh shows.
+  assert.equal(refreshes(), 1)
+})
+
+test('a new token that cannot be cleared again after a failed reset is not refreshed with', async () => {
+  const { connection, refreshes } = make({ resetFails: true, clear: async () => refuse('secrets-unavailable') })
+  assert.deepEqual(await connection.connectWithToken('mut_test_0000'), refuse('host-unavailable'))
+  assert.equal(refreshes(), 0)
 })
 
 test('connecting replaces a previous account and drops what was tracked for it', async () => {

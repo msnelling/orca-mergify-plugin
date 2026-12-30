@@ -44,6 +44,7 @@ export type Notice =
   | { kind: 'merged'; pullRequest: PullRequestRef; branch: string }
   | { kind: 'left'; pullRequest: PullRequestRef; branch: string; reason: string | null }
   | { kind: 'command'; command: 'queue' | 'dequeue'; result: Result<PullRequestRef> }
+  | { kind: 'disconnect-refused'; refusal: Refusal }
 export type PollIntervals = { activeMs: number; idleMs: number }
 
 export interface MergeQueue {
@@ -85,18 +86,20 @@ export interface FixAgentLauncher {
   launch(request: { projectId: string; name: string; baseBranch: string; agent: string; brief: string }): Promise<Result<LaunchedFix>>
 }
 export interface TrackingStore {
+  /** Rejects when the stored state cannot be read: never the empty state, which means nothing is tracked. */
   load(): Promise<TrackingState>
   /**
    * The only way to write. Changes run one at a time, each on the state the previous one left;
    * returns what is now stored. A change that returns the state it was given writes nothing.
-   * A change may run again later, on a newer state, so it takes nothing from the moment it runs.
+   * Like load, rejects when the stored state cannot be read, and then changes nothing.
    */
   update(change: (latest: TrackingState) => TrackingState): Promise<TrackingState>
 }
 export interface Credentials {
   token(): Promise<string | null>
   store(token: string): Promise<Result<void>>
-  clear(): Promise<void>
+  /** Refused when the token could not be deleted: it is still stored. */
+  clear(): Promise<Result<void>>
 }
 export interface Notifier {
   notify(notice: Notice): Promise<void>

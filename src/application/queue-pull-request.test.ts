@@ -35,7 +35,7 @@ test('queue asks Mergify, records the pending request, and refreshes', async () 
   assert.equal(m.refreshes(), 1)
 })
 
-test('a request run again by the store keeps the time it was made', async () => {
+test('a request the store saves later keeps the time it was made', async () => {
   const m = make(stored418Ready)
   const requestedAt = m.clock.now()
   const changes: Parameters<typeof m.store.update>[0][] = []

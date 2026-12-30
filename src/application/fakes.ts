@@ -44,6 +44,7 @@ export function fakeCredentials(token: string | null = null) {
     },
     clear: async () => {
       stored = null
+      return ok(undefined)
     }
   })
 }

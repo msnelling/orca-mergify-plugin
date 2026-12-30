@@ -22,15 +22,15 @@ test('the token is stored only in secrets, under one key', async () => {
 test('absent is null; clear removes it; clearing twice is fine', async () => {
   const m = await mountOrca({ secrets: { 'mergify.token': 'mut_test_0000' } })
   const c = createCredentials(m.orca)
-  await c.clear()
-  await c.clear()
+  assert.deepEqual(await c.clear(), ok(undefined))
+  assert.deepEqual(await c.clear(), ok(undefined))
   assert.equal(await c.token(), null)
   assert.deepEqual(m.host.data().secrets, {})
 })
 
-test('a token that could not be removed is not reported as removed', async () => {
+test('a token that could not be removed is a refusal, not reported as removed', async () => {
   const m = await mountOrca({ results: { 'secrets.delete': throwing('action_failed', 'could not write') } })
-  await assert.rejects(createCredentials(m.orca).clear(), /could not write/)
+  assert.deepEqual(await createCredentials(m.orca).clear(), refuse('secrets-unavailable'))
 })
 
 test('when secrets cannot be protected at rest the token is refused, not stored', async () => {

@@ -39,7 +39,7 @@ export type RepositoryStatus = 'ok' | 'no-queue' | 'inaccessible' | 'failing'
 export type WatchedRepository = { ref: RepositoryRef; defaultBranch: string; projectIds: string[]; status: RepositoryStatus; dueAt: number; failures: number }
 export type WatchState = { connected: boolean; repositories: WatchedRepository[]; tracking: TrackingState; refreshedAt: number | null; problems: Refusal[] }
 export type QueueWatch = {
-  /** Reads the credentials and the stored tracking: no network, no CLI. */
+  /** Reads the credentials and the stored tracking: no network, no CLI. Tracking that cannot be read shows as empty until a refresh loads it. */
   restore(): Promise<void>
   /** Never overlaps itself. A plain refresh reads only the repositories that are due; a full one reads them all. */
   refresh(options?: { full?: boolean }): Promise<void>
@@ -461,7 +461,7 @@ export function createQueueWatch(deps: {
   return {
     restore: async () => {
       if ((await credentials.token()) === null) return
-      current = { ...current, connected: true, tracking: await store.load() }
+      current = { ...current, connected: true, tracking: await store.load().catch(() => EMPTY_TRACKING) }
     },
     refresh: (options) => {
       const full = options?.full ?? false

@@ -14,7 +14,7 @@ export type Connection = {
   isConnected(): Promise<boolean>
   connectWithToken(token: string): Promise<Result<void>>
   connectWithCli(): Promise<Result<void>>
-  disconnect(): Promise<void>
+  disconnect(): Promise<Result<void>>
 }
 
 export function createConnection(deps: {
@@ -26,10 +26,14 @@ export function createConnection(deps: {
 }): Connection {
   const { credentials, verifier, importer, store, refresh } = deps
 
-  // What was tracked belongs to the account that was connected, so it never outlives a change of token.
-  async function startAfresh(): Promise<void> {
-    await store.update(() => EMPTY_TRACKING)
-    await refresh()
+  /** What was tracked belongs to the account that was connected, so it never outlives a change of token. Answers whether it is gone. */
+  async function reset(): Promise<boolean> {
+    try {
+      await store.update(() => EMPTY_TRACKING)
+      return true
+    } catch {
+      return false
+    }
   }
 
   async function connectWithToken(pasted: string): Promise<Result<void>> {
@@ -39,8 +43,14 @@ export function createConnection(deps: {
     if (!verified.ok) return verified
     const stored = await credentials.store(token)
     if (!stored.ok) return stored
-    await startAfresh()
-    return ok(undefined)
+    if (await reset()) {
+      await refresh()
+      return ok(undefined)
+    }
+    // The new token must not run over another account's state. A refresh shows that neither account is connected.
+    const cleared = await credentials.clear()
+    if (cleared.ok) await refresh()
+    return refuse('host-unavailable')
   }
 
   return {
@@ -51,8 +61,12 @@ export function createConnection(deps: {
       return imported.ok ? connectWithToken(imported.value) : imported
     },
     disconnect: async () => {
-      await credentials.clear()
-      await startAfresh()
+      const cleared = await credentials.clear()
+      if (!cleared.ok) return cleared
+      // Without a token nothing tracked is shown, and connecting resets again, so a failed reset can wait.
+      await reset()
+      await refresh()
+      return ok(undefined)
     }
   }
 }
