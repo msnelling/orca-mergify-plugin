@@ -15,6 +15,9 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 - **SOLID, KISS and DRY.** One responsibility per type and function; the simplest design that meets
   the need, without speculative generality; one source of truth for each fact. DRY is about
   knowledge, not code that merely looks alike.
+- **Test-driven development.** Write the failing test first, watch it fail for the right reason,
+  then write the least code that passes it, and refactor with the tests green. No production code
+  without a test that demanded it.
 - **Broader refactors are discussed first.** If a better solution needs a refactor wider than the
   task covers, stop and raise it before starting, rather than patching around it or refactoring
   unasked.
@@ -35,7 +38,9 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 - **Branching:** the base branch is `main`; work happens on feature branches.
 - **Plans and specs:** `docs/plans`. `/x:shipit` archives a shipped branch's plans to
   `docs/plans/archive`; they stay put while the branch is open.
-- **PR labels:** the repo has no remote and no label list; apply no labels.
+- **PR labels:** choose from the repository's own label list (`gh label list`) the labels that
+  describe the change, such as `enhancement`, `bug` or `documentation`; at most two. Never apply
+  `duplicate`, `invalid`, `wontfix`, `question`, `good first issue` or `help wanted`.
 - **Draft CI:** there is no CI.
 - **Production telemetry:** none.
 
