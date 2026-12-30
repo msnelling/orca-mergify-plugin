@@ -2478,6 +2478,26 @@ git add README.md CLAUDE.md
 git commit -m "docs: describe the Mergify plugin and its layout"
 ```
 
+### Task 29a: Close the findings the gate reviews left open
+**Risk:** high
+
+**Files:**
+- Modify: `src/application/connection.ts`, `src/application/watch-queue.ts`, `src/adapters/mergify-http.ts`, `src/presentation/panel.tsx`
+- Test: the test file beside each
+
+**Rules.**
+1. **Connecting checks the tracking state before it stores the token.** The order is validate → verify → `store.load()` → `credentials.store` → reset → refresh. When `load` rejects the answer is `refuse('host-unavailable')` and nothing has changed: the previous account stays connected with its own state. After one successful read the store no longer rejects, so the "clear the new token again" path of Task 19b goes away, and with it the case where that clear is refused as well.
+2. **A repository named in a failed run is read by the next run.** Named repositories are kept until a run completes, whether or not a caller is waiting. The retry is otherwise a plain one, and a repository that is backing off keeps its backoff.
+3. **The measured query length is the sent length.** `queryString` also encodes `'` as `%27`, as the URL serialiser behind `fetch` does, and a lone surrogate is replaced (`toWellFormed`) so that encoding never throws out of `verdicts`.
+4. **A press's leftovers go when the connection changes.** When a posted snapshot's `status` differs from the one on show, `notice` and `tokenDraft` are cleared.
+5. **Every press waits as long as its work can take.** Connecting, Refresh, Queue, Dequeue and Quarantine all end with a refresh, which runs `gh` once or more per workspace and can pass Orca's 30 s default. All requests sent through `act` use the 120 s limit that `fix.dispatch` already has, from one constant.
+
+- [ ] **Step 1: Write the failing tests:** (1) `load` rejects → `host-unavailable`, the previous token still stored, `credentials.store` never called, no refresh; replace the two tests that pin the clear-again path; (2) a named run fails with nobody waiting, then a plain refresh reads the named repository, and a failing one is still not read; (3) 50 names full of apostrophes give `new URL(url).href.length` of at most 6,000 for every request, and a name holding a lone surrogate resolves; (4) `connection.saveToken` rejects with `hostError('timeout')`, then `state.changed` posts `fixtures.empty` → no notice is shown, and a later `disconnected` post shows neither the notice nor the token; (5) the recorded request options carry the limit, if the test kit exposes them; otherwise say in the notes that it does not.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run the gate** (with validate and check).
+- [ ] **Step 5: Commit** the files above with `fix: close the findings left open by the task reviews`.
+
 ### Task 30: Manual live-verification checklist
 **Risk:** normal
 
