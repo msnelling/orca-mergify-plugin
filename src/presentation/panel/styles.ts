@@ -68,7 +68,7 @@ input[aria-invalid='true'] { border-color: var(--failed); }
 .dot { position: absolute; z-index: 1; left: 2px; top: 3px; width: 13px; height: 13px; border: 3px solid var(--line); border-radius: 50%; background: var(--orca-background); transition: border-color 0.3s, background-color 0.3s; }
 .target .dot, .done .dot { border-color: var(--lane); background: var(--lane); }
 .queued .dot { border-color: var(--lane); }
-.lane > .target { padding-bottom: 0; }
+.lane > .target:has(+ .stretch) { padding-bottom: 0; }
 .lane > .stretch { min-height: 60px; padding-top: 6px; color: var(--quiet); }
 .stretch strong { color: var(--orca-foreground); }
 .fill { position: absolute; left: 7px; bottom: -10px; width: 3px; height: calc((100% + 20px) * var(--share)); background: var(--lane); transition: height 0.6s ease; }
