@@ -35,7 +35,7 @@ whether a failure is flaky.
 ## Anti-goals
 
 - Hiding a real regression: the plugin must show Mergify's health verdict (flaky or broken, with
-  confidence) next to every quarantine button, and never quarantine without a press.
+  its failure impact) next to every quarantine button, and never quarantine without a press.
 - Duplicating Mergify's logic (flakiness detection, retry policy, culprit finding).
 - Leaking the Mergify token: it lives only in Orca's encrypted plugin secrets, is sent only to the
   Mergify API host, and never reaches a panel, a log, storage or an agent prompt.
@@ -62,9 +62,9 @@ From Mergify's documentation (not yet exercised against a real repository):
   Refusals carry codes such as `PULL_REQUEST_ALREADY_QUEUED`, `PULL_REQUEST_NOT_QUEUEABLE`,
   `MERGE_QUEUE_DISABLED`.
 - Queue state: `GET …/merge-queue/status` (batches, their pull requests, checks summary, ETAs),
-  `GET …/merge-queue/pull/{n}` (position, CI state, waiting reason), `GET …/queue/pause`.
+  `GET …/merge-queue/pull/{n}` (position, CI state, waiting reason), `GET …/merge-queue/pause`.
 - Why a pull request left: the events log, type `action.queue.leave`, with a dequeue reason.
-- Tests: health is healthy, flaky, broken or dormant. `GET /v1/ci/{owner}/repositories/{repo}/test-states`
+- Tests: health is healthy, flaky, broken or dormant. `GET /v1/ci/{owner}/repositories/{repo}/search/tests`
   filters by `health_status`; `…/tests/{test_id}/failures` gives exception types, messages and
   counts; `POST …/test-states` with `state: "quarantined"` and `unquarantine_when_healthy`.
   Quarantine needs the `ci_insights_quarantine` subscription feature (402 otherwise).
@@ -83,7 +83,8 @@ Approach A was chosen. The CLI is still used in two narrow places: importing the
 
 ## What the user sees
 
-Status bar, one item, pressing it opens the panel:
+Status bar, one item; pressing it refreshes now (Orca gives a plugin no way to open its own
+panel, which is opened from its sidebar icon):
 
 ```
 ⑂ Queue 2 · #412 1st          (neutral)
@@ -97,14 +98,14 @@ Queue
   #412  fix/cache-eviction          1st · CI running 45/67 · ~12 min     [Dequeue]
   #415  feat/export-csv            waiting for #412
   #409  fix/login-timeout          Left queue: checks failed            [Requeue] [Open PR]
-           ✗ test_login_timeout     flaky · high confidence      [Quarantine] [Fix with agent]
+           ✗ test_login_timeout     flaky · high impact          [Quarantine] [Fix with agent]
            ✗ build / lint
 Ready to queue
   #418  chore/bump-deps                                                  [Queue]
 
 Flaky and broken tests   acme/api ▾
-  test_login_timeout        flaky · high     quarantined    agent working → open workspace
-  test_export_pagination    flaky · medium                  [Quarantine] [Fix with agent]
+  test_login_timeout        flaky · high impact     quarantined    agent working → open workspace
+  test_export_pagination    flaky · medium impact                [Quarantine] [Fix with agent]
   test_invoice_totals       broken                          [Quarantine] [Fix with agent]
 ```
 
@@ -134,7 +135,7 @@ src/worker.ts                                                      composition r
   not queued, queued (position, CI state, ETA), merged, left unmerged (with reason). `diffQueue`
   takes the previous and next standings and returns transitions; it is a table of before/after
   cases. Also the rule for "ready to queue".
-- `test-health.ts` — `TestVerdict` (healthy, flaky, broken or dormant, with confidence),
+- `test-health.ts` — `TestVerdict` (healthy, flaky, broken or dormant, with failure impact),
   quarantine as a state separate from health, `FailureSample`, and the rule for which rows may
   offer Quarantine and Fix with agent.
 - `fix-dispatch.ts` — the `FixDispatch` record, the no-duplicates rule, when a record ends, and
@@ -209,7 +210,7 @@ Behaviour decided here:
   and, when an agent was dispatched, its branch.
 - **Fix with agent:** `workspace.create` in the test's project on a branch `fix/flaky-<test-slug>`,
   with the agent named in settings. The brief gives the test name, Mergify's health and
-  confidence, and the recorded failure types and messages; asks for a root-cause fix (no added
+  impact, and the recorded failure types and messages; asks for a root-cause fix (no added
   retries, skips or sleeps) proven by repeated runs; says to open a pull request; and names the
   `mergify` CLI commands for checking test health. It contains no token.
 - **Token:** one personal Mergify user token (`mut_…`), which acts as its owner across every
@@ -237,7 +238,11 @@ Behaviour decided here:
   Requeue only.
 - **Feature absence:** a 402 for Test Engine hides the test sections for that repository behind a
   one-line note; queue features keep working.
-- **Auth failure:** a 401 or 403 credential refusal returns the panel to the not-connected state.
+- **Auth failure:** Mergify answers 403 both for a refused credential and for a missing
+  permission, so status alone cannot tell them apart. On a 401, or a 403 whose `error_code` does
+  not name a repository-level refusal, the adapter checks the credential with `GET /v1/user`: if
+  that fails the plugin returns to the not-connected state; if it passes, only that repository is
+  marked inaccessible.
 
 Manifest: id `mergify`, `trusted-worker`, one panel, one status bar item, four commands, settings
 (poll intervals, agent), and capabilities `storage:own`, `secrets:own`, `settings:own`,
@@ -263,13 +268,43 @@ Test-driven throughout: the failing test first, then the least code that passes 
 - Exact response shapes and the right list endpoint for flaky and broken tests: confirm against
   the live API with a read-only call before coding the client. Mergify versions its API with a
   `Mergify-Version` header; pin one.
-- **Unverified:** how to learn *which tests* failed in a queued pull request's checks. If the API
-  offers no way to read failing tests for a commit or check run, the failed row lists failed checks
-  only, and "Fix with agent" on that row briefs the agent with the pull request and failed check to
-  find the test itself; the no-duplicates key is then pull request plus check. Report which it
-  turned out to be.
+- Failing test names for a queued pull request come from
+  `test-selection/batches/{batch_id}/failure-first` (the batch id is in the `action.queue.leave`
+  event), then `search/tests?test_name=` for each test's health. It reports the latest run only, at
+  most 50 tests, and omits quarantined ones. When there is no batch id or no result, the failed row
+  lists failed checks only, and "Fix with agent" briefs the agent with the pull request and the
+  failed check; the no-duplicates key is then pull request plus check.
 - Whether `mergify auth token` output is stable enough to parse; fall back to paste-only if not.
 - Panel wording, icons, and layout details within the sketch above.
+
+## Resolved by the integration map
+
+Full detail is in `2026-12-30-mergify-plugin-map.md`; these are the decisions it forced.
+
+1. `engines.orca` is `>=1.4.259`, the floor for `workspace:create`.
+2. Pin `Mergify-Version: 2026-12-14`, and confirm response shapes at that version in the live pass.
+3. Departures are read from `/repos/{o}/{r}/logs?event_type=action.queue.leave` with an explicit
+   `received_from` taken from the last-seen time kept in `orca.storage`.
+4. A palette command's return value is not shown, so Queue and Dequeue report their outcome by
+   notification and in the panel's state.
+5. There is no panel-shown event. The panel's `state.get` request on each show is the "seen"
+   signal that clears the status bar's error tone.
+6. Workspace events carry two ids. Only `adapters/orca/workspaces.ts` knows this; it matches on
+   the list id and reconciles against `workspace.list` for missed events.
+7. Fix workspaces pass the repository's default branch as `baseBranch`, run the project's setup
+   as normal, and open in the background. A setup failure is shown as the refusal reason. When
+   the agent fails after the workspace exists, the dispatch is recorded against that workspace
+   rather than retried, so no duplicate is made. The brief is kept within 4096 characters.
+8. Node's built-in types come from `@types/node` as a dev dependency with a `package.json`;
+   `node_modules/` is not committed.
+9. Repository identity and default branch come from one source, `gh repo view --json
+   nameWithOwner,defaultBranchRef`, which is what `gh pr view` itself resolves against.
+10. Test sections have three distinct empty states: quarantine not in the subscription (402),
+    Test Engine not set up, and the branch not tracked.
+11. Startup is inert without a token and tolerates an unavailable host, because
+    `orca plugin check` runs the real `activate`. `deactivate` clears the poll timer.
+12. Rate limits are undocumented, so backoff is defensive: exponential on 429 and 5xx, honouring
+    `Retry-After` when present.
 
 ## Decisions made in design and approved with it
 
