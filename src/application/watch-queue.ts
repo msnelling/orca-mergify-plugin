@@ -61,7 +61,7 @@ export type QueueWatch = {
   /** For when the user has connected or disconnected: the stored token, if any, is used again. */
   forgetRejection(): void
   markSeen(): Promise<void>
-  /** Refused when nothing is tracked under the key. */
+  /** Removes a row that left the queue, then refreshes, as its branch may still be checked out. Refused when nothing is tracked under the key. */
   dismiss(key: string): Promise<Result<void>>
   nextDelayMs(): number
   subscribe(listener: (state: WatchState) => void): () => void
@@ -415,21 +415,21 @@ export function createQueueWatch(deps: {
     return resolution
   }
 
-  /** Applies a change to the stored rows, telling subscribers only when there is one. Answers what is now stored. */
-  async function changeRows(change: (key: string, row: TrackedPullRequest) => TrackedPullRequest): Promise<TrackingState> {
+  /** Applies a change to the stored rows, telling subscribers only when there is one; null removes the row. Answers what is now stored. */
+  async function changeRows(change: (key: string, row: TrackedPullRequest) => TrackedPullRequest | null): Promise<{ changed: boolean; tracking: TrackingState }> {
     let changed = false
     const tracking = await store.update((latest) => {
       const pullRequests = Object.fromEntries(
-        Object.entries(latest.pullRequests).map(([key, row]) => {
+        Object.entries(latest.pullRequests).flatMap(([key, row]) => {
           const next = change(key, row)
           changed ||= next !== row
-          return [key, next]
+          return next ? [[key, next]] : []
         })
       )
       return changed ? { ...latest, pullRequests } : latest
     })
     if (changed) publish({ ...current, tracking })
-    return tracking
+    return { changed, tracking }
   }
 
   /**
@@ -554,6 +554,17 @@ export function createQueueWatch(deps: {
     if (outcome.kind === 'failed' && outcome.thrown) throw outcome.thrown.error
   }
 
+  function refresh(options?: { full?: boolean; repository?: RepositoryRef }): Promise<void> {
+    const repository = options?.repository
+    const demand: Demand = { full: options?.full ?? false, repositories: new Set(repository ? [repositoryKey(repository)] : []) }
+    if (flight) {
+      waiting = waiting ? combined(waiting, demand) : demand
+      return flight
+    }
+    flight = fly(demand)
+    return flight
+  }
+
   return {
     restore: async () => {
       const stored = await credentials.token()
@@ -562,16 +573,7 @@ export function createQueueWatch(deps: {
       if (!stored.ok) failure = { runs: 0, at: clock.now(), refusal: stored.refusal }
       current = { ...current, connected: true, tracking: await store.load().catch(() => EMPTY_TRACKING), problems: stored.ok ? [] : [stored.refusal] }
     },
-    refresh: (options) => {
-      const repository = options?.repository
-      const demand: Demand = { full: options?.full ?? false, repositories: new Set(repository ? [repositoryKey(repository)] : []) }
-      if (flight) {
-        waiting = waiting ? combined(waiting, demand) : demand
-        return flight
-      }
-      flight = fly(demand)
-      return flight
-    },
+    refresh,
     state: () => current,
     forgetRejection: () => {
       if (!rejection) return
@@ -589,10 +591,10 @@ export function createQueueWatch(deps: {
       await changeRows((_, row) => (row.standing.kind === 'left' && !row.standing.seen ? { ...row, standing: { ...row.standing, seen: true } } : row))
     },
     dismiss: async (dismissed) => {
-      const { pullRequests } = await changeRows((key, row) =>
-        key === dismissed && row.standing.kind === 'left' ? { ...row, standing: { kind: 'not-queued' }, failedTests: [] } : row
-      )
-      return pullRequests[dismissed] ? ok(undefined) : refuse('no-pull-request')
+      const { changed, tracking } = await changeRows((key, row) => (key === dismissed && row.standing.kind === 'left' ? null : row))
+      if (!changed) return tracking.pullRequests[dismissed] ? ok(undefined) : refuse('no-pull-request')
+      await refresh()
+      return ok(undefined)
     },
     subscribe: (listener) => {
       listeners.add(listener)

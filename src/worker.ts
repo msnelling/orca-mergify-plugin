@@ -84,13 +84,17 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     cancelTimer = clock.schedule(() => void logged(refresh()), watch.nextDelayMs())
   }
 
-  /** Every refresh goes through here, whoever asks: any of them can change when the next one is due. */
-  async function refresh(options?: Parameters<QueueWatch['refresh']>[0]): Promise<void> {
+  /** Everything that has the watch refresh goes through here, whoever asks: it can change when the next refresh is due. */
+  async function thenReschedule<T>(run: () => Promise<T>): Promise<T> {
     try {
-      await watch.refresh(options)
+      return await run()
     } finally {
       scheduleNext()
     }
+  }
+
+  function refresh(options?: Parameters<QueueWatch['refresh']>[0]): Promise<void> {
+    return thenReschedule(() => watch.refresh(options))
   }
 
   /** The name only: an error's message may hold the token. */
@@ -162,7 +166,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   orca.panels.handle('connection.saveToken', answer(({ token }) => connection.connectWithToken(token)))
   orca.panels.handle('queue.add', answer(({ pullRequest }) => actions.queue(pullRequest)))
   orca.panels.handle('queue.remove', answer(({ pullRequest }) => actions.dequeue(pullRequest)))
-  orca.panels.handle('departure.dismiss', answer(({ pullRequest }) => watch.dismiss(pullRequest)))
+  orca.panels.handle('departure.dismiss', answer(({ pullRequest }) => thenReschedule(() => watch.dismiss(pullRequest))))
   orca.panels.handle(
     'backlog.select',
     answer(async ({ repository }) => {

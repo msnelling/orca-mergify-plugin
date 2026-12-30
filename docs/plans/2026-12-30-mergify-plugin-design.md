@@ -232,8 +232,9 @@ Behaviour decided here:
   have no queue request pending. The plugin does not pre-judge approval or CI; it relays Mergify's
   refusal code if Queue is pressed too early. Re-resolved on workspace events and on Refresh.
 - **A "left queue" row** is persisted in `orca.storage` and removed when the pull request is
-  requeued, merged or closed, or when its Dismiss control is pressed. The status bar's error tone
-  clears once the panel has been shown with that row visible.
+  requeued, merged or closed, or when its Dismiss control is pressed. A dismissed pull request is
+  listed as ready to queue only when the refresh that follows still finds its branch checked out. The
+  status bar's error tone clears once the panel has been shown with that row visible.
 - **An "agent working" record** ends when its workspace is removed, when Mergify reports the test
   healthy again, or when cleared by hand from the row. A workspace counts as removed only once Orca
   has listed it and then no longer does, as a new one may not be in the list yet.

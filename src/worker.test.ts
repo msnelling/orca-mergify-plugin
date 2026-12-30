@@ -301,11 +301,16 @@ test('panel requests reach their use cases and answer with a typed result', asyn
   await b.worker.deactivate()
 })
 
-test('a dismissed departure is gone from the next post', async () => {
-  const b = await boot({ storage: { tracking: stored409Left } })
+test('a dismissed departure whose workspace is gone is nowhere in the next post, and the refresh that ran reschedules the poll', async () => {
+  const others = WORKSPACES.filter(({ id }) => id !== 'identity:ws-409')
+  const b = await boot({ storage: { tracking: stored409Left }, results: { 'workspace.list': { workspaces: others, truncated: false } } })
   await b.settle()
+  const timers = b.clock.scheduled.length
   assert.deepEqual(await b.worker.request('departure.dismiss', { pullRequest: 'acme/api#409' }), { ok: true })
-  assert.deepEqual(lastConnected(b).queue.map(({ number }) => number), [412])
+  const { queue, ready } = lastConnected(b)
+  assert.deepEqual([queue, ready].map((rows) => rows.map(({ number }) => number)), [[412], [418]])
+  assert.equal(b.clock.scheduled.length, timers + 1)
+  assert.equal(b.clock.cancelled, timers)
   await b.worker.deactivate()
 })
 
