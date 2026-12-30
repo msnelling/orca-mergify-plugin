@@ -1,5 +1,5 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import { type LocalWorkspace, ok, refuse, type Workspaces } from '../../application/ports.ts'
+import { type LocalWorkspace, ok, type Result, refuse, type Workspaces } from '../../application/ports.ts'
 
 /** A host that records no `hostId`, as for a project-group folder, is this machine. */
 const isLocal = ({ hostId }: { hostId: string | null }): boolean => hostId === 'local' || hostId === null
@@ -37,9 +37,9 @@ export function createWorkspaces(orca: OrcaWorkerApi): Workspaces {
     if (listed !== undefined && listed !== (context.branch || null)) tell()
   })
 
-  async function local(): Promise<LocalWorkspace[]> {
+  async function local(): Promise<Result<LocalWorkspace[]>> {
     const list = await orca.host.call('workspace.list').catch(() => null)
-    if (list === null) return []
+    if (list === null) return refuse('host-unavailable')
     if (list.truncated && !truncationLogged) {
       truncationLogged = true
       orca.log('workspace.list was truncated at 500 rows; some workspaces are not watched')
@@ -48,7 +48,7 @@ export function createWorkspaces(orca: OrcaWorkerApi): Workspaces {
     for (const id of removed) if (!held.has(id)) removed.delete(id)
     const rows = list.workspaces.filter((row) => isLocal(row) && !removed.has(row.id))
     listedBranches = new Map(rows.map(({ id, branch }) => [id, branch]))
-    return rows.map(({ id, projectId, name, path, branch }) => ({ id, projectId: projectId ?? null, name, path, branch }))
+    return ok(rows.map(({ id, projectId, name, path, branch }) => ({ id, projectId: projectId ?? null, name, path, branch })))
   }
 
   return {
@@ -56,9 +56,9 @@ export function createWorkspaces(orca: OrcaWorkerApi): Workspaces {
     projects: async () => {
       try {
         const { projects } = await orca.host.call('project.list')
-        return projects.filter((project) => project.kind === 'git' && isLocal(project)).map(({ id, name, path }) => ({ id, name, path }))
+        return ok(projects.filter((project) => project.kind === 'git' && isLocal(project)).map(({ id, name, path }) => ({ id, name, path })))
       } catch {
-        return []
+        return refuse('host-unavailable')
       }
     },
     focused: async () => {
@@ -66,10 +66,11 @@ export function createWorkspaces(orca: OrcaWorkerApi): Workspaces {
       try {
         id = (await orca.host.call('workspace.readContext'))?.workspaceId
       } catch {
-        return null
+        return refuse('host-unavailable')
       }
-      if (id === undefined) return null
-      return (await local()).find((workspace) => workspace.id === id) ?? null
+      if (id === undefined) return ok(null)
+      const listed = await local()
+      return listed.ok ? ok(listed.value.find((workspace) => workspace.id === id) ?? null) : listed
     },
     open: async (workspaceId) => {
       try {

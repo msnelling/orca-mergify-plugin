@@ -8,7 +8,7 @@ export type RefusalCode =
   | 'not-queued' | 'pull-request-not-found' | 'command-restricted' | 'write-role-required' | 'configuration-invalid'
   | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked' | 'already-quarantined' | 'ambiguous-test-name'
   | 'rate-limited' | 'unavailable' | 'unexpected-response' | 'no-pull-request' | 'no-workspace' | 'no-project'
-  | 'no-default-branch' | 'duplicate-dispatch' | 'setup-failed' | 'brief-too-long' | 'unknown'
+  | 'no-default-branch' | 'duplicate-dispatch' | 'setup-failed' | 'brief-too-long' | 'host-unavailable' | 'unknown'
 export type Refusal = { code: RefusalCode; detail: string | null; retryAfterMs?: number }
 export type Result<T> = { ok: true; value: T } | { ok: false; refusal: Refusal }
 
@@ -74,9 +74,10 @@ export interface PullRequestLocator {
   forget(): void
 }
 export interface Workspaces {
-  local(): Promise<LocalWorkspace[]>
-  projects(): Promise<LocalProject[]>
-  focused(): Promise<LocalWorkspace | null>
+  // Refused with 'host-unavailable' when Orca does not answer: never an empty list, which means there are none.
+  local(): Promise<Result<LocalWorkspace[]>>
+  projects(): Promise<Result<LocalProject[]>>
+  focused(): Promise<Result<LocalWorkspace | null>>
   open(workspaceId: string): Promise<Result<void>>
   subscribe(listener: () => void): () => void
 }

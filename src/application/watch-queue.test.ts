@@ -340,7 +340,7 @@ test('dismiss removes a left row and nothing else', async () => {
 /** Holds the refresh at its queue read: `started` resolves when it gets there, `release` lets it go on. */
 function held(h: Harness) {
   let start = () => {}
-  let release = (_: Result<QueueReading>) => {}
+  let release = (_: Result<QueueReading> | Promise<never>) => {}
   const started = new Promise<void>((resolve) => {
     start = resolve
   })
@@ -689,4 +689,167 @@ test('refreshes never overlap: a call made during one waits for it, and a full c
   h.release()
   await Promise.all([first, second, third])
   assert.equal(queueReads(h), 2) // the first, then one full run for the waiters
+})
+
+for (const over of [{ localRefusal: 'host-unavailable' }, { projectsRefusal: 'host-unavailable' }] as const) {
+  test(`a refused listing (${Object.keys(over)[0]}) changes nothing that is stored and says why`, async () => {
+    const before = { ...stored409LeftAnd412Queued, dispatches: [dispatchLogin] }
+    const h = harness({ tracking: before, ...over })
+    await h.watch.restore()
+    await h.watch.refresh()
+    assert.deepEqual(h.store.current(), before)
+    assert.deepEqual(h.watch.state().tracking, before)
+    assert.equal(h.watch.state().connected, true)
+    assert.deepEqual(h.watch.state().problems, [{ code: 'host-unavailable', detail: null }])
+    assert.deepEqual([h.locator.calls.length, h.mergeQueue.calls.length, h.notifier.notices.length], [0, 0, 0])
+  })
+}
+
+const listingRefused = async () => refuse('host-unavailable')
+const problemCodes = (h: Harness) => h.watch.state().problems.map((p) => p.code)
+
+test('a first refresh that fails after connecting still shows the account as connected', async () => {
+  const h = harness({ localRefusal: 'host-unavailable' })
+  await h.watch.refresh()
+  assert.equal(h.watch.state().connected, true)
+})
+
+test('a failed run adds its reason to the problems already on show, in place of the last failed run', async () => {
+  const h = harness({ read: refuse('unavailable') })
+  await h.watch.refresh()
+  const { local } = h.workspaces
+  h.workspaces.local = listingRefused
+  await h.watch.refresh()
+  await h.watch.refresh()
+  assert.deepEqual(problemCodes(h), ['unavailable', 'host-unavailable'])
+  h.workspaces.local = async () => {
+    throw new Error('the worker channel closed')
+  }
+  await assert.rejects(h.watch.refresh())
+  assert.deepEqual(problemCodes(h), ['unavailable', 'unknown'])
+  h.workspaces.local = local
+  await h.watch.refresh()
+  assert.deepEqual(problemCodes(h), ['unavailable'])
+})
+
+test('a listing refused after the token changed is not published', async () => {
+  const h = harness()
+  await h.watch.restore()
+  h.workspaces.local = async () => {
+    await h.credentials.store('mut_b')
+    return refuse('host-unavailable')
+  }
+  let heard = 0
+  h.watch.subscribe(() => {
+    heard += 1
+  })
+  await h.watch.refresh()
+  assert.equal(heard, 0)
+  assert.deepEqual(h.watch.state().problems, [])
+})
+
+test('failed runs back off and a completed one resets them', async () => {
+  const h = harness({ reading: { entries: [entry412], paused: false } })
+  const { local } = h.workspaces
+  h.workspaces.local = listingRefused
+  await h.watch.refresh()
+  assert.equal(h.watch.nextDelayMs(), 60_000)
+  await h.watch.refresh() // asked for, so it runs at once
+  assert.equal(h.watch.nextDelayMs(), 120_000)
+  h.clock.advance(20_000)
+  assert.equal(h.watch.nextDelayMs(), 100_000)
+  h.workspaces.local = local
+  await h.watch.refresh()
+  assert.equal(h.watch.nextDelayMs(), 30_000)
+  h.workspaces.local = listingRefused
+  await h.watch.refresh()
+  assert.equal(h.watch.nextDelayMs(), 60_000)
+})
+
+test('a run that throws backs off too, keeps the state it had, and rejects', async () => {
+  const h = harness({ tracking: stored412Queued })
+  await h.watch.restore()
+  h.mergeQueue.read = async () => {
+    throw new Error('socket closed')
+  }
+  await assert.rejects(h.watch.refresh(), /socket closed/)
+  assert.deepEqual(h.watch.state().tracking, stored412Queued)
+  assert.deepEqual(h.store.current(), stored412Queued)
+  assert.deepEqual(h.watch.state().problems, [{ code: 'unknown', detail: null }])
+  assert.equal(h.watch.nextDelayMs(), 60_000)
+})
+
+test('runs that fail before the intervals were ever read back off as well', async () => {
+  const h = harness({
+    intervals: async () => {
+      throw new Error('settings unavailable')
+    }
+  })
+  await assert.rejects(h.watch.refresh())
+  await assert.rejects(h.watch.refresh())
+  assert.equal(h.watch.nextDelayMs(), 4_000)
+  assert.deepEqual(problemCodes(h), ['unknown'])
+})
+
+test('a caller waiting on a run that fails still gets the next one', async () => {
+  const h = harness()
+  const read = held(h)
+  const first = h.watch.refresh()
+  await read.started
+  const second = h.watch.refresh({ full: true })
+  h.mergeQueue.read = async () => emptyQueue
+  read.release(Promise.reject(new Error('socket closed')))
+  await Promise.all([first, second])
+  assert.equal(queueReads(h), 2)
+  assert.deepEqual(h.watch.state().problems, [])
+})
+
+test('a full refresh that fails is made good by the run a plain caller was waiting for', async () => {
+  const h = harness()
+  await h.watch.refresh()
+  const read = held(h)
+  const full = h.watch.refresh({ full: true })
+  await read.started
+  const plain = h.watch.refresh()
+  h.mergeQueue.read = async () => emptyQueue
+  read.release(Promise.reject(new Error('socket closed')))
+  await Promise.all([full, plain])
+  assert.equal(queueReads(h), 3) // the queue is not due, so a plain run would have left it unread
+})
+
+test('the flight rejects when the run that followed fails as well', async () => {
+  const h = harness()
+  const read = held(h)
+  const first = h.watch.refresh()
+  await read.started
+  const second = h.watch.refresh()
+  read.release(Promise.reject(new Error('socket closed')))
+  const outcomes = await Promise.allSettled([first, second])
+  assert.deepEqual(outcomes.map((outcome) => outcome.status), ['rejected', 'rejected'])
+  assert.equal(queueReads(h), 2)
+})
+
+test('subscribers told of a completed run already see its schedule', async () => {
+  const h = harness()
+  const { local } = h.workspaces
+  h.workspaces.local = listingRefused
+  await h.watch.refresh()
+  h.workspaces.local = local
+  const delays: number[] = []
+  h.watch.subscribe(() => delays.push(h.watch.nextDelayMs()))
+  await h.watch.refresh()
+  await h.credentials.clear()
+  await h.watch.refresh()
+  assert.deepEqual(delays, [300_000, 300_000])
+})
+
+test('runs that throw after publishing count as failed in a row too', async () => {
+  const h = harness({ tracking: stored409Queued, departures: ok([leave409]) })
+  h.notifier.notify = async () => {
+    throw new Error('notifications unavailable')
+  }
+  await assert.rejects(h.watch.refresh())
+  await h.store.update(() => stored409Queued)
+  await assert.rejects(h.watch.refresh({ full: true }))
+  assert.equal(h.watch.nextDelayMs(), 120_000)
 })

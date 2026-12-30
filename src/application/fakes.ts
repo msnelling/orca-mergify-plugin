@@ -74,9 +74,9 @@ export function fakeStore(initial: TrackingState = EMPTY_TRACKING) {
 export function fakeWorkspaces() {
   const listeners = new Set<() => void>()
   const port = recorded<Workspaces>({
-    local: async () => [],
-    projects: async () => [],
-    focused: async () => null,
+    local: async () => ok([]),
+    projects: async () => ok([]),
+    focused: async () => ok(null),
     open: async () => ok(undefined),
     subscribe: (listener) => {
       listeners.add(listener)

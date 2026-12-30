@@ -1,18 +1,18 @@
 import { assert, test } from 'orca/testing'
 
 import { fakeClock, fakeMergeQueue, fakeNotifier, fakeStore, fakeWorkspaces } from './fakes.ts'
-import { EMPTY_TRACKING, type LocalWorkspace, type MergeQueue, ok, refuse, type TrackingState } from './ports.ts'
+import { EMPTY_TRACKING, type LocalWorkspace, type MergeQueue, ok, type Result, refuse, type TrackingState } from './ports.ts'
 import { createQueueActions } from './queue-pull-request.ts'
 import { ref409, ref412, ref418, stored409Left, stored409Queued, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
 
-function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; queue?: MergeQueue['queue'] } = {}) {
+function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; focusedRefusal?: Result<never>; queue?: MergeQueue['queue'] } = {}) {
   const mergeQueue = fakeMergeQueue()
   const workspaces = fakeWorkspaces()
   const store = fakeStore(tracking)
   const notifier = fakeNotifier()
   const clock = fakeClock()
   if (over.queue) mergeQueue.queue = over.queue
-  workspaces.focused = async () => over.focused ?? null
+  workspaces.focused = async () => over.focusedRefusal ?? ok(over.focused ?? null)
   let refreshes = 0
   const actions = createQueueActions({
     mergeQueue,
@@ -144,4 +144,15 @@ test('the focused commands report why they could not act', async () => {
   const refused = make(stored418Ready, { focused: ws418, queue: async () => refuse('already-queued') })
   await refused.actions.queueFocused()
   assert.deepEqual(refused.notifier.notices, [{ kind: 'command', command: 'queue', result: refuse('already-queued') }])
+})
+
+test('the focused commands relay a host that does not answer', async () => {
+  const m = make(stored418Ready, { focusedRefusal: refuse('host-unavailable') })
+  await m.actions.queueFocused()
+  await m.actions.dequeueFocused()
+  assert.deepEqual(m.notifier.notices, [
+    { kind: 'command', command: 'queue', result: refuse('host-unavailable') },
+    { kind: 'command', command: 'dequeue', result: refuse('host-unavailable') }
+  ])
+  assert.equal(m.mergeQueue.calls.length, 0)
 })

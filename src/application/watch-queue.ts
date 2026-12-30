@@ -21,6 +21,7 @@ import {
   type MergeQueue,
   type Notice,
   type Notifier,
+  ok,
   type PollIntervals,
   type PullRequestLocator,
   type QueueReading,
@@ -75,6 +76,11 @@ type Poll = Pick<WatchedRepository, 'status' | 'failures' | 'dueAt'> & { refusal
 type Polls = Map<string, Poll>
 /** A repository as one refresh found it, before it is known how its read went. */
 type Covered = Pick<WatchedRepository, 'ref' | 'defaultBranch' | 'projectIds'>
+
+/** How one run ended. A failed one saved nothing after the failure; `thrown` is set when it did not end by itself. */
+type Outcome = { kind: 'completed' } | { kind: 'credential-rejected' } | { kind: 'failed'; thrown: { error: unknown } | null }
+/** The runs that have failed in a row, and the last of them. */
+type Failure = { runs: number; at: number; refusal: Refusal }
 
 /** How far back departures are asked for before any have been read. */
 const FIRST_DEPARTURES_WINDOW_MS = 86_400_000
@@ -182,8 +188,10 @@ export function createQueueWatch(deps: {
   let current = DISCONNECTED
   /** What the last published refresh learnt about each repository, and the token it asked with. */
   let polled: { token: string | null; polls: Polls } = { token: null, polls: new Map() }
-  /** As of the last refresh: the schedule is asked for synchronously. */
-  let idleMs = 0
+  /** As of the last refresh, since the schedule is asked for synchronously. Until one has read them, the shortest delay. */
+  let intervals: PollIntervals = { activeMs: MIN_SCHEDULE_DELAY_MS, idleMs: MIN_SCHEDULE_DELAY_MS }
+  /** Null once a run completes. */
+  let failure: Failure | null = null
   let flight: Promise<void> | null = null
   /** What the callers who arrived during a run ask of the run that follows it. */
   let waiting: { full: boolean } | null = null
@@ -191,6 +199,12 @@ export function createQueueWatch(deps: {
   function publish(next: WatchState): void {
     current = next
     for (const listener of listeners) listener(next)
+  }
+
+  /** What a completed run found. No failure stands any more, which subscribers who ask for the schedule must already see. */
+  function publishCompleted(next: WatchState): void {
+    failure = null
+    publish(next)
   }
 
   async function locateRepositories(paths: Iterable<string>, problems: Problems): Promise<RepositoriesByPath> {
@@ -342,19 +356,16 @@ export function createQueueWatch(deps: {
     if (changed) publish({ ...current, tracking })
   }
 
-  /** One pass over everything. Answers whether the token it ran with was rejected and is still the stored one. */
-  async function run(full: boolean): Promise<boolean> {
-    const intervals = await deps.intervals()
-    idleMs = intervals.idleMs
-    const token = await credentials.token()
-    if (token === null) {
-      publish(DISCONNECTED)
-      return false
-    }
+  /** One pass over everything. Refused, with nothing saved, when Orca did not list what to watch or Mergify rejected the token that is still the stored one. */
+  async function run(token: string, full: boolean): Promise<Result<void>> {
     const loaded = await store.load()
     if (full) locator.forget()
-    const local = await workspaces.local()
-    const projects = await workspaces.projects()
+    const listed = await workspaces.local()
+    if (!listed.ok) return listed
+    const listedProjects = await workspaces.projects()
+    if (!listedProjects.ok) return listedProjects
+    const local = listed.value
+    const projects = listedProjects.value
     const problems: Problems = new Map()
     const located = await locateRepositories([...projects, ...local].map(({ path }) => path), problems)
     const { found, unanswered } = await locatePullRequests(local, located, loaded.pullRequests, problems)
@@ -366,8 +377,9 @@ export function createQueueWatch(deps: {
     const open = new Set(local.map(({ id }) => id))
     const endedDispatches = loaded.dispatches.filter((dispatch) => hasEnded(dispatch, { workspaceExists: open.has(dispatch.workspaceId), health: null }))
     // Another account's results. A reset that follows this check is queued behind the update below.
-    if ((await credentials.token()) !== token) return false
-    if (problems.has('credential-rejected')) return true
+    if ((await credentials.token()) !== token) return ok(undefined)
+    const rejection = problems.get('credential-rejected')
+    if (rejection) return { ok: false, refusal: rejection }
     let notices: Notice[] = []
     const tracking = await store.update((latest) => {
       const applied = applyRefresh(loaded, latest, { ...resolution, endedDispatches })
@@ -385,30 +397,65 @@ export function createQueueWatch(deps: {
       return { ...repository, status: poll.status, failures: poll.failures, dueAt: poll.dueAt }
     })
     polled = { token, polls }
-    publish({ connected: true, repositories, tracking, refreshedAt: now, problems: [...problems.values()] })
+    publishCompleted({ connected: true, repositories, tracking, refreshedAt: now, problems: [...problems.values()] })
     // Only after saving, so no later refresh can report the same departure again.
     for (const notice of notices) await notifier.notify(notice)
-    return false
+    return ok(undefined)
   }
 
-  /** Runs, then once more for whoever asked meanwhile. The flight is over before a rejection is reported, as handling it refreshes. */
+  /** Counts a failed run on top of the `previous` ones and shows its reason on the state already there, unless that is now another account's. */
+  async function recordFailure(refusal: Refusal, token: string | null, previous: Failure | null): Promise<void> {
+    failure = { runs: (previous?.runs ?? 0) + 1, at: clock.now(), refusal }
+    if ((await credentials.token()) !== token) return
+    // The reason of the previous failed run gives way; what the last completed one found still stands.
+    const standing = current.problems.filter((problem) => problem !== previous?.refusal && problem.code !== refusal.code)
+    publish({ ...current, connected: token !== null, problems: [...standing, refusal] })
+  }
+
+  async function attempt(full: boolean): Promise<Outcome> {
+    const previous = failure
+    let token: string | null = null
+    try {
+      token = await credentials.token()
+      intervals = await deps.intervals()
+      if (token === null) publishCompleted(DISCONNECTED)
+      const result = token === null ? ok(undefined) : await run(token, full)
+      if (!result.ok && result.refusal.code !== 'credential-rejected') {
+        await recordFailure(result.refusal, token, previous)
+        return { kind: 'failed', thrown: null }
+      }
+      failure = null
+      return { kind: result.ok ? 'completed' : 'credential-rejected' }
+    } catch (error) {
+      await recordFailure({ code: 'unknown', detail: null }, token, previous)
+      return { kind: 'failed', thrown: { error } }
+    }
+  }
+
+  /**
+   * Runs, then once more for whoever asked meanwhile, even when the first run failed; how the last one
+   * went is the answer to all. The flight is over before a rejection is reported, as handling it refreshes.
+   */
   async function fly(full: boolean): Promise<void> {
-    let rejected = false
+    let outcome: Outcome
     try {
       let next: { full: boolean } | null = { full }
-      while (next && !rejected) {
-        rejected = await run(next.full)
-        next = waiting
+      do {
+        const asked: { full: boolean } = next
+        outcome = await attempt(asked.full)
+        // The next run also answers whoever asked for the failed one, so it reads no less.
+        next = waiting && { full: waiting.full || (outcome.kind === 'failed' && asked.full) }
         waiting = null
-      }
+      } while (next && outcome.kind !== 'credential-rejected')
     } finally {
       flight = null
       waiting = null
     }
-    if (rejected) {
+    if (outcome.kind === 'credential-rejected') {
       publish(DISCONNECTED)
       await deps.credentialRejected()
     }
+    if (outcome.kind === 'failed' && outcome.thrown) throw outcome.thrown.error
   }
 
   return {
@@ -427,9 +474,11 @@ export function createQueueWatch(deps: {
     },
     state: () => current,
     nextDelayMs: () => {
+      // The whole run is what has to be repeated, whenever its repositories are due.
+      if (failure) return Math.max(MIN_SCHEDULE_DELAY_MS, failure.at + pollDelayMs({ baseMs: intervals.activeMs, failures: failure.runs }) - clock.now())
       // A disconnected state has no repositories.
       const due = current.repositories.filter(isPolled).map(({ dueAt }) => dueAt)
-      return Math.max(MIN_SCHEDULE_DELAY_MS, due.length === 0 ? idleMs : Math.min(...due) - clock.now())
+      return Math.max(MIN_SCHEDULE_DELAY_MS, due.length === 0 ? intervals.idleMs : Math.min(...due) - clock.now())
     },
     markSeen: () => changeRows((_, row) => (row.standing.kind === 'left' && !row.standing.seen ? { ...row, standing: { ...row.standing, seen: true } } : row)),
     dismiss: (dismissed) =>

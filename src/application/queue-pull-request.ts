@@ -60,7 +60,9 @@ export function createQueueActions(deps: {
   }
 
   async function actOnFocused(act: (key: string) => Promise<Result<void>>): Promise<Result<PullRequestRef>> {
-    const workspace = await workspaces.focused()
+    const focused = await workspaces.focused()
+    if (!focused.ok) return focused
+    const workspace = focused.value
     if (!workspace) return refuse('no-workspace')
     // By branch too: a departure stays on show after its workspace has moved to another branch.
     const rows = Object.values((await store.load()).pullRequests)

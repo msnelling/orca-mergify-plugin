@@ -2,7 +2,7 @@ import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-di
 import type { DepartureEvent, PullRequestState, QueueEntry, QueueStanding } from '../domain/queue.ts'
 import type { TestVerdict } from '../domain/test-health.ts'
 import { fakeClock, fakeCredentials, fakeLocator, fakeMergeQueue, fakeNotifier, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
-import { EMPTY_TRACKING, type LocalProject, type LocalWorkspace, type LocatedPullRequest, ok, type QueueReading, type RefusalCode, type Result, refuse, type TrackedPullRequest, type TrackingState } from './ports.ts'
+import { EMPTY_TRACKING, type LocalProject, type LocalWorkspace, type LocatedPullRequest, ok, type PollIntervals, type QueueReading, type RefusalCode, type Result, refuse, type TrackedPullRequest, type TrackingState } from './ports.ts'
 import { createQueueWatch } from './watch-queue.ts'
 
 export const repo = { owner: 'acme', name: 'api' }
@@ -68,6 +68,9 @@ type Overrides = {
   token?: string | null
   tracking?: TrackingState
   workspaces?: LocalWorkspace[]
+  /** Makes the listing of workspaces, or of projects, refuse with this code. */
+  localRefusal?: RefusalCode
+  projectsRefusal?: RefusalCode
   /** Makes every `gh` lookup refuse with this code. */
   locatorRefusal?: RefusalCode
   /** Per branch; null is a branch without a pull request. */
@@ -82,6 +85,7 @@ type Overrides = {
   read?: Result<QueueReading>
   /** Holds every queue read until `release` is called. */
   slowRead?: boolean
+  intervals?: () => Promise<PollIntervals>
   credentialRejected?: () => Promise<void>
 }
 
@@ -102,8 +106,8 @@ export function harness(over: Overrides = {}) {
     ...over.pullRequests
   }
   const holds409 = over.tracking?.pullRequests['acme/api#409'] !== undefined
-  workspaces.local = async () => over.workspaces ?? (holds409 ? [ws412, ws418, ws409] : [ws412, ws418])
-  workspaces.projects = async () => [project]
+  workspaces.local = async () => (over.localRefusal ? refuse(over.localRefusal) : ok(over.workspaces ?? (holds409 ? [ws412, ws418, ws409] : [ws412, ws418])))
+  workspaces.projects = async () => (over.projectsRefusal ? refuse(over.projectsRefusal) : ok([project]))
   locator.repository = async (path) => {
     if (over.locatorRefusal) return refuse(over.locatorRefusal)
     return ok(path === wsNotGitHub.path ? null : { repository: repo, defaultBranch: 'main' })
@@ -136,7 +140,7 @@ export function harness(over: Overrides = {}) {
     store,
     notifier,
     clock,
-    intervals: async () => ({ activeMs: 30_000, idleMs: 300_000 }),
+    intervals: over.intervals ?? (async () => ({ activeMs: 30_000, idleMs: 300_000 })),
     credentialRejected: over.credentialRejected ?? (async () => {})
   })
   return { watch, credentials, store, workspaces, locator, mergeQueue, testHealth, notifier, clock, release }

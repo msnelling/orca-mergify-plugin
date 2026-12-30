@@ -1,5 +1,5 @@
-import { assert, test } from 'orca/testing'
-import { ok, refuse } from '../../application/ports.ts'
+import { assert, hostError, test } from 'orca/testing'
+import { ok, type Result, refuse } from '../../application/ports.ts'
 import { mountOrca } from './mount.ts'
 import { createWorkspaces } from './workspaces.ts'
 
@@ -27,12 +27,18 @@ const removed412 = { workspaceId: 'raw-ws-412', workspaceListId: 'identity:ws-41
 
 const changedTo = (workspaceId: string, branch: string) => ({ context: { workspaceId, branch, displayName: 'api', terminals: [] } })
 
+/** The ids a listing answered; fails the test when it was refused. */
+function idsOf(listing: Result<{ id: string }[]>): string[] {
+  assert.ok(listing.ok)
+  return listing.value.map(({ id }) => id)
+}
+
 test('only workspaces on this machine are listed, mapped field by field', async () => {
   const m = await mountOrca({ results: { 'workspace.list': list } })
-  assert.deepEqual(await createWorkspaces(m.orca).local(), [
+  assert.deepEqual(await createWorkspaces(m.orca).local(), ok([
     { id: 'identity:ws-412', projectId: 'p-api', name: 'api-cache', path: '/work/api-cache', branch: 'fix/cache-eviction' },
     { id: 'identity:ws-418', projectId: 'p-api', name: 'api-deps', path: '/work/api-deps', branch: 'chore/bump-deps' }
-  ])
+  ]))
 })
 
 test('only local git projects are listed', async () => {
@@ -42,7 +48,7 @@ test('only local git projects are listed', async () => {
     { id: 'p-far', name: 'far', kind: 'git' as const, hostId: 'ssh:build-box', path: '/srv/far' }
   ]
   const m = await mountOrca({ results: { 'project.list': { projects, truncated: false } } })
-  assert.deepEqual(await createWorkspaces(m.orca).projects(), [{ id: 'p-api', name: 'api', path: '/work/api' }])
+  assert.deepEqual(await createWorkspaces(m.orca).projects(), ok([{ id: 'p-api', name: 'api', path: '/work/api' }]))
 })
 
 test('the focused workspace is joined to its list row; a remote or unknown one is null', async () => {
@@ -50,9 +56,10 @@ test('the focused workspace is joined to its list row; a remote or unknown one i
     const m = await mountOrca({ results: { 'workspace.list': list, 'workspace.readContext': context } })
     return createWorkspaces(m.orca).focused()
   }
-  assert.equal((await at({ workspaceId: 'identity:ws-418', branch: 'chore/bump-deps', displayName: 'api-deps', terminals: [] }))?.path, '/work/api-deps')
+  const listed = { id: 'identity:ws-418', projectId: 'p-api', name: 'api-deps', path: '/work/api-deps', branch: 'chore/bump-deps' }
+  assert.deepEqual(await at({ workspaceId: 'identity:ws-418', branch: 'chore/bump-deps', displayName: 'api-deps', terminals: [] }), ok(listed))
   const elsewhere = [null, { branch: 'x', displayName: 'x', terminals: [] }, { workspaceId: 'identity:ws-ssh', branch: 'feat/x', displayName: 'x', terminals: [] }]
-  for (const context of elsewhere) assert.equal(await at(context), null)
+  for (const context of elsewhere) assert.deepEqual(await at(context), ok(null))
 })
 
 test('a removed event hides the workspace by its list id, never by its raw id, until the list agrees', async () => {
@@ -60,22 +67,16 @@ test('a removed event hides the workspace by its list id, never by its raw id, u
   const w = createWorkspaces(m.orca)
   w.subscribe(() => {})
   await m.worker.emit('workspace.removed', removed412)
-  assert.deepEqual(
-    (await w.local()).map((x) => x.id),
-    ['identity:ws-418']
-  )
+  assert.deepEqual(idsOf(await w.local()), ['identity:ws-418'])
   // A raw id that happens to equal a list id.
   await m.worker.emit('workspace.removed', { workspaceId: 'identity:ws-418', kind: 'worktree', path: '/work/elsewhere' })
-  assert.deepEqual(
-    (await w.local()).map((x) => x.id),
-    ['identity:ws-418']
-  )
+  assert.deepEqual(idsOf(await w.local()), ['identity:ws-418'])
 })
 
 test('a hidden id is forgotten once the list drops it, and a created event brings it back at once', async () => {
   const m = await mountOrca({ results: { 'workspace.list': list } })
   const w = createWorkspaces(m.orca)
-  const ids = async () => (await w.local()).map((x) => x.id)
+  const ids = async () => idsOf(await w.local())
 
   await m.worker.emit('workspace.removed', removed412)
   m.host.respond('workspace.list', { ...list, workspaces: list.workspaces.slice(1) })
@@ -125,11 +126,17 @@ test('a workspace listed without a branch does not count as changed while its co
   assert.equal(heard, 1)
 })
 
-test('an unavailable host lists nothing instead of throwing; a truncated list is logged once', async () => {
-  // The mock answers workspace.list with unavailable by default.
-  const down = await mountOrca({})
+test('a host that does not answer is a refusal; a truncated list is logged once', async () => {
+  const unanswered = () => {
+    throw hostError('unavailable')
+  }
+  const down = await mountOrca({ results: { 'workspace.list': unanswered, 'project.list': unanswered, 'workspace.readContext': unanswered } })
   const w = createWorkspaces(down.orca)
-  assert.deepEqual([await w.local(), await w.projects(), await w.focused()], [[], [], null])
+  for (const answer of [await w.local(), await w.projects(), await w.focused()]) assert.deepEqual(answer, refuse('host-unavailable'))
+  const contextless = await mountOrca({ results: { 'workspace.list': list, 'workspace.readContext': unanswered } })
+  assert.deepEqual(await createWorkspaces(contextless.orca).focused(), refuse('host-unavailable'))
+  const listless = await mountOrca({ results: { 'workspace.readContext': changedTo('identity:ws-412', 'fix/cache-eviction').context } })
+  assert.deepEqual(await createWorkspaces(listless.orca).focused(), refuse('host-unavailable'))
   const big = await mountOrca({ results: { 'workspace.list': { ...list, truncated: true } } })
   const b = createWorkspaces(big.orca)
   await b.local()

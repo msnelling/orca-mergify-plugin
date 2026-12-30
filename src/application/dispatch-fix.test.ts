@@ -18,6 +18,7 @@ type Request = Parameters<FixAgentLauncher['launch']>[0]
 
 type Overrides = {
   projects?: LocalProject[]
+  projectsRefusal?: Result<never>
   /** By project path, in place of the repository that path holds. */
   lookups?: Record<string, Result<never>>
   defaultBranch?: string
@@ -47,7 +48,7 @@ function make(over: Overrides = {}) {
   }
 
   const workspaces = fakeWorkspaces()
-  workspaces.projects = async () => over.projects ?? [pApi]
+  workspaces.projects = async () => over.projectsRefusal ?? ok(over.projects ?? [pApi])
 
   const locator = fakeLocator()
   locator.repository = async (path) => {
@@ -144,6 +145,12 @@ test('no local project for the repository, or no default branch, is refused befo
   const unnamed = make({ defaultBranch: '' })
   assert.deepEqual(await unnamed.fix.dispatch(testLogin, null), refuse('no-default-branch'))
   assert.equal(none.launcher.calls.length + unnamed.launcher.calls.length, 0)
+})
+
+test('a host that does not list its projects is the reason, and nothing is launched', async () => {
+  const m = make({ projectsRefusal: refuse('host-unavailable') })
+  assert.deepEqual(await m.fix.dispatch(testLogin, null), refuse('host-unavailable'))
+  assert.equal(m.launcher.calls.length, 0)
 })
 
 test('a project that cannot be looked up does not hide the one that can', async () => {

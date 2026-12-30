@@ -38,9 +38,11 @@ export function createFixDispatcher(deps: {
   const inFlight = new Set<string>()
 
   async function findProject(repository: RepositoryRef, projectId: string | null): Promise<Result<FixProject>> {
+    const projects = await workspaces.projects()
+    if (!projects.ok) return projects
     const wanted = repositoryKey(repository)
     let refused: Result<never> | null = null
-    for (const project of await workspaces.projects()) {
+    for (const project of projects.value) {
       if (projectId !== null && project.id !== projectId) continue
       const lookup = await locator.repository(project.path)
       if (!lookup.ok) {
