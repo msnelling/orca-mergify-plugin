@@ -1,0 +1,102 @@
+import type { FixDispatch } from '../domain/fix-dispatch.ts'
+import type { DepartureEvent, PullRequestRef, PullRequestState, QueueEntry, QueueStanding, RepositoryRef } from '../domain/queue.ts'
+import type { FailureSample, TestVerdict } from '../domain/test-health.ts'
+
+export type RefusalCode =
+  | 'not-connected' | 'credential-rejected' | 'secrets-unavailable' | 'invalid-token' | 'cli-missing' | 'cli-not-logged-in'
+  | 'repository-inaccessible' | 'no-merge-queue' | 'already-queued' | 'queue-requested' | 'leaving-queue' | 'not-queueable'
+  | 'not-queued' | 'pull-request-not-found' | 'command-restricted' | 'write-role-required' | 'configuration-invalid'
+  | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked' | 'already-quarantined' | 'ambiguous-test-name'
+  | 'rate-limited' | 'unavailable' | 'unexpected-response' | 'no-pull-request' | 'no-workspace' | 'no-project'
+  | 'no-default-branch' | 'duplicate-dispatch' | 'setup-failed' | 'brief-too-long' | 'unknown'
+export type Refusal = { code: RefusalCode; detail: string | null; retryAfterMs?: number }
+export type Result<T> = { ok: true; value: T } | { ok: false; refusal: Refusal }
+
+export function ok<T>(value: T): Result<T> {
+  return { ok: true, value }
+}
+
+export function refuse(code: RefusalCode, detail: string | null = null, retryAfterMs?: number): Result<never> {
+  return { ok: false, refusal: retryAfterMs === undefined ? { code, detail } : { code, detail, retryAfterMs } }
+}
+
+export type QueueReading = { entries: QueueEntry[]; paused: boolean }
+/** `defaultBranch` is empty when gh reports none. */
+export type LocatedRepository = { repository: RepositoryRef; defaultBranch: string }
+export type LocatedPullRequest = { number: number; state: PullRequestState; headBranch: string; baseBranch: string; url: string }
+/** `id` is the id Orca lists the workspace under, not its raw id. */
+export type LocalWorkspace = { id: string; projectId: string | null; name: string; path: string; branch: string | null }
+export type LocalProject = { id: string; name: string; path: string }
+export type LaunchedFix = { workspaceId: string; branch: string | null; agentStarted: boolean }
+export type TrackedPullRequest = {
+  ref: PullRequestRef
+  workspaceId: string
+  projectId: string | null
+  branch: string
+  url: string
+  state: PullRequestState
+  standing: QueueStanding
+  failedTests: TestVerdict[]
+}
+export type TrackingState = { pullRequests: Record<string, TrackedPullRequest>; lastSeenAt: Record<string, number>; dispatches: FixDispatch[] }
+export const EMPTY_TRACKING: TrackingState = { pullRequests: {}, lastSeenAt: {}, dispatches: [] }
+export type Notice =
+  | { kind: 'merged'; pullRequest: PullRequestRef; branch: string }
+  | { kind: 'left'; pullRequest: PullRequestRef; branch: string; reason: string | null }
+  | { kind: 'command'; command: 'queue' | 'dequeue'; result: Result<PullRequestRef> }
+export type PollIntervals = { activeMs: number; idleMs: number }
+
+export interface MergeQueue {
+  read(repository: RepositoryRef): Promise<Result<QueueReading>>
+  departuresSince(repository: RepositoryRef, since: number): Promise<Result<DepartureEvent[]>>
+  queue(pullRequest: PullRequestRef): Promise<Result<void>>
+  dequeue(pullRequest: PullRequestRef): Promise<Result<void>>
+}
+export interface TestHealth {
+  backlog(repository: RepositoryRef): Promise<Result<{ tests: TestVerdict[]; truncated: boolean }>>
+  verdicts(repository: RepositoryRef, testNames: readonly string[]): Promise<Result<TestVerdict[]>>
+  failedTests(repository: RepositoryRef, batchId: string): Promise<Result<string[]>>
+  failures(repository: RepositoryRef, testId: string): Promise<Result<FailureSample[]>>
+  quarantine(repository: RepositoryRef, testName: string, reason: string): Promise<Result<void>>
+}
+export interface TokenVerifier {
+  verify(token: string): Promise<Result<{ login: string }>>
+}
+export interface TokenImporter {
+  importToken(): Promise<Result<string>>
+}
+export interface PullRequestLocator {
+  /** Null when the path is not a GitHub repository. */
+  repository(path: string): Promise<Result<LocatedRepository | null>>
+  pullRequest(path: string, branch: string, options?: { fresh?: boolean }): Promise<Result<LocatedPullRequest | null>>
+  forget(): void
+}
+export interface Workspaces {
+  local(): Promise<LocalWorkspace[]>
+  projects(): Promise<LocalProject[]>
+  focused(): Promise<LocalWorkspace | null>
+  open(workspaceId: string): Promise<Result<void>>
+  subscribe(listener: () => void): () => void
+}
+export interface FixAgentLauncher {
+  launch(request: { projectId: string; name: string; baseBranch: string; agent: string; brief: string }): Promise<Result<LaunchedFix>>
+}
+export interface TrackingStore {
+  load(): Promise<TrackingState>
+  save(state: TrackingState): Promise<void>
+}
+export interface Credentials {
+  token(): Promise<string | null>
+  store(token: string): Promise<Result<void>>
+  clear(): Promise<void>
+}
+export interface Notifier {
+  notify(notice: Notice): Promise<void>
+}
+export interface Clock {
+  now(): number
+}
+export type StatusBarModel = { text: string; tone: 'neutral' | 'danger'; tooltip: string }
+export interface StatusBar {
+  show(model: StatusBarModel): Promise<void>
+}

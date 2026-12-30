@@ -1,0 +1,109 @@
+import { assert, test } from 'orca/testing'
+
+import { createConnection } from './connection.ts'
+import { fakeCredentials, fakeImporter, fakeStore, fakeVerifier } from './fakes.ts'
+import { type Credentials, EMPTY_TRACKING, ok, refuse, type TokenImporter, type TokenVerifier, type TrackingState } from './ports.ts'
+
+type Overrides = {
+  token?: string
+  tracking?: TrackingState
+  verify?: TokenVerifier['verify']
+  importToken?: TokenImporter['importToken']
+  store?: Credentials['store']
+}
+
+function make(over: Overrides = {}) {
+  const credentials = fakeCredentials(over.token)
+  const verifier = fakeVerifier()
+  const importer = fakeImporter()
+  const store = fakeStore(over.tracking)
+  if (over.store) credentials.store = over.store
+  if (over.verify) verifier.verify = over.verify
+  if (over.importToken) importer.importToken = over.importToken
+  let refreshes = 0
+  const refresh = async () => {
+    refreshes += 1
+  }
+  return { connection: createConnection({ credentials, verifier, importer, store, refresh }), credentials, verifier, store, refreshes: () => refreshes }
+}
+
+const tracked: TrackingState = { ...EMPTY_TRACKING, lastSeenAt: { 'acme/api': 5 } }
+
+test('a pasted token is verified with Mergify before it is stored, then a refresh runs', async () => {
+  const { connection, credentials, verifier, refreshes } = make()
+  assert.deepEqual(await connection.connectWithToken('  mut_test_0000\n'), ok(undefined))
+  assert.deepEqual(verifier.calls.map((c) => c.args), [['mut_test_0000']])
+  assert.equal(await credentials.token(), 'mut_test_0000')
+  assert.equal(refreshes(), 1)
+})
+
+test('a token Mergify refuses is never stored', async () => {
+  const { connection, credentials, refreshes } = make({ verify: async () => refuse('credential-rejected') })
+  assert.equal((await connection.connectWithToken('mut_test_0000')).ok, false)
+  assert.equal(await credentials.token(), null)
+  assert.equal(refreshes(), 0)
+})
+
+test('an unverifiable token (Mergify unreachable) is not stored either', async () => {
+  const { connection, credentials } = make({ verify: async () => refuse('unavailable') })
+  assert.deepEqual(await connection.connectWithToken('mut_test_0000'), refuse('unavailable'))
+  assert.equal(await credentials.token(), null)
+})
+
+for (const bad of ['', '   ', 'ghp_notmergify', 'mut_', 'mut_has space', 'mut_a\nmut_b']) {
+  test(`refuses ${JSON.stringify(bad)} as invalid without calling Mergify`, async () => {
+    const { connection, verifier } = make()
+    assert.deepEqual(await connection.connectWithToken(bad), refuse('invalid-token'))
+    assert.equal(verifier.calls.length, 0)
+  })
+}
+
+test('a refusal never echoes the token', async () => {
+  const { connection } = make({ verify: async () => refuse('credential-rejected', 'Forbidden') })
+  assert.ok(!JSON.stringify(await connection.connectWithToken('mut_test_0000')).includes('mut_test_0000'))
+})
+
+test('the CLI import goes through the same verification', async () => {
+  const { connection, credentials, verifier } = make({ importToken: async () => ok('mut_test_0000') })
+  assert.deepEqual(await connection.connectWithCli(), ok(undefined))
+  assert.equal(verifier.calls.length, 1)
+  assert.equal(await credentials.token(), 'mut_test_0000')
+})
+
+test('a failed CLI import is relayed and stores nothing', async () => {
+  const { connection, credentials } = make({ importToken: async () => refuse('cli-not-logged-in') })
+  assert.deepEqual(await connection.connectWithCli(), refuse('cli-not-logged-in'))
+  assert.equal(await credentials.token(), null)
+})
+
+test('a secrets store that cannot protect the token refuses the connection', async () => {
+  const { connection } = make({ store: async () => refuse('secrets-unavailable') })
+  assert.deepEqual(await connection.connectWithToken('mut_test_0000'), refuse('secrets-unavailable'))
+})
+
+test('a refused token leaves the previous account and what was tracked for it alone', async () => {
+  const { connection, credentials, store, refreshes } = make({ token: 'mut_old_0000', tracking: tracked, store: async () => refuse('secrets-unavailable') })
+  assert.deepEqual(await connection.connectWithToken('mut_test_0000'), refuse('secrets-unavailable'))
+  assert.equal(await credentials.token(), 'mut_old_0000')
+  assert.deepEqual(store.current(), tracked)
+  assert.equal(refreshes(), 0)
+})
+
+test('disconnect clears the token and every tracked fact of that account, then refreshes', async () => {
+  const { connection, credentials, store, refreshes } = make({ token: 'mut_test_0000', tracking: tracked })
+  await connection.disconnect()
+  assert.equal(await credentials.token(), null)
+  assert.deepEqual(store.current(), EMPTY_TRACKING)
+  assert.equal(refreshes(), 1)
+})
+
+test('connecting replaces a previous account and drops what was tracked for it', async () => {
+  const { connection, store } = make({ token: 'mut_old_0000', tracking: tracked })
+  await connection.connectWithToken('mut_test_0000')
+  assert.deepEqual(store.current(), EMPTY_TRACKING)
+})
+
+test('isConnected reflects the stored token', async () => {
+  assert.equal(await make().connection.isConnected(), false)
+  assert.equal(await make({ token: 'mut_test_0000' }).connection.isConnected(), true)
+})
