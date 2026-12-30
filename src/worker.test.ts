@@ -86,6 +86,7 @@ function routes({ queued = [412], statusAnswers = 200, userAnswers = 200 }: Boot
 const hangingFetch = (): FetchLike & { calls: FetchCall[] } => Object.assign(() => new Promise<never>(() => {}), { calls: [] })
 
 const commandLine: ExecScript = (file, args, { cwd }) => {
+  if (file === 'orca') return answered({ ok: true, result: { tabs: [] } })
   if (file === 'mergify') return answered(`${TOKEN}\n`)
   if (args[0] === 'repo') return answered({ nameWithOwner: cwd === webProject.path ? 'acme/web' : 'acme/api', defaultBranchRef: { name: 'main' } })
   const branch = args.at(-1) ?? ''
@@ -577,7 +578,7 @@ test("a pull request opens in Orca's browser beside the focused workspace", asyn
   const b = await boot()
   await b.settle()
   await b.worker.request('pull-request.open', { pullRequest: 'acme/api#412' })
-  const [opened] = b.exec.calls.filter(({ file }) => file === 'orca')
-  assert.ok(opened.args.includes('https://github.com/acme/api/pull/412') && opened.args.includes('identity:ws-418'))
+  const opened = b.exec.calls.find(({ file, args }) => file === 'orca' && args.includes('create'))
+  assert.ok(opened?.args.includes('https://github.com/acme/api/pull/412') && opened.args.includes('identity:ws-418'))
   await b.worker.deactivate()
 })

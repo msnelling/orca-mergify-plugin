@@ -94,8 +94,8 @@ export interface Workspaces {
 }
 /** The browser inside Orca. */
 export interface OrcaBrowser {
-  /** Opens a page in a new tab of the workspace, and shows it. */
-  openTab(url: string, workspaceId: string): Promise<Result<void>>
+  /** Shows a pull request beside what is open in the workspace. */
+  openPullRequest(url: string, workspaceId: string): Promise<Result<void>>
 }
 export interface FixAgentLauncher {
   launch(request: { projectId: string; name: string; baseBranch: string; agent: string; brief: string }): Promise<Result<LaunchedFix>>

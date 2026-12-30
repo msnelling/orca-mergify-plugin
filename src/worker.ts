@@ -5,6 +5,7 @@ import { createLocalCli } from './adapters/local-cli.ts'
 import { createMergifyClient, type FetchLike } from './adapters/mergify-http.ts'
 import { describeError } from './adapters/describe-error.ts'
 import { type ExecFile, nodeExecFile } from './adapters/node-exec.ts'
+import { createOrcaBrowser } from './adapters/orca-browser.ts'
 import { createCredentials } from './adapters/orca/credentials.ts'
 import { createFixAgentLauncher } from './adapters/orca/fix-agent-launcher.ts'
 import { createNotifier } from './adapters/orca/notifier.ts'
@@ -84,7 +85,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     changed: publish,
     refresh: () => void logged(refresh({ full: true }))
   })
-  const openPullRequest = createPullRequestOpener({ store, workspaces, browser: cli })
+  const openPullRequest = createPullRequestOpener({ store, workspaces, browser: createOrcaBrowser({ execFile: edge.execFile }) })
   const dispatcher = createFixDispatcher({
     testHealth: mergify,
     launcher: createFixAgentLauncher(orca),

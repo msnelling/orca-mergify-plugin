@@ -8,6 +8,6 @@ export function createPullRequestOpener(deps: { store: TrackingStore; workspaces
     if (!row) return refuse('no-pull-request')
     const focused = await workspaces.focused()
     if (!focused.ok) return focused
-    return focused.value ? browser.openTab(row.url, focused.value.id) : refuse('no-workspace')
+    return focused.value ? browser.openPullRequest(row.url, focused.value.id) : refuse('no-workspace')
   }
 }

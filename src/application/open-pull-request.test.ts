@@ -9,7 +9,7 @@ function make() {
   const workspaces = fakeWorkspaces()
   workspaces.focused = async () => ok(ws412)
   const browser = {
-    openTab: async (url: string, workspaceId: string) => {
+    openPullRequest: async (url: string, workspaceId: string) => {
       opened.push([url, workspaceId])
       return ok(undefined)
     }

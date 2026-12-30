@@ -2,19 +2,16 @@ import {
   type LocatedPullRequest,
   type LocatedRepository,
   ok,
-  type OrcaBrowser,
   type PullRequestLocator,
-  type Refusal,
-  type RefusalCode,
   type Result,
   type TokenImporter,
   USER_TOKEN
 } from '../application/ports.ts'
 import { type PullRequestState, parseRepositoryKey } from '../domain/queue.ts'
 import { isBoolean, isNumber, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
-import { type ExecFile, type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
+import type { ExecFile } from './node-exec.ts'
+import { programRunner, refusedBy } from './program.ts'
 
-const TIMEOUT_MS = 15_000
 /** A full refresh asks about every workspace, and each `gh` is a process of its own. */
 const MAX_GH_AT_ONCE = 6
 const GH_NOT_LOGGED_IN_EXIT = 4
@@ -65,13 +62,6 @@ function toPullRequest(json: unknown): LocatedPullRequest | null {
   return { number, state: stateOf(json), headBranch: headRefName, url }
 }
 
-type Program = NonNullable<Refusal['program']>
-
-/** Names the program only: its output and its error may hold a token. */
-function refusedBy(program: Program, code: RefusalCode): Result<never> {
-  return { ok: false, refusal: { code, detail: null, program } }
-}
-
 /** Runs at most `limit` tasks at once, the others in the order they came. */
 function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
   let running = 0
@@ -90,9 +80,10 @@ function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T>
   }
 }
 
-export function createLocalCli({ execFile }: { execFile: ExecFile }): PullRequestLocator & TokenImporter & OrcaBrowser {
+export function createLocalCli({ execFile }: { execFile: ExecFile }): PullRequestLocator & TokenImporter {
   // `forget` replaces the map, so a lookup still under way fills the discarded one.
   let answers = new Map<string, unknown>()
+  const run = programRunner(execFile)
   const ghTurn = createLimiter(MAX_GH_AT_ONCE)
 
   async function cached<T>(key: string, fresh: boolean, ask: () => Promise<Result<T>>): Promise<Result<T>> {
@@ -101,16 +92,6 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
     const answer = await ask()
     if (answer.ok) cache.set(key, answer.value)
     return answer
-  }
-
-  async function run(program: Program, args: readonly string[], options: { cwd?: string } = {}): Promise<Result<ExecResult>> {
-    try {
-      return ok(await execFile(program, args, { ...options, timeoutMs: TIMEOUT_MS }))
-    } catch (error) {
-      if (error instanceof ProgramMissingError) return refusedBy(program, 'cli-missing')
-      if (error instanceof ExecTimeoutError) return refusedBy(program, 'unavailable')
-      return refusedBy(program, 'unknown')
-    }
   }
 
   async function gh<T>(
@@ -142,15 +123,7 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
     return answer.ok && answer.value && answer.value.headBranch !== branch ? ok(null) : answer
   }
 
-  // Plugins have no call of their own for this: Orca's browser is driven by its command line tool.
-  async function openTab(url: string, workspaceId: string): Promise<Result<void>> {
-    const ran = await run('orca', ['browser', 'tab', 'create', '--url', url, '--worktree', workspaceId, '--focus', '--json'])
-    if (!ran.ok) return ran
-    return ran.value.exitCode === 0 ? ok(undefined) : refusedBy('orca', 'unknown')
-  }
-
   return {
-    openTab,
     repository: (path) => cached(JSON.stringify([path]), false, () => gh(path, REPOSITORY_ARGS, toRepository, NO_GITHUB_REPOSITORY)),
     pullRequest: (path, branch, options) => cached(JSON.stringify([path, branch]), options?.fresh ?? false, () => pullRequestOf(path, branch)),
     forget: () => {

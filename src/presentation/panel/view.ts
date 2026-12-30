@@ -306,7 +306,7 @@ const accountOf = ({ login }: Connected) => (login === null ? 'Connected to Merg
 
 type Option = { value: string | number; label: string }
 
-const BROWSER_LABELS: Record<PluginSettings['openPullRequestsIn'], string> = { 'system browser': 'Your default browser', 'orca browser': 'A tab in Orca' }
+const BROWSER_LABELS: Record<PluginSettings['openPullRequestsIn'], string> = { 'system browser': 'Your default browser', 'orca browser': 'A pane in Orca' }
 const AGENT_LABELS: Record<PluginSettings['fixAgent'], string> = {
   claude: 'Claude', codex: 'Codex', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', copilot: 'Copilot'
 }
