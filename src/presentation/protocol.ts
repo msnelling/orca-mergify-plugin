@@ -1,4 +1,6 @@
 // The panel <-> worker contract, declared once: the panel's page and worker.ts both read it.
+import type { PluginSettings } from '../application/settings.ts'
+
 export type ActionResult = { ok: true } | { ok: false; message: string }
 /** `agentStarted` is false when Orca made the workspace but could not start the agent in it. */
 export type FixState = { workspaceId: string; agentStarted: boolean } | null
@@ -56,7 +58,7 @@ export type ConnectAttempt = { means: 'cli' | 'token'; step: 'credential' | 'acc
  */
 export type Snapshot =
   | { status: 'disconnected'; notes: string[]; attempt: ConnectAttempt | null }
-  | { status: 'connected'; notes: string[]; login: string | null; watching: string[]; repository: RepositoryView | 'none' | 'unknown' }
+  | { status: 'connected'; notes: string[]; login: string | null; watching: string[]; settings: PluginSettings; repository: RepositoryView | 'none' | 'unknown' }
 export type MergedPullRequest = { repository: string; number: number }
 export type FixRequest =
   | { kind: 'test'; repository: string; testName: string; testId: string | null; projectId: string | null }
@@ -70,6 +72,9 @@ declare module 'orca' {
     /** Gives up the connection under way, or puts away one that failed. */
     'connection.abandon': { output: ActionResult }
     'connection.disconnect': { output: ActionResult }
+    'settings.change': { input: { key: keyof PluginSettings; value: string | number }; output: ActionResult }
+    /** In Orca's own browser; the panel itself opens the system's. */
+    'pull-request.open': { input: { pullRequest: string }; output: ActionResult }
     /** Queue and Requeue. */
     'queue.add': { input: { pullRequest: string }; output: ActionResult }
     'queue.remove': { input: { pullRequest: string }; output: ActionResult }

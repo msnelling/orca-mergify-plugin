@@ -1,16 +1,16 @@
 import type { PluginRequests } from 'orca'
 import type { Snapshot } from '../protocol.ts'
 
-/** The token is only ever typed, so a press never carries it. */
-type RequestName = Exclude<keyof PluginRequests & string, 'state.get' | 'connection.saveToken'>
+/** What a button can ask for as it is: a token and a setting come from a field, and which browser opens a page is a setting. */
+type RequestName = Exclude<keyof PluginRequests & string, 'state.get' | 'connection.saveToken' | 'settings.change' | 'pull-request.open'>
 type InputOf<Name extends RequestName> = PluginRequests[Name] extends { input: infer Input } ? { input: Input } : { input?: undefined }
 /** `subject` is what the press is about: a refusal is shown there. */
 export type RequestPress = { [Name in RequestName]: { do: 'request'; name: Name; subject: string } & InputOf<Name> }[RequestName]
 /** What a button does. It is drawn into the button as JSON. */
 export type Press =
   | RequestPress
-  | { do: 'open'; url: string; subject: string }
-  | { do: 'load' | 'paste-token' | 'retry-connect' | 'leave-connect' | 'hide-tests' }
+  | { do: 'open'; pullRequest: string; url: string }
+  | { do: 'load' | 'paste-token' | 'retry-connect' | 'leave-connect' | 'hide-tests' | 'show-settings' | 'hide-settings' }
   | { do: 'show-tests'; repository: string }
 
 export type PanelModel = {
@@ -23,6 +23,7 @@ export type PanelModel = {
   /** The token as typed: held in memory only, never drawn, and dropped once connected. */
   draft: string
   testsOpen: boolean
+  settingsOpen: boolean
   /** The presses, as JSON, that the worker has yet to answer. */
   pending: ReadonlySet<string>
   refusal: { subject: string; message: string } | null
@@ -36,6 +37,7 @@ export const INITIAL: PanelModel = {
   pasting: false,
   draft: '',
   testsOpen: false,
+  settingsOpen: false,
   pending: new Set(),
   refusal: null,
   merged: null
@@ -44,3 +46,5 @@ export const INITIAL: PanelModel = {
 /** Where a refusal to connect, or to disconnect, is shown. */
 export const CONNECTION = 'connection'
 export const TESTS = 'tests'
+/** Where a refusal to change a setting is shown, and what tells that change from other pending ones. */
+export const settingSubject = (key: string) => `setting ${key}`

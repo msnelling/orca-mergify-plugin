@@ -29,7 +29,7 @@ code { padding: 1px 5px; border-radius: 4px; background: var(--orca-muted); font
 .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 main:focus { outline: none; }
 
-button, input { font: inherit; border-radius: 6px; }
+button, input, select { font: inherit; border-radius: 6px; }
 button { cursor: pointer; white-space: nowrap; border: 1px solid transparent; padding: 3px 10px; background: none; color: inherit; }
 button.primary { background: var(--orca-primary); color: var(--orca-primary-foreground); font-weight: 550; }
 button.primary:hover { opacity: 0.9; }
@@ -49,6 +49,12 @@ footer p { min-width: 0; overflow-wrap: anywhere; }
 .refusal { margin-top: 6px; color: var(--failed); }
 main > .refusal { margin: 0 0 12px; }
 .empty { max-width: 46ch; color: var(--quiet); }
+
+
+.setting { margin-bottom: 16px; }
+.setting label { display: block; margin-bottom: 5px; }
+select { width: 100%; max-width: 320px; padding: 4px 6px; border: 1px solid var(--orca-input); background: var(--orca-background); color: inherit; }
+.account { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--line); }
 
 .intro { max-width: 36ch; margin: 6px 0 14px; }
 .intro h1 { margin-bottom: 6px; font-size: 19px; line-height: 1.25; letter-spacing: -0.015em; text-wrap: balance; }

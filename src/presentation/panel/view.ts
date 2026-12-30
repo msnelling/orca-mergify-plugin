@@ -1,8 +1,9 @@
 // The panel's screens, as markup. Nothing here has state or touches the page.
 import { USER_TOKEN } from '../../application/ports.ts'
+import { AGENTS, BROWSERS, type PluginSettings } from '../../application/settings.ts'
 import type { CheckRow, ConnectAttempt, FixRequest, FixState, QueueRow, ReadyRow, RepositoryView, Snapshot, TestRow, TestsSection } from '../protocol.ts'
 import { type Html, html, type Part } from './html.ts'
-import { CONNECTION, type PanelModel, type Press, TESTS } from './model.ts'
+import { CONNECTION, type PanelModel, type Press, settingSubject, TESTS } from './model.ts'
 
 type Connected = Extract<Snapshot, { status: 'connected' }>
 type Disconnected = Extract<Snapshot, { status: 'disconnected' }>
@@ -127,7 +128,7 @@ const EXTERNAL = html`<svg viewBox="0 0 12 12" width="10" height="10" aria-hidde
 
 /** Opens the pull request in the browser. */
 function pullRequestName({ key, number, branch, url }: ReadyRow): Html {
-  const press: Press = { do: 'open', url, subject: key }
+  const press: Press = { do: 'open', pullRequest: key, url }
   return html`<button type="button" class="name" title="Open ${branch} on GitHub" data-press="${JSON.stringify(press)}"><span><i>#${number}</i> ${branch}</span>${EXTERNAL}</button>`
 }
 
@@ -298,8 +299,52 @@ function placeholder(kind: RepositoryView['placeholder'], watching: readonly str
 }
 
 function footer(model: PanelModel, said: string | null): Html {
-  return html`${refusalAt(model, CONNECTION)}
-    <footer>${said !== null && html`<p>${said}</p>`}${button(model, 'quiet', 'Disconnect', { do: 'request', name: 'connection.disconnect', subject: CONNECTION }, 'Disconnecting…')}</footer>`
+  return html`<footer>${said !== null && html`<p>${said}</p>`}${button(model, 'quiet', 'Settings', { do: 'show-settings' })}</footer>`
+}
+
+const accountOf = ({ login }: Connected) => (login === null ? 'Connected to Mergify' : `Signed in as ${login}`)
+
+type Option = { value: string | number; label: string }
+
+const BROWSER_LABELS: Record<PluginSettings['openPullRequestsIn'], string> = { 'system browser': 'Your default browser', 'orca browser': 'A tab in Orca' }
+const AGENT_LABELS: Record<PluginSettings['fixAgent'], string> = {
+  claude: 'Claude', codex: 'Codex', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', copilot: 'Copilot'
+}
+const ACTIVE_CHOICES = [10, 30, 60, 120, 300, 600]
+const IDLE_CHOICES = [60, 300, 600, 1800, 3600]
+
+function interval(seconds: number): string {
+  const [count, unit] = seconds % 3600 === 0 ? [seconds / 3600, 'hour'] : seconds % 60 === 0 ? [seconds / 60, 'minute'] : [seconds, 'second']
+  return `${count} ${unit}${count === 1 ? '' : 's'}`
+}
+
+/** Also offers the value that is set, which may be another on Orca's own settings page. */
+function intervals(choices: readonly number[], set: number): Option[] {
+  return [...new Set([...choices, set])].sort((a, b) => a - b).map((value) => ({ value, label: interval(value) }))
+}
+
+function labelled<Value extends string>(values: readonly Value[], labels: Record<Value, string>): Option[] {
+  return values.map((value) => ({ value, label: labels[value] }))
+}
+
+function setting(model: PanelModel, settings: PluginSettings, key: keyof PluginSettings, label: string, options: readonly Option[], hint: Part = null): Html {
+  const id = `setting-${key}`
+  return html`<div class="setting"><label for="${id}">${label}</label>
+    <select id="${id}" name="${key}"${model.pending.has(settingSubject(key)) && html` aria-disabled="true"`}>${options.map(
+      ({ value, label: said }) => html`<option value="${value}"${settings[key] === value && html` selected`}>${said}</option>`
+    )}</select>${hint}${refusalAt(model, settingSubject(key))}</div>`
+}
+
+function settingsScreen(model: PanelModel, snapshot: Connected): Html {
+  const { settings } = snapshot
+  const signIn = settings.openPullRequestsIn === 'orca browser' && html`<p class="hint">Private pull requests need you to be signed in to GitHub in Orca's browser.</p>`
+  return html`<header><h1>Settings</h1>${button(model, 'quiet', 'Done', { do: 'hide-settings' })}</header>
+    ${setting(model, settings, 'openPullRequestsIn', 'Open pull requests in', labelled(BROWSERS, BROWSER_LABELS), signIn)}
+    ${setting(model, settings, 'fixAgent', 'Fix tests with', labelled(AGENTS, AGENT_LABELS))}
+    ${setting(model, settings, 'activePollSeconds', 'While you have something queued, check every', intervals(ACTIVE_CHOICES, settings.activePollSeconds))}
+    ${setting(model, settings, 'idlePollSeconds', 'The rest of the time, check every', intervals(IDLE_CHOICES, settings.idlePollSeconds))}
+    <div class="account"><p>${accountOf(snapshot)}</p>${button(model, 'secondary', 'Disconnect', { do: 'request', name: 'connection.disconnect', subject: CONNECTION }, 'Disconnecting…')}</div>
+    ${refusalAt(model, CONNECTION)}`
 }
 
 function repositoryScreen(model: PanelModel, view: RepositoryView, { notes, watching }: Connected, now: number): Html {
@@ -314,8 +359,8 @@ function repositoryScreen(model: PanelModel, view: RepositoryView, { notes, watc
 }
 
 function connectedScreen(model: PanelModel, snapshot: Connected, now: number): Html {
-  const { login, notes, watching, repository } = snapshot
-  const account = login === null ? 'Connected to Mergify' : `Signed in as ${login}`
+  const { notes, watching, repository } = snapshot
+  const account = accountOf(snapshot)
   if (repository === 'unknown' && notes.length === 0) {
     return html`<ul class="lane">${stop('done', account)}${stop('busy', LOOKING)}</ul>${footer(model, null)}`
   }
@@ -331,6 +376,7 @@ function screen(model: PanelModel, now: number): Html {
     if (!unreachable) return busyLine('Loading')
     return html`<p class="refusal" role="alert">Orca could not reach the plugin's worker.</p><div class="actions">${button(model, 'secondary', 'Try again', { do: 'load' })}</div>`
   }
+  if (snapshot.status === 'connected' && model.settingsOpen) return settingsScreen(model, snapshot)
   if (snapshot.status === 'connected') return connectedScreen(model, snapshot, now)
   return snapshot.attempt ? attemptScreen(model, snapshot.attempt) : connectScreen(model, snapshot)
 }

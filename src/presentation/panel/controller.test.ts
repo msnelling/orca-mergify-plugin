@@ -1,4 +1,5 @@
 import { assert, test } from 'orca/testing'
+import { DEFAULT_SETTINGS } from '../../application/settings.ts'
 import * as fixtures from '../fixtures.ts'
 import type { Snapshot } from '../protocol.ts'
 import { createController, type Host } from './controller.ts'
@@ -48,8 +49,10 @@ test('opening asks for the state; when the worker does not answer that is shown,
 test('a press is pending from the moment it is made until it is answered, and cannot be made twice meanwhile', async () => {
   let answer = (_: unknown) => {}
   const p = await open(fixtures.queued, { 'queue.add': () => new Promise((resolve) => { answer = resolve }) })
+  const before = p.drawn.length
   const pressing = p.controller.press(queue418)
-  assert.deepEqual([...p.model().pending], [JSON.stringify(queue418)])
+  // The first thing drawn already has it pending: a choice drawn as settled would snap back.
+  assert.deepEqual([...p.drawn[before].pending], [JSON.stringify(queue418)])
   await p.controller.press(queue418)
   answer({ ok: true })
   await pressing
@@ -168,7 +171,7 @@ test('a merge that is no longer the latest does not take the latest away', async
 
 test('a pull request is opened as the first thing the press does; only a failure to is told', async () => {
   const p = await open(fixtures.failed)
-  const press: Press = { do: 'open', url: 'https://github.com/acme/api/pull/409', subject: 'acme/api#409' }
+  const press: Press = { do: 'open', pullRequest: 'acme/api#409', url: 'https://github.com/acme/api/pull/409' }
   const before = p.drawn.length
   let drawnAtOpen = -1
   p.opened = async () => {
@@ -201,4 +204,34 @@ test('trying a token again that is no longer held asks for it, never for the CLI
   const p = await open(stoppedAt(true))
   await p.controller.press({ do: 'retry-connect' })
   assert.deepEqual([p.model().pasting, p.sent.map(({ name }) => name)], [true, ['connection.abandon']])
+})
+
+const withOrcaBrowser: Snapshot = { ...(fixtures.queued as Extract<Snapshot, { status: 'connected' }>), settings: { ...DEFAULT_SETTINGS, openPullRequestsIn: 'orca browser' } }
+
+test("with Orca's browser chosen, the worker opens the pull request and the system's stays shut", async () => {
+  const p = await open(withOrcaBrowser, { 'pull-request.open': { ok: false, message: 'The orca CLI was not found.' } })
+  p.opened = async () => assert.ok(false) as never
+  await p.controller.press({ do: 'open', pullRequest: 'acme/api#412', url: 'https://github.com/acme/api/pull/412' })
+  assert.deepEqual(p.sent.map(({ name, input }) => [name, input]), [['pull-request.open', { pullRequest: 'acme/api#412' }]])
+  assert.deepEqual(p.model().refusal, { subject: 'acme/api#412', message: 'The orca CLI was not found.' })
+})
+
+test('a setting is sent in its own type, and one there is not is not sent', async () => {
+  const p = await open()
+  await p.controller.changeSetting('activePollSeconds', '60')
+  await p.controller.changeSetting('fixAgent', 'codex')
+  await p.controller.changeSetting('toString', 'x')
+  assert.deepEqual(p.sent.map(({ input }) => input), [{ key: 'activePollSeconds', value: 60 }, { key: 'fixAgent', value: 'codex' }])
+})
+
+test('the settings open and close, stay open while another repository comes on show, and close with the connection', async () => {
+  const p = await open()
+  await p.controller.press({ do: 'show-settings' })
+  p.controller.show(fixtures.noQueue)
+  assert.equal(p.model().settingsOpen, true)
+  await p.controller.press({ do: 'hide-settings' })
+  assert.equal(p.model().settingsOpen, false)
+  await p.controller.press({ do: 'show-settings' })
+  p.controller.show(fixtures.disconnected)
+  assert.equal(p.model().settingsOpen, false)
 })

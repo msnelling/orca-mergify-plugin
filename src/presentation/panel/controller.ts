@@ -1,6 +1,7 @@
 import type { PluginRequestOptions, PluginRequests } from 'orca'
+import { DEFAULT_SETTINGS, type PluginSettings } from '../../application/settings.ts'
 import type { ActionResult, MergedPullRequest, Snapshot } from '../protocol.ts'
-import { CONNECTION, INITIAL, type PanelModel, type Press, type RequestPress, TESTS } from './model.ts'
+import { CONNECTION, INITIAL, type PanelModel, type Press, type RequestPress, settingSubject, TESTS } from './model.ts'
 
 const WORKER_UNREACHABLE = "Orca could not reach the plugin's worker."
 /** The longest wait Orca allows: most presses end with a refresh, which runs `gh` for each workspace. */
@@ -22,6 +23,7 @@ export type Controller = {
   merged(pullRequest: MergedPullRequest): void
   typed(draft: string): void
   submitToken(): Promise<void>
+  changeSetting(key: string, value: string): Promise<void>
   press(press: Press): Promise<void>
 }
 
@@ -47,13 +49,6 @@ export function createController(host: Host): Controller {
     host.draw(model)
   }
 
-  function setPending(key: string, isPending: boolean): void {
-    const pending = new Set(model.pending)
-    if (isPending) pending.add(key)
-    else pending.delete(key)
-    change({ pending })
-  }
-
   /** What a press left behind belongs to the connection and the repository it was made on, so it goes when either changes. */
   function show(next: Snapshot): void {
     const previous = model.snapshot
@@ -61,7 +56,7 @@ export function createController(host: Host): Controller {
     change({
       snapshot: next,
       unreachable: false,
-      ...(connectionChanged ? { draft: '', pasting: false } : {}),
+      ...(connectionChanged ? { draft: '', pasting: false, settingsOpen: false } : {}),
       ...(placeOf(next) !== placeOf(previous) ? { refusal: null, testsOpen: false, merged: null } : {})
     })
   }
@@ -83,23 +78,33 @@ export function createController(host: Host): Controller {
     const refuse = (message: string) => {
       if (placeOf(model.snapshot) === place) change({ refusal: { subject, message } })
     }
-    change({ refusal: null })
-    setPending(key, true)
+    change({ refusal: null, pending: new Set([...model.pending, key]) })
     try {
       const result = (await host.request(name, input, PRESS_OPTIONS)) as ActionResult
       if (!result.ok && !TOLD_BY_SNAPSHOT.has(name)) refuse(result.message)
     } catch {
       refuse(WORKER_UNREACHABLE)
     } finally {
-      setPending(key, false)
+      change({ pending: new Set([...model.pending].filter((other) => other !== key)) })
     }
   }
 
   const send = (press: RequestPress) => ask(JSON.stringify(press), press.subject, press.name, press.input)
   const submitToken = () => ask('token', CONNECTION, 'connection.saveToken', { token: model.draft })
 
+  function settings(): PluginSettings {
+    return model.snapshot?.status === 'connected' ? model.snapshot.settings : DEFAULT_SETTINGS
+  }
+
+  async function changeSetting(key: string, value: string): Promise<void> {
+    const held = settings()
+    if (!Object.hasOwn(held, key)) return
+    const isNumber = typeof held[key as keyof PluginSettings] === 'number'
+    await ask(settingSubject(key), settingSubject(key), 'settings.change', { key, value: isNumber ? Number(value) : value })
+  }
+
   /** Orca allows this only while the press is being handled, so it is called before anything else. */
-  async function open(url: string, subject: string): Promise<void> {
+  async function openInSystemBrowser(url: string, subject: string): Promise<void> {
     const opening = host.openExternal(url)
     change({ refusal: null })
     const { opened, reason } = await opening.catch(() => ({ opened: false, reason: 'failed' }))
@@ -126,7 +131,8 @@ export function createController(host: Host): Controller {
       case 'request':
         return send(pressed)
       case 'open':
-        return open(pressed.url, pressed.subject)
+        if (settings().openPullRequestsIn === 'system browser') return openInSystemBrowser(pressed.url, pressed.pullRequest)
+        return ask(JSON.stringify(pressed), pressed.pullRequest, 'pull-request.open', { pullRequest: pressed.pullRequest })
       case 'load':
         return load()
       case 'paste-token':
@@ -138,6 +144,10 @@ export function createController(host: Host): Controller {
       case 'show-tests':
         change({ testsOpen: true })
         return ask(JSON.stringify(pressed), TESTS, 'backlog.select', { repository: pressed.repository })
+      case 'show-settings':
+        return change({ settingsOpen: true })
+      case 'hide-settings':
+        return change({ settingsOpen: false })
       case 'hide-tests':
         return change({ testsOpen: false })
     }
@@ -159,6 +169,7 @@ export function createController(host: Host): Controller {
     },
     typed: (draft) => change({ draft }),
     submitToken,
+    changeSetting,
     press
   }
 }

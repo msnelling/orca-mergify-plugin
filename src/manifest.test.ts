@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import { assert, test } from 'orca/testing'
-import { ACTIVE_POLL, AGENT_KEY, DEFAULT_AGENT, IDLE_POLL } from './adapters/orca/settings.ts'
+import { AGENTS, BROWSERS, DEFAULT_SETTINGS, POLLS } from './application/settings.ts'
 
 type Manifest = {
   engines: { orca: string }
@@ -13,7 +13,7 @@ type Manifest = {
     events?: { on: string }[]
     commands?: { id: string; title: string; when?: string }[]
     statusBarItems?: { id: string; text: string; icon: string; tooltip: string; command: string }[]
-    settings?: { key: string; type: string; default: unknown; minimum?: number; maximum?: number }[]
+    settings?: { key: string; type: string; default: unknown; enum?: string[]; minimum?: number; maximum?: number }[]
   }
 }
 
@@ -23,12 +23,18 @@ test('floors Orca at the first version that draws a panel icon from a path', () 
 test('asks for exactly the capabilities the design lists', () => assert.deepEqual(m.capabilities.map((c) => c.kind).sort(),
   ['agent:launch', 'notifications:show', 'secrets:own', 'settings:own', 'storage:own', 'workspace:create', 'workspace:read', 'workspace:write']))
 test('subscribes to the three workspace events', () => assert.deepEqual(m.contributes.events, [{ on: 'workspace.created' }, { on: 'workspace.removed' }, { on: 'workspace.changed' }]))
-test('declares poll intervals and the fixing agent as settings, with the defaults and bounds the code applies', () => assert.deepEqual(
-  m.contributes.settings?.map((s) => [s.key, s.type, s.default, s.minimum, s.maximum]),
-  [
-    ...[ACTIVE_POLL, IDLE_POLL].map(({ key, fallback, minimum, maximum }) => [key, 'integer', fallback, minimum, maximum]),
-    [AGENT_KEY, 'string', DEFAULT_AGENT, undefined, undefined]
-  ]))
+test('declares the settings with the defaults, the choices and the bounds the code applies', () => {
+  const poll = (key: keyof typeof POLLS) => [key, 'integer', POLLS[key].fallback, undefined, POLLS[key].minimum, POLLS[key].maximum]
+  assert.deepEqual(
+    m.contributes.settings?.map((s) => [s.key, s.type, s.default, s.enum, s.minimum, s.maximum]),
+    [
+      ['openPullRequestsIn', 'string', DEFAULT_SETTINGS.openPullRequestsIn, [...BROWSERS], undefined, undefined],
+      poll('activePollSeconds'),
+      poll('idlePollSeconds'),
+      ['fixAgent', 'string', DEFAULT_SETTINGS.fixAgent, [...AGENTS], undefined, undefined]
+    ]
+  )
+})
 test('the panel is a page of its own, under the icon of Mergify', () => {
   const [panel, ...others] = m.contributes.panels ?? []
   assert.deepEqual([panel.id, panel.title, panel.entry, panel.ui, others], ['mergify', 'Mergify', 'src/presentation/panel/main.ts', 'html', []])

@@ -36,6 +36,11 @@ function draw(model: PanelModel): void {
       }
     }
   })
+  // A choice that was refused goes back to what is set; one still pending stays as it was made.
+  for (const select of root.querySelectorAll('select:not([aria-disabled])')) {
+    const set = select.querySelector<HTMLOptionElement>('option[selected]')
+    if (set) set.selected = true
+  }
   const field = document.getElementById(TOKEN_FIELD)
   if (field && !hadField) field.focus()
   // The button that was pressed may be gone: the keyboard goes on from the top of the panel, not of the page.
@@ -56,6 +61,9 @@ root.addEventListener('click', ({ target }) => {
 })
 root.addEventListener('input', ({ target }) => {
   if (target instanceof HTMLInputElement && target.id === TOKEN_FIELD) controller.typed(target.value)
+})
+root.addEventListener('change', ({ target }) => {
+  if (target instanceof HTMLSelectElement) void controller.changeSetting(target.name, target.value)
 })
 root.addEventListener('submit', (event) => {
   event.preventDefault()

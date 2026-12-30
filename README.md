@@ -5,7 +5,7 @@
 - Queues and dequeues the focused workspace's pull request with Mergify.
 - Watches the merge queue for pull requests of your workspaces, and notifies you when one merges or
   leaves the queue unmerged.
-- Opens a pull request in your browser when you press its name.
+- Opens a pull request when you press its name, in your default browser or in a tab in Orca.
 - On a failed pull request, lets you requeue it, quarantine a failing test, or start an agent to fix
   it.
 - Lists a repository's flaky and broken tests, with the same Quarantine and fix actions.
@@ -35,7 +35,13 @@ The Mergify panel offers two ways:
 The panel shows each step as it is reached and, if one fails, why and what to do about it.
 
 The token is kept in Orca's encrypted plugin secrets and is sent only to `api.mergify.com`. To remove
-it, press **Disconnect** in the panel or run the `Mergify: Disconnect` command.
+it, press **Disconnect** in the panel's settings or run the `Mergify: Disconnect` command.
+
+## Settings
+
+Press **Settings** in the panel to choose where pull requests open, which agent fixes tests, and how
+often the queue is checked. Orca's own Settings, under Plugins, has the same ones. Opening a tab in Orca
+needs the `orca` command line tool.
 
 ## Layout
 

@@ -2,6 +2,7 @@ import { assert, test } from 'orca/testing'
 import { type LocatedRepository, type Notice, ok, type RefusalCode, refuse, STATUS_TEXT_LIMIT, type TrackedPullRequest } from '../application/ports.ts'
 import type { ConnectionState } from '../application/connection.ts'
 import type { CurrentRepository } from '../application/current-repository.ts'
+import { DEFAULT_SETTINGS } from '../application/settings.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
 import { dispatchLogin, flakyLogin, ref409, ref412, ref418, repo, webRepo } from '../application/watch-harness.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
@@ -61,7 +62,7 @@ const connection: ConnectionState = { login: 'octo-dev', attempt: null }
 const located = (repository: RepositoryRef): LocatedRepository => ({ repository, defaultBranch: 'main' })
 
 function snapshotOf(watch: WatchState, { backlog = null, current = located(repo) }: { backlog?: BacklogView | null; current?: CurrentRepository } = {}): Connected {
-  const snapshot = present({ watch, connection, current, backlog })
+  const snapshot = present({ watch, connection, settings: DEFAULT_SETTINGS, current, backlog })
   assert.ok(snapshot.status === 'connected')
   return snapshot
 }
@@ -84,7 +85,7 @@ function view(availability: TestAvailability, over: Partial<BacklogView> = {}): 
 }
 
 test('disconnected, the snapshot is that and why, if there is a reason', () => {
-  const disconnected = (problems: WatchState['problems']) => present({ watch: { ...state({ repositories: [], problems }), connected: false }, connection: { login: null, attempt: null }, current: undefined, backlog: null })
+  const disconnected = (problems: WatchState['problems']) => present({ watch: { ...state({ repositories: [], problems }), connected: false }, connection: { login: null, attempt: null }, settings: DEFAULT_SETTINGS, current: undefined, backlog: null })
   assert.deepEqual(disconnected([]), { status: 'disconnected', notes: [], attempt: null })
   assert.deepEqual(disconnected([{ code: 'credential-rejected', detail: null }]), { status: 'disconnected', notes: ['Mergify rejected the token.'], attempt: null })
 })
@@ -174,7 +175,7 @@ test('the view names the default branch, and the snapshot the other repositories
 })
 
 const attemptOf = (attempt: ConnectionState['attempt']) => {
-  const snapshot = present({ watch: { ...state({ repositories: [] }), connected: false }, connection: { login: null, attempt }, current: undefined, backlog: null })
+  const snapshot = present({ watch: { ...state({ repositories: [] }), connected: false }, connection: { login: null, attempt }, settings: DEFAULT_SETTINGS, current: undefined, backlog: null })
   assert.ok(snapshot.status === 'disconnected')
   return snapshot.attempt
 }
@@ -199,7 +200,7 @@ for (const [means, code, program, title, remedy, canRetry] of [
 test('without a GitHub repository in focus, or while that is not known, no repository is shown', () => {
   const watch = state({ rows: [left409] })
   assert.deepEqual(snapshotOf(watch, { current: null }).repository, 'none')
-  assert.deepEqual(present({ watch, connection, current: undefined, backlog: null }), { status: 'connected', notes: [], login: 'octo-dev', watching: ['acme/api'], repository: 'unknown' })
+  assert.deepEqual(present({ watch, connection, settings: DEFAULT_SETTINGS, current: undefined, backlog: null }), { status: 'connected', notes: [], login: 'octo-dev', watching: ['acme/api'], settings: DEFAULT_SETTINGS, repository: 'unknown' })
 })
 
 test('a repository without a Mergify queue is no warning, and has neither pull requests to queue nor tests', () => {

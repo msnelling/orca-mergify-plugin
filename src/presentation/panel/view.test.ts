@@ -1,4 +1,5 @@
 import { assert, test } from 'orca/testing'
+import { DEFAULT_SETTINGS, type PluginSettings } from '../../application/settings.ts'
 import * as fixtures from '../fixtures.ts'
 import type { QueueRow, RepositoryView, Snapshot } from '../protocol.ts'
 import { CONNECTION, INITIAL, type PanelModel, type Press } from './model.ts'
@@ -89,7 +90,7 @@ test('the lane runs from the default branch through the queue, with the others m
     text,
     'api | 2 of yours in the queue | main | 45 of 67 | checks passed | Merges in about 12 min | #412 | fix/cache-eviction | First in line | Leave queue' +
       ' | 2 other pull requests | #415 | feat/export-csv | 4th in line | Leave queue | #418 | chore/bump-deps | Not queued | Queue' +
-      ' | Flaky and broken tests | Show | Signed in as octo-dev | Disconnect'
+      ' | Flaky and broken tests | Show | Signed in as octo-dev | Settings'
   )
   assert.ok(draw(fixtures.queued).markup.includes('--share:0.672'))
 })
@@ -217,6 +218,7 @@ test('a refusal is shown once, at its subject, or at the top when that has gone'
   assert.ok(row.indexOf('role="alert"') > row.indexOf('chore/bump-deps'))
   assert.ok(at('acme/api#1').startsWith('<p class="refusal" role="alert">No.'))
   assert.equal(count(at(CONNECTION), 'role="alert"'), 1)
+  assert.equal(count(draw(fixtures.queued, { settingsOpen: true, refusal: { subject: CONNECTION, message: 'No.' } }).markup, 'role="alert"'), 1)
 })
 
 test('a branch name cannot put markup in the page', () => {
@@ -250,6 +252,29 @@ test('only what is in the queue is counted there', () => {
 
 test('the name of every pull request opens it, whether it failed, is queued or is ready', () => {
   const { links, markup } = draw(fixtures.failed)
-  assert.deepEqual(links, [409, 412, 415, 418].map((number) => ({ do: 'open', url: `https://github.com/acme/api/pull/${number}`, subject: `acme/api#${number}` })))
+  assert.deepEqual(links, [409, 412, 415, 418].map((number) => ({ do: 'open', url: `https://github.com/acme/api/pull/${number}`, pullRequest: `acme/api#${number}` })))
   assert.ok(markup.includes('title="Open fix/cache-eviction on GitHub"'))
+})
+
+const settingsWith = (settings: Partial<PluginSettings>, over: Partial<PanelModel> = {}) =>
+  draw({ ...fixtures.empty, settings: { ...DEFAULT_SETTINGS, ...settings } } as Snapshot, { settingsOpen: true, ...over })
+const chosen = (markup: string) => [...markup.matchAll(/<option value="([^"]*)" selected>([^<]*)</g)].map(([, value, label]) => [value, label])
+
+test('the settings show what is set, each with a label, and the account to disconnect', () => {
+  const { markup, text, labels } = settingsWith({})
+  assert.deepEqual(chosen(markup), [['system browser', 'Your default browser'], ['claude', 'Claude'], ['30', '30 seconds'], ['300', '5 minutes']])
+  for (const [, id] of markup.matchAll(/<select id="([^"]*)"/g)) assert.ok(markup.includes(`<label for="${id}">`))
+  assert.deepEqual(labels, ['Done', 'Disconnect'])
+  assert.equal(count(text, 'Signed in as octo-dev'), 1)
+})
+
+test("choosing Orca's browser says what it needs; an interval set elsewhere is still offered", () => {
+  assert.ok(!settingsWith({}).text.includes('signed in to GitHub'))
+  assert.ok(settingsWith({ openPullRequestsIn: 'orca browser' }).text.includes("signed in to GitHub in Orca's browser"))
+  assert.deepEqual(chosen(settingsWith({ activePollSeconds: 45, idlePollSeconds: 3600 }).markup).slice(2), [['45', '45 seconds'], ['3600', '1 hour']])
+})
+
+test('a refused setting says so beside it', () => {
+  const { markup } = settingsWith({}, { refusal: { subject: 'setting fixAgent', message: 'Orca did not answer.' } })
+  assert.match(markup, /name="fixAgent"[\s\S]*role="alert">Orca did not answer\.<\/p><\/div>\s*<div class="setting"><label for="setting-activePollSeconds"/)
 })

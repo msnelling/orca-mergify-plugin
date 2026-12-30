@@ -261,3 +261,20 @@ test('an exec failure of any kind yields a refusal without the error object', as
   const error = Object.assign(new Error('boom mut_test_0000'), { stdout: 'mut_test_0000' })
   assert.deepEqual(await cli(throwing(error)).cli.importToken(), refusedBy('mergify', 'unknown'))
 })
+
+test("a page opens in a tab of Orca's browser, in the workspace named", async () => {
+  const exec = fakeExec(() => answered({ ok: true }))
+  assert.deepEqual(await createLocalCli({ execFile: exec }).openTab('https://github.com/acme/api/pull/412', 'identity:ws-412'), ok(undefined))
+  assert.deepEqual(exec.calls.map(({ file, args }) => [file, ...args]), [
+    ['orca', 'browser', 'tab', 'create', '--url', 'https://github.com/acme/api/pull/412', '--worktree', 'identity:ws-412', '--focus', '--json']
+  ])
+})
+
+test('a tab that cannot be opened names the orca CLI, missing or not', async () => {
+  const openWith = (script: ExecScript) => createLocalCli({ execFile: fakeExec(script) }).openTab('https://github.com/acme/api/pull/412', 'identity:ws-412')
+  assert.deepEqual(await openWith(() => ({ exitCode: 1, stdout: '', stderr: 'selector_not_found' })), { ok: false, refusal: { code: 'unknown', detail: null, program: 'orca' } })
+  const missing = await openWith(() => {
+    throw new ProgramMissingError()
+  })
+  assert.deepEqual(missing, { ok: false, refusal: { code: 'cli-missing', detail: null, program: 'orca' } })
+})

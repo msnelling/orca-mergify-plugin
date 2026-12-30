@@ -1,29 +1,42 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { PollIntervals } from '../../application/ports.ts'
+import { ok, type Result, refuse } from '../../application/ports.ts'
+import { DEFAULT_SETTINGS, type PluginSettings, settingsFrom } from '../../application/settings.ts'
 
-export type PluginSettings = { intervals: PollIntervals; agent: string }
+export type Settings = {
+  read(): Promise<PluginSettings>
+  /** As last read; the defaults until then. */
+  held(): PluginSettings
+  change(key: keyof PluginSettings, value: string | number): Promise<Result<void>>
+  /** Tells of each change, whether made here or on Orca's own settings page. */
+  subscribe(listener: () => void): () => void
+}
 
-/** A poll interval setting, with the default and bounds orca-plugin.json declares for it. */
-type Seconds = { key: string; fallback: number; minimum: number; maximum: number }
+export function createSettings(orca: OrcaWorkerApi): Settings {
+  let held = DEFAULT_SETTINGS
 
-export const ACTIVE_POLL: Seconds = { key: 'activePollSeconds', fallback: 30, minimum: 10, maximum: 600 }
-export const IDLE_POLL: Seconds = { key: 'idlePollSeconds', fallback: 300, minimum: 60, maximum: 3600 }
-export const AGENT_KEY = 'fixAgent'
-export const DEFAULT_AGENT = 'claude'
+  async function read(): Promise<PluginSettings> {
+    held = settingsFrom(await orca.settings.get())
+    return held
+  }
 
-export function createSettings(orca: OrcaWorkerApi): { read(): Promise<PluginSettings> } {
   return {
-    read: async () => {
-      const stored = await orca.settings.get()
-      const milliseconds = ({ key, fallback, minimum, maximum }: Seconds) => {
-        const value = stored[key]
-        return 1000 * (typeof value === 'number' ? Math.min(Math.max(value, minimum), maximum) : fallback)
+    read,
+    held: () => held,
+    change: async (key, value) => {
+      try {
+        await orca.settings.set(key, value)
+        await read()
+        return ok(undefined)
+      } catch {
+        return refuse('host-unavailable')
       }
-      const agent = stored[AGENT_KEY]
-      return {
-        intervals: { activeMs: milliseconds(ACTIVE_POLL), idleMs: milliseconds(IDLE_POLL) },
-        agent: typeof agent === 'string' && agent !== '' ? agent : DEFAULT_AGENT
-      }
+    },
+    subscribe: (listener) => {
+      const subscription = orca.settings.onDidChange(() => {
+        // Unread, the change is picked up by the next read.
+        void read().then(listener, () => {})
+      })
+      return () => subscription.dispose()
     }
   }
 }

@@ -16,6 +16,7 @@ import { createConnection } from './application/connection.ts'
 import { createCurrentRepository } from './application/current-repository.ts'
 import { createFixDispatcher } from './application/dispatch-fix.ts'
 import { type Clock, type Notifier, ok, type Result, refuse } from './application/ports.ts'
+import { createPullRequestOpener } from './application/open-pull-request.ts'
 import { createQueueActions } from './application/queue-pull-request.ts'
 import { createTestBacklog } from './application/test-backlog.ts'
 import { createQueueWatch, type QueueWatch } from './application/watch-queue.ts'
@@ -62,7 +63,10 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     store,
     notifier: announcer,
     clock,
-    intervals: async () => (await settings.read()).intervals,
+    intervals: async () => {
+      const { activePollSeconds, idlePollSeconds } = await settings.read()
+      return { activeMs: activePollSeconds * 1000, idleMs: idlePollSeconds * 1000 }
+    },
     credentialRejected: async () => {
       await connection.dropRejectedToken()
     }
@@ -80,13 +84,14 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     changed: publish,
     refresh: () => void logged(refresh({ full: true }))
   })
+  const openPullRequest = createPullRequestOpener({ store, workspaces, browser: cli })
   const dispatcher = createFixDispatcher({
     testHealth: mergify,
     launcher: createFixAgentLauncher(orca),
     workspaces,
     locator: cli,
     store,
-    agent: async () => (await settings.read()).agent,
+    agent: async () => (await settings.read()).fixAgent,
     refresh: () => refresh()
   })
 
@@ -138,7 +143,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   }
 
   function view(): PresenterInput {
-    return { watch: watch.state(), connection: connection.state(), current: current.held(), backlog: backlog.current() }
+    return { watch: watch.state(), connection: connection.state(), settings: settings.held(), current: current.held(), backlog: backlog.current() }
   }
 
   function publish(): void {
@@ -175,7 +180,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     return async () => notifier.notify({ kind: 'command', command, result: await attempt(run) })
   }
 
-  const restored = Promise.all([watch.restore(), connection.restore()])
+  const restored = Promise.all([watch.restore(), connection.restore(), settings.read().catch(logError)])
 
   orca.panels.handle('state.get', async () => {
     await restored
@@ -194,6 +199,15 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     })
   )
   orca.panels.handle('connection.disconnect', answer(() => connection.disconnect()))
+  orca.panels.handle(
+    'settings.change',
+    answer(async ({ key, value }) => {
+      const changed = await settings.change(key, value)
+      if (changed.ok) publish()
+      return changed
+    })
+  )
+  orca.panels.handle('pull-request.open', answer(({ pullRequest }) => openPullRequest(pullRequest)))
   orca.panels.handle('queue.add', answer(({ pullRequest }) => actions.queue(pullRequest)))
   orca.panels.handle('queue.remove', answer(({ pullRequest }) => actions.dequeue(pullRequest)))
   orca.panels.handle('departure.dismiss', answer(({ pullRequest }) => thenReschedule(() => watch.dismiss(pullRequest))))
@@ -236,6 +250,11 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   const subscriptions = [
     watch.subscribe(publish),
     current.subscribe(publish),
+    settings.subscribe(() => {
+      publish()
+      // How often to poll is read by a refresh, and a longer interval may be running.
+      void logged(refresh())
+    }),
     workspaces.subscribe(() => void logged(refresh({ full: true }))),
     workspaces.subscribeFocus(() => void logged(restored.then(current.follow)))
   ]

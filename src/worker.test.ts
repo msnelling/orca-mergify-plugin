@@ -6,6 +6,7 @@ import { type FakeRoute, type FetchCall, fakeFetch } from './adapters/fake-fetch
 import type { FetchLike } from './adapters/mergify-http.ts'
 import { unavailable, workspaceRow } from './adapters/orca/mount.ts'
 import type { RefusalCode, TrackingState } from './application/ports.ts'
+import { DEFAULT_SETTINGS } from './application/settings.ts'
 import { stored409Left, stored409LeftWithFlakyLogin, webProject, webRepo } from './application/watch-harness.ts'
 import { describeRefusal } from './presentation/presenter.ts'
 import type { RepositoryView, Snapshot } from './presentation/protocol.ts'
@@ -433,7 +434,7 @@ test('the panel hears of each step of connecting, then who is signed in while th
   await b.worker.request('connection.useCli')
   const told = b.worker.posts.slice(before).map(({ payload }) => payload as Snapshot)
   assert.deepEqual(told.slice(0, 2).map((s) => s.status === 'disconnected' && s.attempt?.step), ['credential', 'account'])
-  assert.deepEqual(told[2], { status: 'connected', notes: [], login: 'octo-dev', watching: [], repository: 'unknown' })
+  assert.deepEqual(told[2], { status: 'connected', notes: [], login: 'octo-dev', watching: [], settings: DEFAULT_SETTINGS, repository: 'unknown' })
   await b.settle()
   assert.equal(lastShown(b).name, 'acme/api')
   await b.worker.deactivate()
@@ -560,5 +561,23 @@ test('an unexpected throw inside a handler becomes a typed refusal and a log lin
   assert.equal(b.worker.logs.length, logged + 1)
   assert.match(b.worker.logs.at(-1) ?? '', /^TypeError at worker\.test\.\w+:\d+:\d+$/)
   assert.deepEqual(b.worker.logs.filter((line) => line.includes(TOKEN)), [])
+  await b.worker.deactivate()
+})
+
+test('a setting changed in the panel is stored and comes back in the next post', async () => {
+  const b = await boot()
+  await b.settle()
+  assert.deepEqual(await b.worker.request('settings.change', { key: 'openPullRequestsIn', value: 'orca browser' }), { ok: true })
+  assert.equal(lastConnected(b).settings.openPullRequestsIn, 'orca browser')
+  assert.deepEqual(b.host.data().settings, { openPullRequestsIn: 'orca browser' })
+  await b.worker.deactivate()
+})
+
+test("a pull request opens in Orca's browser beside the focused workspace", async () => {
+  const b = await boot()
+  await b.settle()
+  await b.worker.request('pull-request.open', { pullRequest: 'acme/api#412' })
+  const [opened] = b.exec.calls.filter(({ file }) => file === 'orca')
+  assert.ok(opened.args.includes('https://github.com/acme/api/pull/412') && opened.args.includes('identity:ws-418'))
   await b.worker.deactivate()
 })

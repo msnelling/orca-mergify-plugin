@@ -2,6 +2,7 @@ import {
   type LocatedPullRequest,
   type LocatedRepository,
   ok,
+  type OrcaBrowser,
   type PullRequestLocator,
   type Refusal,
   type RefusalCode,
@@ -89,7 +90,7 @@ function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T>
   }
 }
 
-export function createLocalCli({ execFile }: { execFile: ExecFile }): PullRequestLocator & TokenImporter {
+export function createLocalCli({ execFile }: { execFile: ExecFile }): PullRequestLocator & TokenImporter & OrcaBrowser {
   // `forget` replaces the map, so a lookup still under way fills the discarded one.
   let answers = new Map<string, unknown>()
   const ghTurn = createLimiter(MAX_GH_AT_ONCE)
@@ -141,7 +142,15 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
     return answer.ok && answer.value && answer.value.headBranch !== branch ? ok(null) : answer
   }
 
+  // Plugins have no call of their own for this: Orca's browser is driven by its command line tool.
+  async function openTab(url: string, workspaceId: string): Promise<Result<void>> {
+    const ran = await run('orca', ['browser', 'tab', 'create', '--url', url, '--worktree', workspaceId, '--focus', '--json'])
+    if (!ran.ok) return ran
+    return ran.value.exitCode === 0 ? ok(undefined) : refusedBy('orca', 'unknown')
+  }
+
   return {
+    openTab,
     repository: (path) => cached(JSON.stringify([path]), false, () => gh(path, REPOSITORY_ARGS, toRepository, NO_GITHUB_REPOSITORY)),
     pullRequest: (path, branch, options) => cached(JSON.stringify([path, branch]), options?.fresh ?? false, () => pullRequestOf(path, branch)),
     forget: () => {

@@ -10,6 +10,7 @@ import {
   type StatusBarModel,
   type TrackedPullRequest
 } from '../application/ports.ts'
+import type { PluginSettings } from '../application/settings.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
 import type { RepositoryStatus, WatchState } from '../application/watch-queue.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
@@ -17,7 +18,7 @@ import { hasStay, isReadyToQueue, pullRequestKey, type QueueEntry, type QueueSta
 import { offersCheckFix, offersFix, offersQuarantine, type RowContext, type TestVerdict } from '../domain/test-health.ts'
 import type { ActionResult, CheckRow, ConnectAttempt, ConnectFailure, FixState, QueueProgress, QueueRow, ReadyRow, RepositoryView, Snapshot, TestRow, TestsSection } from './protocol.ts'
 
-export type PresenterInput = { watch: WatchState; connection: ConnectionState; current: CurrentRepository; backlog: BacklogView | null }
+export type PresenterInput = { watch: WatchState; connection: ConnectionState; settings: PluginSettings; current: CurrentRepository; backlog: BacklogView | null }
 
 /** The repository on show: null when there is none, undefined while that is not known. */
 type Shown = RepositoryRef | null | undefined
@@ -313,12 +314,12 @@ function attemptOf({ means, step, refusal }: Attempt): ConnectAttempt {
 }
 
 export function present(input: PresenterInput): Snapshot {
-  const { watch, connection, current } = input
+  const { watch, connection, settings, current } = input
   const shown = shownOf(current)
   const notes = notesFor(watch, shown)
   if (!watch.connected) return { status: 'disconnected', notes, attempt: connection.attempt && attemptOf(connection.attempt) }
   const repository = current ? repositoryView(input, current, notes) : current === null ? 'none' : 'unknown'
-  return { status: 'connected', notes, login: connection.login, watching: watchedBeside(watch, shown), repository }
+  return { status: 'connected', notes, login: connection.login, watching: watchedBeside(watch, shown), settings, repository }
 }
 
 /** Names the repositories unless all of them are the focused one, so that it is clear where to look. */

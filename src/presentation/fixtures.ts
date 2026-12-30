@@ -1,4 +1,5 @@
 // Snapshots for the panel's tests.
+import { DEFAULT_SETTINGS } from '../application/settings.ts'
 import type { ConnectAttempt, RepositoryView, Snapshot, TestRow } from './protocol.ts'
 
 export const disconnected: Snapshot = { status: 'disconnected', notes: [], attempt: null }
@@ -11,7 +12,7 @@ export function connecting(attempt: ConnectAttempt): Snapshot {
 
 /** The connected snapshot that shows this repository. */
 export function connectedTo(repository: RepositoryView, watching: string[] = ['acme/web']): Snapshot {
-  return { status: 'connected', notes: [], login: 'octo-dev', watching, repository }
+  return { status: 'connected', notes: [], login: 'octo-dev', watching, settings: DEFAULT_SETTINGS, repository }
 }
 
 /** The views of a repository; `connectedTo` makes the snapshots. */
@@ -112,5 +113,5 @@ export const featureAbsent = connectedTo({
   tests: { note: "Test Engine quarantine is not part of this organisation's Mergify plan.", rows: [] }
 })
 export const noQueue = connectedTo({ ...emptyView, name: 'acme/docs', placeholder: 'no-queue', tests: null }, ['acme/api', 'acme/web'])
-export const noRepository: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: ['acme/api'], repository: 'none' }
-export const scanning: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: [], repository: 'unknown' }
+export const noRepository: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: ['acme/api'], settings: DEFAULT_SETTINGS, repository: 'none' }
+export const scanning: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: [], settings: DEFAULT_SETTINGS, repository: 'unknown' }

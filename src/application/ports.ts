@@ -10,7 +10,7 @@ export type RefusalCode =
   | 'rate-limited' | 'unavailable' | 'unexpected-response' | 'no-pull-request' | 'no-workspace' | 'no-project'
   | 'no-default-branch' | 'duplicate-dispatch' | 'setup-failed' | 'brief-too-long' | 'host-unavailable' | 'unknown'
 /** `program` is the command line tool that refused, when one did. */
-export type Refusal = { code: RefusalCode; detail: string | null; retryAfterMs?: number; program?: 'gh' | 'mergify' }
+export type Refusal = { code: RefusalCode; detail: string | null; retryAfterMs?: number; program?: 'gh' | 'mergify' | 'orca' }
 export type Result<T> = { ok: true; value: T } | { ok: false; refusal: Refusal }
 
 export function ok<T>(value: T): Result<T> {
@@ -91,6 +91,11 @@ export interface Workspaces {
   subscribe(listener: () => void): () => void
   /** Hears that another workspace is focused, or none. */
   subscribeFocus(listener: () => void): () => void
+}
+/** The browser inside Orca. */
+export interface OrcaBrowser {
+  /** Opens a page in a new tab of the workspace, and shows it. */
+  openTab(url: string, workspaceId: string): Promise<Result<void>>
 }
 export interface FixAgentLauncher {
   launch(request: { projectId: string; name: string; baseBranch: string; agent: string; brief: string }): Promise<Result<LaunchedFix>>
