@@ -1,12 +1,12 @@
 import { assert, test } from 'orca/testing'
 import { BACKLOG_LIMIT, ok, type Refusal, refuse, type Result } from '../application/ports.ts'
+import { ref418, repo } from '../application/watch-harness.ts'
 import { type FakeRoute, fakeFetch } from './fake-fetch.ts'
 import { createMergifyClient } from './mergify-http.ts'
 
 const API = 'https://api.mergify.com/v1'
 const QUEUE = '/repos/acme/api/merge-queue/pull/418/queue'
 const DEQUEUE = '/repos/acme/api/merge-queue/pull/418/dequeue'
-const ref418 = { repository: { owner: 'acme', name: 'api' }, number: 418 }
 const octoDev = { status: 200, body: { id: 1, login: 'octo-dev' } }
 
 function client(routes: readonly FakeRoute[], token: string | null = 'mut_test_0000') {
@@ -199,7 +199,6 @@ test('a detail that echoes the token is dropped, even where the cut would leave 
   }
 })
 
-const repo = ref418.repository
 const STATUS = '/repos/acme/api/merge-queue/status'
 const LOGS = '/repos/acme/api/logs'
 const emptyStatus = { batches: [], waiting_pull_requests: [] }

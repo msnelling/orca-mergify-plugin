@@ -1,13 +1,9 @@
-import { assert, hostError, test } from 'orca/testing'
+import { assert, test } from 'orca/testing'
 import { EMPTY_TRACKING, type TrackingState } from '../../application/ports.ts'
 import { dispatchLogin, ref412, stored409Left, stored409LeftWithFlakyLogin } from '../../application/watch-harness.ts'
 import type { QueueStanding } from '../../domain/queue.ts'
-import { mountOrca } from './mount.ts'
+import { mountOrca, unavailable } from './mount.ts'
 import { createTrackingStore } from './tracking-store.ts'
-
-const unavailable = () => {
-  throw hostError('unavailable')
-}
 
 /** Every standing kind, both fix targets and every nullable field both ways. */
 function everyShape(): TrackingState {
@@ -106,7 +102,7 @@ function mountUnreadable(stored: TrackingState, failures: number) {
     results: {
       'storage.get': () => {
         reads += 1
-        if (reads <= failures) throw hostError('unavailable')
+        if (reads <= failures) unavailable()
         return { value: stored }
       }
     }

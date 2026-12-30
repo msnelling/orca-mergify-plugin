@@ -1,24 +1,14 @@
-import { assert, hostError, test } from 'orca/testing'
+import { assert, test } from 'orca/testing'
 import { ok, type Result, refuse } from '../../application/ports.ts'
-import { mountOrca } from './mount.ts'
+import { mountOrca, unavailable, workspaceRow } from './mount.ts'
 import { createWorkspaces } from './workspaces.ts'
-
-const row = (id: string, hostId: string | null, branch: string | null, name = 'api-other') => ({
-  id,
-  kind: 'worktree' as const,
-  name,
-  projectId: 'p-api',
-  path: `/work/${name}`,
-  branch,
-  hostId
-})
 
 const list = {
   workspaces: [
-    row('identity:ws-412', 'local', 'fix/cache-eviction', 'api-cache'),
-    row('identity:ws-418', null, 'chore/bump-deps', 'api-deps'),
-    row('identity:ws-ssh', 'ssh:build-box', 'feat/x'),
-    row('identity:ws-rt', 'runtime:pair', 'feat/y')
+    workspaceRow({ id: 'identity:ws-412', branch: 'fix/cache-eviction', name: 'api-cache' }),
+    workspaceRow({ id: 'identity:ws-418', branch: 'chore/bump-deps', name: 'api-deps', hostId: null }),
+    workspaceRow({ id: 'identity:ws-ssh', branch: 'feat/x', hostId: 'ssh:build-box' }),
+    workspaceRow({ id: 'identity:ws-rt', branch: 'feat/y', hostId: 'runtime:pair' })
   ],
   truncated: false
 }
@@ -112,7 +102,7 @@ test('subscribers hear created and removed, and changed only when the focused br
 })
 
 test('a workspace listed without a branch does not count as changed while its context names none', async () => {
-  const detached = { workspaces: [row('identity:ws-409', 'local', null)], truncated: false }
+  const detached = { workspaces: [workspaceRow({ id: 'identity:ws-409', branch: null })], truncated: false }
   const m = await mountOrca({ results: { 'workspace.list': detached } })
   const w = createWorkspaces(m.orca)
   let heard = 0
@@ -127,13 +117,10 @@ test('a workspace listed without a branch does not count as changed while its co
 })
 
 test('a host that does not answer is a refusal; a truncated list is logged once', async () => {
-  const unanswered = () => {
-    throw hostError('unavailable')
-  }
-  const down = await mountOrca({ results: { 'workspace.list': unanswered, 'project.list': unanswered, 'workspace.readContext': unanswered } })
+  const down = await mountOrca({ results: { 'workspace.list': unavailable, 'project.list': unavailable, 'workspace.readContext': unavailable } })
   const w = createWorkspaces(down.orca)
   for (const answer of [await w.local(), await w.projects(), await w.focused()]) assert.deepEqual(answer, refuse('host-unavailable'))
-  const contextless = await mountOrca({ results: { 'workspace.list': list, 'workspace.readContext': unanswered } })
+  const contextless = await mountOrca({ results: { 'workspace.list': list, 'workspace.readContext': unavailable } })
   assert.deepEqual(await createWorkspaces(contextless.orca).focused(), refuse('host-unavailable'))
   const listless = await mountOrca({ results: { 'workspace.readContext': changedTo('identity:ws-412', 'fix/cache-eviction').context } })
   assert.deepEqual(await createWorkspaces(listless.orca).focused(), refuse('host-unavailable'))

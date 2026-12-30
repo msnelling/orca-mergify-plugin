@@ -78,16 +78,13 @@ type Overrides = {
   locatorRefusal?: RefusalCode
   /** Per branch; null is a branch without a pull request. */
   pullRequests?: Record<string, LocatedPullRequest | null>
-  reading?: QueueReading
   departures?: Result<DepartureEvent[]>
   failedTests?: Result<string[]>
   verdicts?: Result<TestVerdict[]>
   /** Per branch, the state a fresh lookup finds, where the cached one is out of date. */
   freshState?: Record<string, PullRequestState>
-  /** What the queue read answers, in place of `reading`. */
+  /** What the queue read answers; an empty queue by default. */
   read?: Result<QueueReading>
-  /** Holds every queue read until `release` is called. */
-  slowRead?: boolean
   intervals?: () => Promise<PollIntervals>
   credentialRejected?: () => Promise<void>
 }
@@ -122,14 +119,7 @@ export function harness(over: Overrides = {}) {
     const state = options?.fresh ? over.freshState?.[branch] : undefined
     return ok(found && state ? { ...found, state } : found)
   }
-  let release = () => {}
-  const released = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  mergeQueue.read = async () => {
-    if (over.slowRead) await released
-    return over.read ?? ok(over.reading ?? { entries: [] })
-  }
+  mergeQueue.read = async () => over.read ?? ok({ entries: [] })
   mergeQueue.departuresSince = async () => over.departures ?? ok([])
   testHealth.failedTests = async () => over.failedTests ?? ok([])
   testHealth.verdicts = async () => over.verdicts ?? ok([])
@@ -146,5 +136,5 @@ export function harness(over: Overrides = {}) {
     intervals: over.intervals ?? (async () => ({ activeMs: 30_000, idleMs: 300_000 })),
     credentialRejected: over.credentialRejected ?? (async () => {})
   })
-  return { watch, credentials, store, workspaces, locator, mergeQueue, testHealth, notifier, clock, release }
+  return { watch, credentials, store, workspaces, locator, mergeQueue, testHealth, notifier, clock }
 }

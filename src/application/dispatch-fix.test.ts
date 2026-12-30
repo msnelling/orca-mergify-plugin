@@ -4,12 +4,11 @@ import type { FixTarget } from '../domain/fix-dispatch.ts'
 import { createFixDispatcher } from './dispatch-fix.ts'
 import { fakeLauncher, fakeLocator, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
 import { EMPTY_TRACKING, type FixAgentLauncher, type LaunchedFix, type LocalProject, ok, type Result, refuse, type TestHealth, type TrackingState } from './ports.ts'
-import { dispatchLogin, flakyLogin, ref409, repo } from './watch-harness.ts'
+import { dispatchLogin, flakyLogin, project, ref409, repo } from './watch-harness.ts'
 
-const pApi: LocalProject = { id: 'p-api', path: '/work/api' }
 const pApiAgain: LocalProject = { id: 'p-api-2', path: '/work/api-2' }
 const pOther: LocalProject = { id: 'p-web', path: '/work/web' }
-const testLogin: FixTarget = { kind: 'test', repository: repo, testName: flakyLogin.name, testId: flakyLogin.testId }
+const testLogin = dispatchLogin.target
 const checkLint: FixTarget = { kind: 'check', pullRequest: ref409, checkName: 'build / lint' }
 const launched: LaunchedFix = { workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true }
 
@@ -48,7 +47,7 @@ function make(over: Overrides = {}) {
   }
 
   const workspaces = fakeWorkspaces()
-  workspaces.projects = async () => over.projectsRefusal ?? ok(over.projects ?? [pApi])
+  workspaces.projects = async () => over.projectsRefusal ?? ok(over.projects ?? [project])
 
   const locator = fakeLocator()
   locator.repository = async (path) => {
@@ -87,13 +86,13 @@ test('a backlog test is fixed in the first local project of its repository, from
 })
 
 test('a project of another repository is passed over', async () => {
-  const m = make({ projects: [pOther, pApi] })
+  const m = make({ projects: [pOther, project] })
   await m.fix.dispatch(testLogin, null)
   assert.equal(m.sent().projectId, 'p-api')
 })
 
 test("a failed pull request row is fixed in that row's project", async () => {
-  const m = make({ projects: [pApi, pApiAgain] })
+  const m = make({ projects: [project, pApiAgain] })
   await m.fix.dispatch(testLogin, 'p-api-2')
   assert.equal(m.sent().projectId, 'p-api-2')
 })
@@ -152,7 +151,7 @@ test('a host that does not list its projects is the reason, and nothing is launc
 })
 
 test('a project that cannot be looked up does not hide the one that can', async () => {
-  const m = make({ projects: [pApi, pApiAgain], lookups: { '/work/api': refuse('cli-not-logged-in') } })
+  const m = make({ projects: [project, pApiAgain], lookups: { '/work/api': refuse('cli-not-logged-in') } })
   await m.fix.dispatch(testLogin, null)
   assert.equal(m.sent().projectId, 'p-api-2')
 })

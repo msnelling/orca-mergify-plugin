@@ -1,11 +1,7 @@
-import { assert, hostError, test } from 'orca/testing'
+import { assert, test } from 'orca/testing'
 import { ok, refuse } from '../../application/ports.ts'
 import { createCredentials } from './credentials.ts'
-import { mountOrca } from './mount.ts'
-
-const throwing = (code: string, message?: string) => () => {
-  throw hostError(code, message)
-}
+import { mountOrca, throwing, unavailable } from './mount.ts'
 
 test('the token is stored only in secrets, under one key', async () => {
   const m = await mountOrca({})
@@ -46,6 +42,6 @@ test('a failing secrets store is a refusal that carries no token', async () => {
 })
 
 test('an unreadable secrets store reads as not connected rather than throwing', async () => {
-  const m = await mountOrca({ results: { 'secrets.get': throwing('unavailable') } })
+  const m = await mountOrca({ results: { 'secrets.get': unavailable } })
   assert.equal(await createCredentials(m.orca).token(), null)
 })

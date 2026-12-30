@@ -1,4 +1,5 @@
-import { assert, hostError, type MockHost, type MockRequests, mockHost, mount, test } from 'orca/testing'
+import { assert, type MockHost, type MockRequests, mockHost, mount, test } from 'orca/testing'
+import { throwing, unavailable } from '../adapters/orca/mount.ts'
 import * as fixtures from './fixtures.ts'
 import * as panel from './panel.tsx'
 import type { QueueRow, Snapshot } from './protocol.ts'
@@ -95,11 +96,7 @@ test('connecting through the CLI drops a token that was typed but not saved', as
 })
 
 test('a rejected request is shown, not thrown', async () => {
-  const view = await notConnected({
-    'connection.useCli': () => {
-      throw hostError('timeout')
-    }
-  })
+  const view = await notConnected({ 'connection.useCli': throwing('timeout') })
   await view.press({ text: 'Use Mergify CLI login' })
   assert.ok(view.find({ type: 'Callout', text: "Orca could not reach the plugin's worker." }))
   assert.deepEqual(view.errors, [])
@@ -110,7 +107,7 @@ test('a failing state.get shows a retry instead of loading for ever', async () =
   let fail = true
   const view = await notConnected({
     'state.get': () => {
-      if (fail) throw hostError('unavailable')
+      if (fail) return unavailable()
       return fixtures.disconnected
     }
   })
@@ -134,11 +131,7 @@ test('a state.changed post replaces what is shown', async () => {
 })
 
 test("a press's refusal and an unsaved token go when the connection changes", async () => {
-  const view = await notConnected({
-    'connection.saveToken': () => {
-      throw hostError('timeout')
-    }
-  })
+  const view = await notConnected({ 'connection.saveToken': throwing('timeout') })
   await view.type({ type: 'Input' }, TOKEN)
   await view.press({ text: 'Save' })
   assert.ok(view.find({ type: 'Callout' }))
@@ -310,11 +303,7 @@ test('Open PR opens the pull request in the browser as the first thing the press
 test('a browser Orca cannot open is shown, not thrown', async () => {
   const host = mockHost({
     requests: { 'state.get': fixtures.failed },
-    results: {
-      'shell.openExternal': () => {
-        throw hostError('unavailable')
-      }
-    }
+    results: { 'shell.openExternal': unavailable }
   })
   const view = await mount(panel, { host })
   await view.press({ testId: 'open-pr:acme/api#409' })

@@ -1,7 +1,7 @@
 /// <reference lib="es2024.promise" />
 import { assert, test } from 'orca/testing'
 import { ok, type Refusal, type RefusalCode, type Result } from '../application/ports.ts'
-import { type ExecScript, fakeExec } from './fake-exec.ts'
+import { answered, type ExecScript, fakeExec } from './fake-exec.ts'
 import { createLocalCli } from './local-cli.ts'
 import { type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
 
@@ -15,11 +15,6 @@ const PR_412 = {
 }
 const REPO = { nameWithOwner: 'acme/api', defaultBranchRef: { name: 'main' } }
 
-const answered = (body: unknown): ExecResult => ({
-  exitCode: 0,
-  stdout: typeof body === 'string' ? body : JSON.stringify(body),
-  stderr: ''
-})
 const failed = (exitCode: number, stderr = ''): ExecResult => ({ exitCode, stdout: '', stderr })
 /** The branch asked for is the last argument of `gh pr view`, and the answer is about it. */
 const prOk: ExecScript = (_file, args) => answered(args[0] === 'repo' ? REPO : { ...PR_412, headRefName: args.at(-1) })

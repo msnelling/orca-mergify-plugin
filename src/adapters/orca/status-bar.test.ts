@@ -1,6 +1,6 @@
-import { assert, hostError, test } from 'orca/testing'
+import { assert, test } from 'orca/testing'
 import type { StatusBarModel } from '../../application/ports.ts'
-import { mountOrca } from './mount.ts'
+import { mountOrca, unavailable } from './mount.ts'
 import { createStatusBar } from './status-bar.ts'
 
 const queued: StatusBarModel = { text: 'Queue 2 · #412 1st', tone: 'neutral', tooltip: 'Refresh Mergify' }
@@ -31,13 +31,7 @@ test('a changed model is sent, also when it changes back', async () => {
 })
 
 test('a failing host does not throw, and the model it refused is sent again', async () => {
-  const m = await mountOrca({
-    results: {
-      'statusBar.update': () => {
-        throw hostError('unavailable')
-      }
-    }
-  })
+  const m = await mountOrca({ results: { 'statusBar.update': unavailable } })
   const bar = createStatusBar(m.orca)
   await bar.show(queued)
   await bar.show(queued)

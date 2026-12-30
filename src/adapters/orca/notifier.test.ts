@@ -1,9 +1,10 @@
-import { assert, hostError, test } from 'orca/testing'
+import { assert, test } from 'orca/testing'
 import type { Notice } from '../../application/ports.ts'
-import { mountOrca } from './mount.ts'
+import { ref412 } from '../../application/watch-harness.ts'
+import { mountOrca, unavailable } from './mount.ts'
 import { createNotifier } from './notifier.ts'
 
-const merged412: Notice = { kind: 'merged', pullRequest: { repository: { owner: 'acme', name: 'api' }, number: 412 }, branch: 'fix/cache-eviction' }
+const merged412: Notice = { kind: 'merged', pullRequest: ref412, branch: 'fix/cache-eviction' }
 
 test('a notice is formatted by the given formatter and shown', async () => {
   const m = await mountOrca({})
@@ -24,10 +25,7 @@ test('a notice without a body sends no body field', async () => {
 })
 
 test('notifications switched off, or a failing host, never throw', async () => {
-  const failing = () => {
-    throw hostError('unavailable')
-  }
-  for (const result of [{ delivered: false }, failing]) {
+  for (const result of [{ delivered: false }, unavailable]) {
     const m = await mountOrca({ results: { 'notifications.show': result } })
     await createNotifier(m.orca, () => ({ title: 't' })).notify(merged412)
   }

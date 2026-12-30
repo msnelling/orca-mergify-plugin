@@ -1,9 +1,10 @@
 // Runs the whole worker over a mock Orca host, a scripted Mergify API and scripted command line tools.
 import type { JsonValue } from 'orca'
-import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
-import { type ExecScript, fakeExec } from './adapters/fake-exec.ts'
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { answered, type ExecScript, fakeExec } from './adapters/fake-exec.ts'
 import { type FakeRoute, type FetchCall, fakeFetch } from './adapters/fake-fetch.ts'
 import type { FetchLike } from './adapters/mergify-http.ts'
+import { unavailable, workspaceRow } from './adapters/orca/mount.ts'
 import type { RefusalCode, TrackingState } from './application/ports.ts'
 import { stored409Left, stored409LeftWithFlakyLogin } from './application/watch-harness.ts'
 import { describeRefusal } from './presentation/presenter.ts'
@@ -16,16 +17,11 @@ const POLL_IDLE_MS = 300_000
 
 const BRANCHES: Record<string, number> = { 'fix/cache-eviction': 412, 'chore/bump-deps': 418, 'fix/login-timeout': 409 }
 
-const workspace = (number: number, name: string, branch: string) => ({
-  id: `identity:ws-${number}`,
-  kind: 'worktree',
-  name,
-  projectId: 'p-api',
-  path: `/work/${name}`,
-  branch,
-  hostId: 'local'
-})
-const WORKSPACES = [workspace(412, 'api-cache', 'fix/cache-eviction'), workspace(418, 'api-deps', 'chore/bump-deps'), workspace(409, 'api-timeout', 'fix/login-timeout')]
+const WORKSPACES = [
+  workspaceRow({ id: 'identity:ws-412', name: 'api-cache', branch: 'fix/cache-eviction' }),
+  workspaceRow({ id: 'identity:ws-418', name: 'api-deps', branch: 'chore/bump-deps' }),
+  workspaceRow({ id: 'identity:ws-409', name: 'api-timeout', branch: 'fix/login-timeout' })
+]
 
 const FLAKY_LOGIN = { test_id: 't-1', test_name: 'test_login_timeout', state: null, health_status: 'flaky', failed_executions_impact: 'high' }
 
@@ -84,7 +80,6 @@ function routes({ queued = [412], statusAnswers = 200, userAnswers = 200 }: Boot
 const hangingFetch = (): FetchLike & { calls: FetchCall[] } => Object.assign(() => new Promise<never>(() => {}), { calls: [] })
 
 const commandLine: ExecScript = (file, args) => {
-  const answered = (body: unknown) => ({ exitCode: 0, stdout: typeof body === 'string' ? body : JSON.stringify(body), stderr: '' })
   if (file === 'mergify') return answered(`${TOKEN}\n`)
   if (args[0] === 'repo') return answered({ nameWithOwner: 'acme/api', defaultBranchRef: { name: 'main' } })
   const branch = args.at(-1) ?? ''
@@ -136,10 +131,6 @@ function lastConnected({ worker }: Awaited<ReturnType<typeof boot>>): Extract<Sn
 }
 
 const refused = (code: RefusalCode) => ({ ok: false, message: describeRefusal({ code, detail: null }) })
-
-const unavailable = () => {
-  throw hostError('unavailable')
-}
 
 test('without a token start-up is inert: no network, no CLI, no workspace read, and the panel is told it is disconnected', async () => {
   const b = await boot({ secrets: {} })
@@ -348,7 +339,7 @@ test('a workspace event triggers a full refresh', async () => {
 })
 
 test('fix dispatch creates one workspace with the settings agent and a brief; Clear forgets it', async () => {
-  const fixing = { workspaces: [...WORKSPACES, { ...workspace(1, 'api-fix', 'fix/flaky'), id: 'identity:ws-fix' }], truncated: false }
+  const fixing = { workspaces: [...WORKSPACES, workspaceRow({ id: 'identity:ws-fix', name: 'api-fix', branch: 'fix/flaky' })], truncated: false }
   const b = await boot({ storage: { tracking: stored409LeftWithFlakyLogin }, settings: { fixAgent: 'codex' }, results: { 'workspace.list': fixing } })
   await b.settle()
   const answer = await b.worker.request('fix.dispatch', { kind: 'test', repository: 'acme/api', testName: 'test_login_timeout', testId: 't-1', projectId: 'p-api' })

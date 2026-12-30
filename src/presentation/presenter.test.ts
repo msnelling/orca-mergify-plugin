@@ -1,18 +1,15 @@
 import { assert, test } from 'orca/testing'
 import { type Notice, ok, type RefusalCode, refuse, type TrackedPullRequest } from '../application/ports.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
+import { dispatchLogin, flakyLogin, ref409, ref412, ref418, repo } from '../application/watch-harness.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
-import { type FixDispatch, fixTargetKey } from '../domain/fix-dispatch.ts'
+import type { FixDispatch } from '../domain/fix-dispatch.ts'
 import { type ChecksProgress, parseRepositoryKey, type PullRequestState, pullRequestKey, type QueueStanding } from '../domain/queue.ts'
 import type { TestAvailability, TestVerdict } from '../domain/test-health.ts'
 import { describeRefusal, present, presentNotice, presentStatusBar, toActionResult } from './presenter.ts'
 import type { Snapshot } from './protocol.ts'
 
 const now = Date.parse('2026-12-30T10:00:00Z')
-const repo = { owner: 'acme', name: 'api' }
-const ref409 = { repository: repo, number: 409 }
-const ref412 = { repository: repo, number: 412 }
-const ref418 = { repository: repo, number: 418 }
 const BRANCHES: Record<number, string> = { 409: 'fix/login-timeout', 412: 'fix/cache-eviction', 415: 'feat/export-csv', 418: 'chore/bump-deps' }
 
 function row(number: number, standing: QueueStanding, prState: PullRequestState = 'open'): TrackedPullRequest {
@@ -41,11 +38,7 @@ function departed(number: number) {
 const left409 = departed(409)
 const left409b = departed(410)
 
-const flakyLogin: TestVerdict = { testId: 't-login', name: 'test_login_timeout', health: 'flaky', impact: 'high', quarantined: false }
 const brokenInvoice: TestVerdict = { testId: 't-invoice', name: 'test_invoice_totals', health: 'broken', impact: null, quarantined: false }
-
-const fixLogin = { kind: 'test' as const, repository: repo, testName: flakyLogin.name, testId: flakyLogin.testId }
-const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target: fixLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true }
 
 function repoStatus(key: string, status: RepositoryStatus): WatchedRepository {
   const ref = parseRepositoryKey(key)

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import { assert, test } from 'orca/testing'
+import { ACTIVE_POLL, AGENT_KEY, DEFAULT_AGENT, IDLE_POLL } from './adapters/orca/settings.ts'
 
 type Manifest = {
   engines: { orca: string }
@@ -22,9 +23,12 @@ test('floors Orca at the first version with workspace:create', () => assert.equa
 test('asks for exactly the capabilities the design lists', () => assert.deepEqual(m.capabilities.map((c) => c.kind).sort(),
   ['agent:launch', 'notifications:show', 'secrets:own', 'settings:own', 'storage:own', 'workspace:create', 'workspace:read', 'workspace:write']))
 test('subscribes to the three workspace events', () => assert.deepEqual(m.contributes.events, [{ on: 'workspace.created' }, { on: 'workspace.removed' }, { on: 'workspace.changed' }]))
-test('declares poll intervals and the fixing agent as settings', () => assert.deepEqual(
+test('declares poll intervals and the fixing agent as settings, with the defaults and bounds the code applies', () => assert.deepEqual(
   m.contributes.settings?.map((s) => [s.key, s.type, s.default, s.minimum, s.maximum]),
-  [['activePollSeconds', 'integer', 30, 10, 600], ['idlePollSeconds', 'integer', 300, 60, 3600], ['fixAgent', 'string', 'claude', undefined, undefined]]))
+  [
+    ...[ACTIVE_POLL, IDLE_POLL].map(({ key, fallback, minimum, maximum }) => [key, 'integer', fallback, minimum, maximum]),
+    [AGENT_KEY, 'string', DEFAULT_AGENT, undefined, undefined]
+  ]))
 test('the panel entry is the presentation panel, with its check file beside it', () => {
   assert.deepEqual(m.contributes.panels, [{ id: 'mergify', title: 'Mergify', icon: 'branch', entry: 'src/presentation/panel.tsx', ui: 'components' }])
   assert.ok(existsSync(join(process.cwd(), 'src/presentation/panel.check.ts')))
