@@ -244,3 +244,12 @@ test('the settings open and close, stay open while another repository comes on s
   p.controller.show(fixtures.disconnected)
   assert.equal(p.model().settingsOpen, false)
 })
+
+test('the tab stays while another repository comes on show, and goes with the connection', async () => {
+  const p = await open()
+  await p.controller.press({ do: 'show-tab', tab: 'tests' })
+  p.controller.show(fixtures.noQueue)
+  assert.equal(p.model().tab, 'tests')
+  p.controller.show(fixtures.disconnected)
+  assert.equal(p.model().tab, 'queue')
+})

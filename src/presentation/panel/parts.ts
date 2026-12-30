@@ -1,7 +1,7 @@
 // What the screens share.
 import { type Html, html, type Part } from './html.ts'
 import { type IconName, icon } from './icons.ts'
-import type { PanelModel, Press } from './model.ts'
+import type { PanelModel, Press, Tab } from './model.ts'
 
 /** `merge` is the green Orca gives to merging. */
 export type Look = 'merge' | 'primary' | 'secondary' | 'quiet'
@@ -30,6 +30,11 @@ export function iconButton(model: PanelModel, name: IconName, label: string, pre
 /** Text that opens a pull request where the settings say. */
 export function opener(model: PanelModel, pullRequest: string, url: string, content: Part): Html {
   return html`<button type="button" class="open" title="Open pull request" ${pressable(model, { do: 'open', pullRequest, url })}>${content}</button>`
+}
+
+/** `count` is null while it is not known. */
+export function tab(model: PanelModel, name: Tab, label: string, count: number | null): Html {
+  return html`<button type="button" class="tab"${model.tab === name && html` aria-current="true"`} ${pressable(model, { do: 'show-tab', tab: name })}>${label}${count !== null && html` <span class="number">${count}</span>`}</button>`
 }
 
 export function badge(tone: 'good' | 'bad' | 'warn' | 'plain', text: string): Html {

@@ -75,6 +75,13 @@ li > .row:hover, summary.row:hover { background: color-mix(in srgb, var(--orca-a
 .fact { flex: none; color: var(--quiet); font-size: 12px; }
 .time { min-width: 34px; text-align: right; }
 
+/* As Orca's own switch between all, human and bot comments. */
+.tabs { display: flex; gap: 2px; margin: 8px 12px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--orca-background); }
+button.tab { flex: 1; padding: 3px 8px; color: var(--quiet); }
+button.tab:hover { color: var(--orca-foreground); }
+button.tab[aria-current] { background: var(--orca-accent); color: var(--orca-accent-foreground); }
+.tabs + * { border-top: 1px solid var(--line); }
+
 .badge { flex: none; padding: 1px 7px; border: 1px solid; border-radius: 5px; font-size: 10px; font-weight: 600; letter-spacing: 0.04em; line-height: 16px; text-transform: uppercase; }
 .badge.good { --tone: var(--good); }
 .badge.bad { --tone: var(--bad); }

@@ -61,7 +61,7 @@ export function createController(host: Host): Controller {
     change({
       snapshot: next,
       unreachable: false,
-      ...(connectionChanged ? { draft: '', pasting: false, settingsOpen: false } : {}),
+      ...(connectionChanged ? { draft: '', pasting: false, settingsOpen: false, tab: 'queue' as const } : {}),
       ...(placeOf(next) !== placeOf(previous) ? { refusal: null, allTests: false, merged: null } : {})
     })
     loadTests(next)
@@ -153,6 +153,8 @@ export function createController(host: Host): Controller {
         return change({ settingsOpen: true })
       case 'hide-settings':
         return change({ settingsOpen: false })
+      case 'show-tab':
+        return change({ tab: pressed.tab })
       case 'all-tests':
         return change({ allTests: true })
     }

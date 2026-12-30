@@ -2,9 +2,9 @@
 import type { Snapshot, WatchedSummary } from '../protocol.ts'
 import { attemptScreen, connectScreen, LOOKING, scanSteps, spokenAttempt } from './connect-view.ts'
 import { type Html, html } from './html.ts'
-import { CONNECTION, type PanelModel } from './model.ts'
+import { CONNECTION, type PanelModel, type Press } from './model.ts'
 import { busyLine, button, iconButton, listed, notesOf, refusalAt } from './parts.ts'
-import { overview, repositoryScreen } from './repository-view.ts'
+import { loadTests, overview, repositoryScreen } from './repository-view.ts'
 import { accountOf, settingsScreen } from './settings-view.ts'
 
 type Connected = Extract<Snapshot, { status: 'connected' }>
@@ -21,8 +21,10 @@ function stillWatching(watching: readonly WatchedSummary[]): string {
 
 function toolbar(model: PanelModel, { repository }: Connected): Html {
   const name = typeof repository === 'object' ? repository.name : ''
+  const isOnTests = typeof repository === 'object' && repository.tests !== null && model.tab === 'tests'
+  const refresh: Press = isOnTests ? loadTests(name) : { do: 'request', name: 'state.refresh', subject: CONNECTION }
   return html`<header class="toolbar"><h1 title="${name}">${name === '' ? 'Mergify' : shortName(name)}</h1><span class="aside">
-    ${iconButton(model, 'refresh-cw', 'Refresh', { do: 'request', name: 'state.refresh', subject: CONNECTION })}
+    ${iconButton(model, 'refresh-cw', 'Refresh', refresh)}
     ${iconButton(model, 'settings', 'Settings', { do: 'show-settings' })}</span></header>`
 }
 

@@ -22,7 +22,7 @@ function draw(snapshot: Snapshot | null, over: Partial<PanelModel> = {}) {
   const buttons = [...markup.matchAll(/<button type="button" class="(\w+)"([^>]*) data-press="([^"]*)"([^>]*)>([^<]*)</g)].map(([, look, attributes, press, rest, label]) => ({
     look, label: label === '' ? plain(/aria-label="([^"]*)"/.exec(attributes)?.[1] ?? '') : plain(label), press: JSON.parse(plain(press)) as Press, isPending: rest.includes('aria-disabled="true"')
   }))
-  return { markup, spoken: plain(spoken[1]), text: textsIn(markup).join(' | '), buttons, labels: buttons.filter(({ look }) => look !== 'open').map(({ label }) => label) }
+  return { markup, spoken: plain(spoken[1]), text: textsIn(markup).join(' | '), buttons, labels: buttons.filter(({ look }) => look !== 'open' && look !== 'tab').map(({ label }) => label) }
 }
 const drawView = (repository: RepositoryView, over?: Partial<PanelModel>) => draw(fixtures.connectedTo(repository), over)
 const count = (text: string, part: string) => text.split(part).length - 1
@@ -91,7 +91,7 @@ const action = (over: Partial<PullRequestRow>) => card(over).buttons.filter(({ l
 
 test("the focused workspace's pull request comes first, with its title, state, checks and the one thing to do", () => {
   const { text } = draw(fixtures.ready)
-  assert.match(text, /^api \| #418 \| Not queued \| Drop the unused queue settings \| Updated 10m ago \| Add to merge queue \| 22 passing \| Merge queue \| 0 \|/)
+  assert.match(text, /^api \| Queue \| 0 \| Flaky tests \| 3 \| #418 \| Not queued \| Drop the unused queue settings \| Updated 10m ago \| Add to merge queue \| 22 passing \| Merge queue \|/)
 })
 
 test('what can be done follows its state', () => {
@@ -128,7 +128,7 @@ test('the others that are not queued have rows of their own; those that are stan
 
 test('the whole queue is shown in order, whoever is in it, by batch with the progress of its checks', () => {
   const { text, markup } = draw(fixtures.queued)
-  assert.match(text, /Merge queue \| 4 \| into main \| #412 \| Evict cache entries by age \| You \| ~12m \| #414 \| Show who invited a member \| mona \| ~12m \| 45 of 67 checks \| #416 .* hubot \| ~31m \| 3 of 67 checks \| #415 \| Export reports as CSV \| You/)
+  assert.match(text, /Merge queue \| into main \| #412 \| Evict cache entries by age \| You \| ~12m \| #414 \| Show who invited a member \| mona \| ~12m \| 45 of 67 checks \| #416 .* hubot \| ~31m \| 3 of 67 checks \| #415 \| Export reports as CSV \| You/)
   assert.equal(count(markup, 'class="batch"'), 3)
   assert.ok(markup.includes('--share:0.672'))
   assert.equal(count(markup, 'class="fill bad"'), 1)
@@ -144,7 +144,7 @@ test('an empty queue says so once; one not read yet claims nothing; a paused one
   assert.equal(count(draw(fixtures.empty).text, 'Nothing is waiting to merge'), 1)
   const loading = drawView({ ...fixtures.emptyView, placeholder: 'loading', tests: null }).text
   assert.ok(loading.includes('Reading the queue') && !loading.includes('Nothing is') && !loading.includes('| 0'))
-  assert.match(drawView({ ...fixtures.emptyView, pause: { reason: 'Release freeze' } }).text, /Merge queue \| 0 \| Paused \| Release freeze/)
+  assert.match(drawView({ ...fixtures.emptyView, pause: { reason: 'Release freeze' } }).text, /Merge queue \| Paused \| Release freeze/)
 })
 
 // What failed
@@ -152,12 +152,12 @@ test('an empty queue says so once; one not read yet claims nothing; a paused one
 test('one that left is a card with its reason, its failures opened, and what can be done', () => {
   const { text, buttons, markup } = draw(fixtures.failed)
   assert.match(text, /#409 \| Left queue \| Time out slow logins \| Updated 10m ago \| Checks failed \| Add back to merge queue \| test_login_timeout \| Flaky, high impact \| Fix with agent \| Quarantine \| build \/ lint/)
-  assert.deepEqual(buttons.slice(3, 7).map(({ label, look }) => [label, look]), [['Dismiss', 'tool'], ['Add back to merge queue', 'secondary'], ['Fix with agent', 'primary'], ['Quarantine', 'secondary']])
+  assert.deepEqual(buttons.slice(5, 9).map(({ label, look }) => [label, look]), [['Dismiss', 'tool'], ['Add back to merge queue', 'secondary'], ['Fix with agent', 'primary'], ['Quarantine', 'secondary']])
   assert.match(markup, /<details open>[\s\S]*test_login_timeout/)
 })
 
 test('its presses name the pull request, the test and the project', () => {
-  const inputs = draw(fixtures.failed).buttons.slice(2, 7).map(({ press }) => ('input' in press ? press.input : press))
+  const inputs = draw(fixtures.failed).buttons.slice(4, 9).map(({ press }) => ('input' in press ? press.input : press))
   assert.deepEqual(inputs, [
     { do: 'open', pullRequest: 'acme/api#409', url: 'https://github.com/acme/api/pull/409' },
     { pullRequest: 'acme/api#409' },
@@ -197,29 +197,45 @@ test('two pull requests that failed on one test each have a row of their own, an
 
 // Tests, and what has merged
 
-test('the tests are listed closed, without those a card already shows', () => {
-  const { text, markup } = draw(fixtures.ready)
-  assert.match(text, /Flaky tests \| 3 \| test_login_timeout \| Agent working/)
-  assert.ok(!markup.includes('<details open>'))
-  const failed = draw(fixtures.failed).text
-  assert.ok(failed.includes('Other flaky tests | 2') && count(failed, 'test_login_timeout') === 1)
-  const only = drawView({ ...fixtures.failedView, tests: { isLoaded: true, note: null, rows: [fixtures.test1] } }).text
-  assert.ok(only.includes('None besides those above'))
+const onTests = { tab: 'tests' as const }
+
+test('the queue and the tests each have a tab, with how many there are', () => {
+  const queue = draw(fixtures.queued)
+  assert.match(queue.text, /^api \| Queue \| 4 \| Flaky tests \| 3 \| #412/)
+  assert.match(queue.markup, /aria-current="true"[^>]*>Queue/)
+  assert.ok(!queue.text.includes('test_invoice_totals'))
+  const tests = draw(fixtures.queued, onTests)
+  assert.match(tests.markup, /aria-current="true"[^>]*>Flaky tests/)
+  assert.match(tests.text, /^api \| Queue \| 4 \| Flaky tests \| 3 \| test_login_timeout \| Agent working .* test_invoice_totals \| Broken/)
+  assert.ok(!tests.text.includes('Evict cache entries') && !tests.markup.includes('<details open>'))
+  assert.deepEqual(tests.buttons.filter(({ label }) => label.startsWith('Flaky') || label.startsWith('Queue')).map(({ press }) => press), [{ do: 'show-tab', tab: 'queue' }, { do: 'show-tab', tab: 'tests' }])
+})
+
+test('a count that is not known is left out, and without a queue there are no tabs', () => {
+  assert.match(drawView({ ...fixtures.emptyView, placeholder: 'loading' }).text, /^api \| Queue \| Flaky tests \| Merge queue/)
+  for (const tab of ['queue', 'tests'] as const) assert.match(draw(fixtures.noQueue, { tab }).text, /^docs \| This repository has no merge queue/)
+})
+
+test('Refresh reads what is on show', () => {
+  const pressOf = (over: Partial<PanelModel>) => draw(fixtures.ready, over).buttons.find(({ label }) => label === 'Refresh')?.press
+  assert.deepEqual(pressOf(onTests), { do: 'load-tests', repository: 'acme/api' })
+  assert.ok(JSON.stringify(pressOf({})).includes('state.refresh'))
 })
 
 test('a long list of tests is cut until it is asked for', () => {
-  const rows = Array.from({ length: 8 }, (_, n) => ({ ...fixtures.test1, key: `test:${n}`, testName: `test_${n}` }))
+  const rows = Array.from({ length: 20 }, (_, n) => ({ ...fixtures.test1, key: `test:${n}`, testName: `test_${n}` }))
   const many = { ...fixtures.emptyView, tests: { isLoaded: true, note: null, rows } }
-  assert.ok(drawView(many).labels.includes('Show all 8') && !drawView(many).text.includes('test_7'))
-  assert.ok(drawView(many, { allTests: true }).text.includes('test_7') && !drawView(many, { allTests: true }).labels.includes('Show all 8'))
+  assert.ok(drawView(many, onTests).labels.includes('Show all 20') && !drawView(many, onTests).text.includes('test_19'))
+  const all = drawView(many, { ...onTests, allTests: true })
+  assert.ok(all.text.includes('test_19') && !all.labels.includes('Show all 20'))
 })
 
 test('tests that are being read, are none, or cannot be read are said to be so', () => {
   const pending = new Set([JSON.stringify({ do: 'load-tests', repository: 'acme/api' })])
-  assert.ok(draw(fixtures.empty, { pending }).text.includes('Reading the test results'))
-  assert.ok(left({}).text.includes('Not read yet'))
-  const withTests = (tests: RepositoryView['tests']) => drawView({ ...fixtures.emptyView, tests }).text
-  assert.ok(withTests({ isLoaded: true, note: null, rows: [] }).includes('None found'))
+  assert.ok(draw(fixtures.empty, { ...onTests, pending }).text.includes('Reading the test results'))
+  assert.ok(draw(fixtures.empty, onTests).text.includes('The test results have not been read'))
+  const withTests = (tests: RepositoryView['tests']) => drawView({ ...fixtures.emptyView, tests }, onTests).text
+  assert.ok(withTests({ isLoaded: true, note: null, rows: [] }).includes('No flaky or broken tests'))
   assert.equal(count(withTests({ isLoaded: true, note: 'Test Engine is not set up for this repository.', rows: [] }), 'Test Engine is not set up'), 1)
 })
 

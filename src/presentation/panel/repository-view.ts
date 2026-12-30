@@ -3,10 +3,10 @@ import type { CheckRow, ChecksTally, FixRequest, FixState, MergedRow, PullReques
 import { type Html, html, type Part } from './html.ts'
 import { icon } from './icons.ts'
 import { type PanelModel, type Press, TESTS } from './model.ts'
-import { ago, ahead, badge, busyLine, button, capitalised, iconButton, type Look, opener, ordinal, refusalAt, section } from './parts.ts'
+import { ago, ahead, badge, busyLine, button, capitalised, iconButton, type Look, opener, ordinal, refusalAt, section, tab } from './parts.ts'
 
 /** More tests than this are shown only when asked for. */
-const TESTS_AT_FIRST = 5
+const TESTS_AT_FIRST = 15
 
 type Shown = { model: PanelModel; now: number }
 
@@ -177,7 +177,6 @@ function inBatches(line: readonly QueuePlace[]): QueuePlace[][] {
 
 /** `isUnread`: the queue could not be read, and a note says why. */
 function lineSection(shown: Shown, { line, pause, defaultBranch, placeholder }: RepositoryView, focused: string | null, isUnread: boolean): Html {
-  const count = placeholder === null ? line.length : null
   const into = pause ? badge('warn', 'Paused') : defaultBranch !== '' && html`<span class="fact">into ${defaultBranch}</span>`
   const content = (): Part => {
     if (isUnread) return html`<p class="row"><span class="quiet">The queue could not be read</span></p>`
@@ -185,27 +184,23 @@ function lineSection(shown: Shown, { line, pause, defaultBranch, placeholder }: 
     if (line.length === 0) return html`<p class="row">${icon('circle-check', 'good')}<span class="grow quiet">Nothing is waiting to merge</span></p>`
     return html`<ul>${inBatches(line).map((places) => batch(shown, places, focused))}</ul>`
   }
-  return section('line', 'list-ordered', 'Merge queue', count, into, html`${pause !== null && pause.reason !== null && html`<p class="note">${icon('pause')}<span>${pause.reason}</span></p>`}${content()}`)
+  return section('line', 'list-ordered', 'Merge queue', null, into, html`${pause !== null && pause.reason !== null && html`<p class="note">${icon('pause')}<span>${pause.reason}</span></p>`}${content()}`)
 }
 
-// Tests, and what has merged
+// The tests, and what has merged
 
-/** Leaves out the tests that a card above already shows. */
-function testsSection(model: PanelModel, repository: string, { isLoaded, note, rows }: TestsSection, cards: readonly PullRequestRow[]): Html {
-  const above = new Set(cards.flatMap(({ tests }) => tests.map(({ key }) => key)))
-  const rest = rows.filter(({ key }) => !above.has(key))
-  const shown = model.allTests ? rest : rest.slice(0, TESTS_AT_FIRST)
-  const load: Press = { do: 'load-tests', repository }
-  const isLoading = model.pending.has(JSON.stringify(load))
-  const none = !isLoaded ? 'Not read yet' : above.size > 0 ? 'None besides those above' : 'None found'
+export const loadTests = (repository: string): Press => ({ do: 'load-tests', repository })
+
+function testsTab(model: PanelModel, repository: string, { isLoaded, note, rows }: TestsSection): Html {
+  const shown = model.allTests ? rows : rows.slice(0, TESTS_AT_FIRST)
+  const isLoading = model.pending.has(JSON.stringify(loadTests(repository)))
   const content = (): Part => {
     if (!isLoaded && isLoading) return busyLine('Reading the test results')
-    if (rest.length === 0) return html`<p class="row"><span class="quiet">${note ?? none}</span></p>`
+    if (rows.length === 0) return html`<p class="block quiet">${note ?? (isLoaded ? 'No flaky or broken tests.' : 'The test results have not been read.')}</p>`
     return html`<ul>${shown.map((row) => testItem(model, 'secondary', row, TESTS, null, false))}</ul>
-      ${shown.length < rest.length && html`<div class="actions">${button(model, 'quiet', `Show all ${rest.length}`, { do: 'all-tests' })}</div>`}${note !== null && html`<p class="fine block">${note}</p>`}`
+      ${shown.length < rows.length && html`<div class="actions">${button(model, 'quiet', `Show all ${rows.length}`, { do: 'all-tests' })}</div>`}${note !== null && html`<p class="fine block">${note}</p>`}`
   }
-  const title = above.size > 0 ? 'Other flaky tests' : 'Flaky tests'
-  return section(TESTS, 'flask-conical', title, isLoaded && rest.length > 0 ? rest.length : null, iconButton(model, 'refresh-cw', 'Read the tests again', load), html`${content()}${refusalAt(model, TESTS)}`)
+  return html`${refusalAt(model, TESTS)}${content()}`
 }
 
 function mergedSection({ model, now }: Shown, repository: string, rows: readonly MergedRow[]): Part {
@@ -225,6 +220,7 @@ export function repositoryScreen(model: PanelModel, view: RepositoryView, elsewh
   const others = pullRequests.filter((row) => !cards.includes(row) && row.kind !== 'queued')
   const focused = pullRequests.find(({ isFocused }) => isFocused)?.key ?? null
   if (placeholder === 'no-queue') return html`${cards.map((row) => card(shown, row))}<p class="block quiet">This repository has no merge queue.${elsewhere}</p>`
-  return html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused, placeholder === 'loading' && hasNotes)}${waitingToJoin(shown, others)}
-    ${tests && testsSection(model, name, tests, cards)}${mergedSection(shown, name, merged)}`
+  const isOnTests = tests !== null && model.tab === 'tests'
+  return html`${tests && html`<nav class="tabs" aria-label="View">${tab(model, 'queue', 'Queue', placeholder === null ? view.line.length : null)}${tab(model, 'tests', 'Flaky tests', tests.isLoaded ? tests.rows.length : null)}</nav>`}
+    ${isOnTests ? testsTab(model, name, tests) : html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused, placeholder === 'loading' && hasNotes)}${waitingToJoin(shown, others)}${mergedSection(shown, name, merged)}`}`
 }

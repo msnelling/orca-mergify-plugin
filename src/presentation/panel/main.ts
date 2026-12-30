@@ -24,7 +24,7 @@ function draw(model: PanelModel): void {
   drawn = model
   const hadField = document.getElementById(TOKEN_FIELD) !== null
   const focused = root.contains(document.activeElement) ? document.activeElement : null
-  // Changes only what differs, so that focus stays and the lane can move.
+  // Changes only what differs, so that focus stays and what changes can move.
   Idiomorph.morph(root, view(model, Date.now()).markup, {
     morphStyle: 'innerHTML',
     callbacks: {
