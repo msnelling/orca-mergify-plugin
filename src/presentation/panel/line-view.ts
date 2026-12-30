@@ -33,14 +33,15 @@ function stateIcon(batch: BatchRow | null): Html {
   return stage === 'testing' || stage === 'preparing' ? icon('loader-circle', 'turning warn') : icon('clock', 'warn')
 }
 
-/** The focused pull request has a card above, which takes its presses and their refusals. */
+/** The focused pull request has a card above, which names it and takes its presses. */
 function placeRow({ model, now }: Shown, place: QueuePlace, batch: BatchRow | null, focused: string | null): Html {
   const { key, number, title, url, author, isOwn, estimatedMergeAt } = place
-  const isFocused = key === focused
+  const eta = estimatedMergeAt !== null && html`<span class="fact time" title="Expected to merge">${ahead(estimatedMergeAt, now)}</span>`
+  if (key === focused) return html`<li class="own" id="line ${key}"><div class="row">${stateIcon(batch)}<span class="grow name"><i>#${number}</i> This pull request</span>${eta}</div></li>`
   return html`<li class="${isOwn ? 'own' : ''}" id="line ${key}"><div class="row">${stateIcon(batch)}
     ${opener(model, key, url, html`<i>#${number}</i> ${title}`)}
-    ${(isOwn || author !== '') && html`<span class="fact">${isOwn ? 'You' : author}</span>`}${estimatedMergeAt !== null && html`<span class="fact time" title="Expected to merge">${ahead(estimatedMergeAt, now)}</span>`}
-    ${isOwn && !isFocused && iconButton(model, 'x', `Take #${number} out of the merge queue`, leaveQueue(key))}</div>${!isFocused && refusalAt(model, key)}</li>`
+    ${(isOwn || author !== '') && html`<span class="fact author">${isOwn ? 'You' : author}</span>`}${eta}
+    ${isOwn && iconButton(model, 'x', `Take #${number} out of the merge queue`, leaveQueue(key))}</div>${refusalAt(model, key)}</li>`
 }
 
 function heading(text: string, aside: Part = null): Html {
@@ -58,7 +59,7 @@ function batchHeading(what: 'Batch' | 'Group', { stage, pullRequests }: BatchRow
 function progress({ stage, checks }: BatchRow): Part {
   const { passed, total, failed } = checks
   if (total === 0) return stage === 'testing' && html`<p class="progress"><span class="fact">Starting checks</span></p>`
-  return html`<div class="progress"><span class="bar"><span class="${failed > 0 ? 'fill bad' : 'fill'}" style="--share:${Math.min(1, passed / total).toFixed(3)}"></span></span><span class="fact">${passed} of ${total} checks</span></div>`
+  return html`<div class="progress"><span class="bar"><span class="${failed > 0 ? 'fill bad' : 'fill'}" style="--share:${Math.min(1, passed / total).toFixed(3)}"></span></span><span class="fact">${passed} of ${total} checks${failed > 0 && `, ${failed} failed`}</span></div>`
 }
 
 /** The rows of these pull requests, in the order of the line. */

@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS } from '../../application/settings.ts'
 import * as fixtures from '../fixtures.ts'
 import type { Snapshot } from '../protocol.ts'
 import { createController, type Host } from './controller.ts'
-import { CONNECTION, INITIAL, type PanelModel, type Press } from './model.ts'
+import { CONNECTION, INITIAL, isSettingPending, type PanelModel, type Press } from './model.ts'
 
 const TOKEN = 'mut_test_0000'
 type Sent = { name: string; input: unknown; timeoutMs: number | undefined }
@@ -29,6 +29,7 @@ async function open(snapshot: Snapshot = fixtures.queued, answers: Record<string
   return Object.assign(m, { controller, sent, scheduled, drawn, model: () => drawn.at(-1) ?? INITIAL })
 }
 
+const settled = () => new Promise((resolve) => setImmediate(resolve))
 const unreachable = () => {
   throw new Error('timeout')
 }
@@ -158,6 +159,67 @@ test('a post with an unseen departure asks for the state again, which is the see
   p.controller.show(fixtures.failed)
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(p.sent.map(({ name }) => name), ['state.get'])
+})
+
+for (const [where, away, back] of [
+  ['the other tab', { do: 'show-tab', tab: 'tests' }, { do: 'show-tab', tab: 'queue' }],
+  ['the settings', { do: 'show-settings' }, { do: 'hide-settings' }]
+] as [string, Press, Press][]) {
+  test(`a departure that comes while ${where} is open is seen only once the queue is`, async () => {
+    const p = await open()
+    await p.controller.press(away)
+    p.controller.show(fixtures.failed)
+    await settled()
+    const asked = () => p.sent.filter(({ name }) => name === 'state.get').length
+    assert.equal(asked(), 0)
+    await p.controller.press(back)
+    assert.equal(asked(), 1)
+  })
+}
+
+const inWeb = fixtures.connectedTo({ ...fixtures.emptyView, name: 'acme/web' })
+
+test('tests are asked for again after another connection, and by a repository that comes back before it was answered', async () => {
+  const p = await open(fixtures.empty)
+  await settled()
+  p.controller.show(fixtures.disconnected)
+  p.sent.length = 0
+  p.controller.show(fixtures.empty)
+  await settled()
+  assert.deepEqual(askedForTests(p.sent), [{ repository: 'acme/api' }])
+
+  const waiting: ((answer: unknown) => void)[] = []
+  const q = await open(fixtures.scanning, { 'backlog.select': () => new Promise((resolve) => waiting.push(resolve)) })
+  for (const snapshot of [fixtures.empty, inWeb, fixtures.empty]) q.controller.show(snapshot)
+  assert.deepEqual(askedForTests(q.sent), [{ repository: 'acme/api' }, { repository: 'acme/web' }])
+  waiting[0]({ ok: true })
+  await settled()
+  assert.deepEqual(askedForTests(q.sent).at(-1), { repository: 'acme/api' })
+  for (const answer of waiting) answer({ ok: true })
+  await settled()
+  assert.equal(askedForTests(q.sent).length, 3)
+})
+
+test('a setting changed again before the last change is answered is sent as well', async () => {
+  const waiting: ((answer: unknown) => void)[] = []
+  const p = await open(fixtures.queued, { 'settings.change': () => new Promise((resolve) => waiting.push(resolve)) })
+  const changes = ['60', '120'].map((value) => p.controller.changeSetting('activePollSeconds', value))
+  assert.deepEqual(p.sent.map(({ input }) => (input as { value: number }).value), [60, 120])
+  assert.ok(isSettingPending(p.model(), 'activePollSeconds') && !isSettingPending(p.model(), 'fixAgent'))
+  for (const answer of waiting) answer({ ok: true })
+  await Promise.all(changes)
+  assert.ok(!isSettingPending(p.model(), 'activePollSeconds'))
+})
+
+test('a page that does not open is not told once another repository is on show', async () => {
+  const p = await open(fixtures.failed)
+  let fail = (_: { opened: boolean }) => {}
+  p.opened = () => new Promise((resolve) => { fail = resolve })
+  const pressing = p.controller.press({ do: 'open', pullRequest: 'acme/api#409', url: 'https://github.com/acme/api/pull/409' })
+  p.controller.show(fixtures.noQueue)
+  fail({ opened: false })
+  await pressing
+  assert.equal(p.model().refusal, null)
 })
 
 test('a merge in the repository on show is shown for a while; one elsewhere is not', async () => {

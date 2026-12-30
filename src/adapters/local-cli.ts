@@ -18,7 +18,9 @@ const MAX_GH_AT_ONCE = 6
 const GH_NOT_LOGGED_IN_EXIT = 4
 const TOKEN_ARGS = ['auth', 'token', '--api-url', 'https://api.mergify.com']
 const REPOSITORY_ARGS = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
-const PULL_REQUEST_ARGS = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url,title,updatedAt,statusCheckRollup,baseRefName']
+const PULL_REQUEST_FIELDS = 'number,state,isDraft,headRefName,url,title,updatedAt,baseRefName'
+// What gh says when the token may not read a field, for which it refuses the whole pull request.
+const NO_ACCESS = /resource not accessible/i
 // What gh says, with exit 1, when there is nothing to find. Any other failure says nothing either way.
 const NO_PULL_REQUEST = /no pull requests? found/i
 const NO_GITHUB_REPOSITORY = /not a git repository|no git remotes found|none of the git remotes/i
@@ -145,6 +147,8 @@ function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T>
 export function createLocalCli({ execFile, clock }: { execFile: ExecFile; clock: Clock }): PullRequestLocator & TokenImporter {
   // `forget` replaces the map, so a lookup still under way fills the discarded one.
   let answers = new Map<string, { value: unknown; askedAt: number }>()
+  /** Until gh refuses them, as it does with a token that may not read checks; `forget` has it asked for them again. */
+  let canReadChecks = true
   const run = programRunner(execFile)
   const ghTurn = createLimiter(MAX_GH_AT_ONCE)
 
@@ -159,13 +163,9 @@ export function createLocalCli({ execFile, clock }: { execFile: ExecFile; clock:
     return answer
   }
 
-  async function gh<T>(
-    cwd: string,
-    args: readonly string[],
-    parse: (json: unknown) => T | null,
-    absent: RegExp
-  ): Promise<Result<T | null>> {
-    const ran = await ghTurn(() => run('gh', args, { cwd }))
+  const gh = (cwd: string, args: readonly string[]) => ghTurn(() => run('gh', args, { cwd }))
+
+  function read<T>(ran: Awaited<ReturnType<typeof run>>, parse: (json: unknown) => T | null, absent: RegExp): Result<T | null> {
     if (!ran.ok) return ran
     const { exitCode, stdout, stderr } = ran.value
     if (exitCode === GH_NOT_LOGGED_IN_EXIT) return refusedBy('gh', 'cli-not-logged-in')
@@ -183,16 +183,23 @@ export function createLocalCli({ execFile, clock }: { execFile: ExecFile; clock:
 
   async function pullRequestOf(path: string, branch: string): Promise<Result<LocatedPullRequest | null>> {
     // `--` keeps a branch that looks like a flag from being read as one.
-    const answer = await gh(path, [...PULL_REQUEST_ARGS, '--', branch], toPullRequest, NO_PULL_REQUEST)
+    const view = (fields: string) => gh(path, ['pr', 'view', '--json', fields, '--', branch])
+    let ran = await view(canReadChecks ? `${PULL_REQUEST_FIELDS},statusCheckRollup` : PULL_REQUEST_FIELDS)
+    if (ran.ok && ran.value.exitCode !== 0 && NO_ACCESS.test(ran.value.stderr)) {
+      canReadChecks = false
+      ran = await view(PULL_REQUEST_FIELDS)
+    }
+    const answer = read(ran, toPullRequest, NO_PULL_REQUEST)
     // gh reads `123` or `#123` as a pull request number, so the answer may be about another branch.
     return answer.ok && answer.value && answer.value.headBranch !== branch ? ok(null) : answer
   }
 
   return {
-    repository: (path) => cached(JSON.stringify([path]), Infinity, () => gh(path, REPOSITORY_ARGS, toRepository, NO_GITHUB_REPOSITORY)),
+    repository: (path) => cached(JSON.stringify([path]), Infinity, async () => read(await gh(path, REPOSITORY_ARGS), toRepository, NO_GITHUB_REPOSITORY)),
     pullRequest: (path, branch, options) => cached(JSON.stringify([path, branch]), options?.maxAgeMs ?? Infinity, () => pullRequestOf(path, branch)),
     forget: () => {
       answers = new Map()
+      canReadChecks = true
     },
     importToken
   }

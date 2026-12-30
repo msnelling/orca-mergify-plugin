@@ -14,7 +14,7 @@ export function connecting(attempt: ConnectAttempt): Snapshot {
 }
 
 export function watched(name: string, over: Partial<WatchedSummary> = {}): WatchedSummary {
-  return { name, line: [], batches: [], forming: [], pause: null, pullRequests: [], ...over }
+  return { name, reading: 'latest', line: [], batches: [], forming: [], pause: null, pullRequests: [], ...over }
 }
 
 /** The connected snapshot that shows this repository. */

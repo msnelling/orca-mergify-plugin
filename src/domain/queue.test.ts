@@ -20,7 +20,7 @@ const left = (at: number, seen = false): QueueStanding => ({
 const dep = (at: number, merged: boolean) => ({
   number: 412, at, merged, checksFailed: !merged, reason: 'checks failed', batchId: 'b-1', failedChecks: ['ci / test']
 })
-const see = (o: Partial<QueueObservation>): QueueObservation => ({ entry: null, departure: null, state: 'open', isUnqueued: null, now: 10_000, ...o })
+const see = (o: Partial<QueueObservation>): QueueObservation => ({ entry: null, departure: null, state: 'open', isUnqueued: false, now: 10_000, ...o })
 
 test('keys', () => {
   assert.equal(repositoryKey({ owner: 'acme', name: 'api' }), 'acme/api')
@@ -42,7 +42,6 @@ const cases: [string, QueueStanding, QueueObservation, QueueStanding][] = [
   ['a request Mergify has yet to act on is not given up', { kind: 'requested', at: 10_000 - 299_999 }, see({ isUnqueued: true }), { kind: 'requested', at: 10_000 - 299_999 }],
   ['a request Mergify does not know of lapses after that', { kind: 'requested', at: 10_000 - 300_000 }, see({ isUnqueued: true }), { kind: 'not-queued' }],
   ['a request waits for the conditions of the queue as long as it takes', { kind: 'requested', at: 0 }, see({ isUnqueued: false }), { kind: 'requested', at: 0 }],
-  ['a request is not given up while nobody can tell', { kind: 'requested', at: 0 }, see({}), { kind: 'requested', at: 0 }],
   ['a request ends when its pull request is closed', { kind: 'requested', at: 9_999 }, see({ state: 'closed' }), { kind: 'not-queued' }],
   ['gone from the queue with no record', { kind: 'queued', entry }, see({}), { kind: 'left', at: 10_000, checksFailed: false, reason: null, batchId: null, failedChecks: [], seen: false }],
   ['gone from the queue and closed', { kind: 'queued', entry }, see({ state: 'closed' }), { kind: 'not-queued' }],

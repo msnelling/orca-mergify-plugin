@@ -4,7 +4,7 @@ import type { RepositoryRef } from '../domain/queue.ts'
 import { fakeClock, fakeCredentials, fakeLocator, fakeMergeQueue, fakeStore, fakeWorkspaces } from './fakes.ts'
 import { type Credentials, EMPTY_TRACKING, type LocalWorkspace, type MergeQueue, ok, type Result, refuse, type TrackingState } from './ports.ts'
 import { createQueueActions } from './queue-pull-request.ts'
-import { harness, openPullRequest, ref409, ref412, ref418, repo, stored409Left, stored409Queued, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
+import { harness, openPullRequest, ref409, ref412, ref418, repo, stored409Left, stored409Queued, stored409Requested, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
 
 function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; focusedRefusal?: Result<never>; queue?: MergeQueue['queue'] } = {}) {
   const mergeQueue = fakeMergeQueue()
@@ -27,7 +27,7 @@ function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; 
       refreshed.push(repository)
     }
   })
-  return { actions, locator, credentials, mergeQueue, store, clock, refreshed }
+  return { actions, workspaces, locator, credentials, mergeQueue, store, clock, refreshed }
 }
 
 test('queue asks Mergify, records the pending request, and refreshes', async () => {
@@ -152,9 +152,12 @@ test('a draft is refused before Mergify is asked, unless it has been marked read
   const row = stored418Ready.pullRequests['acme/api#418']
   assert.ok(row)
   const m = make({ ...stored418Ready, pullRequests: { 'acme/api#418': { ...row, state: 'draft' } } }, { focused: ws418 })
+  m.workspaces.local = async () => ok([ws418])
   const now = (state: 'draft' | 'open') => async () => ok({ ...openPullRequest(418, 'chore/bump-deps'), state })
   m.locator.pullRequest = now('draft')
   assert.deepEqual(await m.actions.queueFocused(), refuse('draft-pull-request'))
+  // The panel's button has the same rule as the command.
+  assert.deepEqual(await m.actions.queue('acme/api#418'), refuse('draft-pull-request'))
   m.locator.pullRequest = async () => refuse('unavailable')
   assert.deepEqual(await m.actions.queueFocused(), refuse('unavailable'))
   assert.equal(m.mergeQueue.calls.length, 0)
@@ -216,4 +219,17 @@ test('the focused commands relay a host that does not answer', async () => {
   assert.deepEqual(await m.actions.queueFocused(), refuse('host-unavailable'))
   assert.deepEqual(await m.actions.dequeueFocused(), refuse('host-unavailable'))
   assert.equal(m.mergeQueue.calls.length, 0)
+})
+
+test('a request that is taken back ends at once; a pull request in the queue is followed out of it', async () => {
+  const m = make(stored409Requested)
+  assert.deepEqual(await m.actions.dequeue('acme/api#409'), ok(undefined))
+  assert.deepEqual(m.store.current().pullRequests['acme/api#409']?.standing, { kind: 'not-queued' })
+  const queued = make(stored409Queued)
+  await queued.actions.dequeue('acme/api#409')
+  assert.equal(queued.store.current().pullRequests['acme/api#409']?.standing.kind, 'queued')
+  const refused = make(stored409Requested)
+  refused.mergeQueue.dequeue = async () => refuse('unavailable')
+  await refused.actions.dequeue('acme/api#409')
+  assert.equal(refused.store.current().pullRequests['acme/api#409']?.standing.kind, 'requested')
 })

@@ -73,6 +73,7 @@ li > .row:hover, summary.row:hover { background: color-mix(in srgb, var(--orca-a
 .grow { flex: 1 1 0; min-width: 0; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fact { flex: none; color: var(--quiet); font-size: 12px; }
+.author { flex: 0 1 auto; min-width: 0; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .time { min-width: 34px; text-align: right; }
 
 /* As Orca's own switch between all, human and bot comments. */
@@ -91,7 +92,9 @@ button.tab[aria-current] { background: var(--orca-accent); color: var(--orca-acc
 
 section + section, .block + section, .toolbar + .note { border-top: 1px solid var(--line); }
 .section { display: flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 8px 0 12px; color: var(--quiet); }
-.section h2 { font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+.section h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+.section .aside { flex: none; }
+.section .aside .badge + .fact { margin-left: 5px; }
 .section .fact { padding-right: 4px; }
 .count { min-width: 20px; padding: 0 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--orca-muted); font-size: 11px; line-height: 17px; text-align: center; }
 

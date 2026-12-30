@@ -6,7 +6,8 @@ import { answered, type ExecScript, fakeExec } from './fake-exec.ts'
 import { createLocalCli } from './local-cli.ts'
 import { type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
 
-const VIEW_412 = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url,title,updatedAt,statusCheckRollup,baseRefName', '--']
+const FIELDS = 'number,state,isDraft,headRefName,url,title,updatedAt,baseRefName'
+const VIEW_412 = ['pr', 'view', '--json', `${FIELDS},statusCheckRollup`, '--']
 const PR_412 = {
   number: 412,
   state: 'OPEN',
@@ -148,6 +149,18 @@ test('facts gh leaves out, or gives in a way that is not understood, are unknown
     const found = foundValue(await cli(() => answered({ ...PR_412, ...facts })).cli.pullRequest('/w', 'fix/cache-eviction'))
     assert.deepEqual([found.number, found.title, found.updatedAt, found.checks], [412, '', null, null])
   }
+})
+
+test('a token that may not read checks still finds the pull request, and checks are not asked for again until forget', async () => {
+  const x = cli((_file, args) => (args[3].includes('statusCheckRollup') ? failed(1, 'GraphQL: Resource not accessible by personal access token (node.statusCheckRollup.nodes.0)') : answered({ ...PR_412, headRefName: args.at(-1), statusCheckRollup: undefined })))
+  const found = foundValue(await x.cli.pullRequest('/w', 'a'))
+  assert.deepEqual([found.number, found.checks], [412, null])
+  await x.cli.pullRequest('/w', 'b')
+  const asked = () => x.exec.calls.map(({ args }) => args[3] === FIELDS)
+  assert.deepEqual(asked(), [false, true, true])
+  x.cli.forget()
+  await x.cli.pullRequest('/w', 'a')
+  assert.deepEqual(asked().slice(3), [false, true])
 })
 
 test('no pull request for the branch is null', async () => {

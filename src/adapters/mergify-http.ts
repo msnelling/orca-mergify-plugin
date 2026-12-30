@@ -11,7 +11,7 @@ import {
   type TestHealth,
   type TokenVerifier
 } from '../application/ports.ts'
-import type { BatchStage, DepartureEvent, PullRequestRef, QueueBatch, QueueMerge, QueuePlace, RepositoryRef } from '../domain/queue.ts'
+import { type BatchStage, type DepartureEvent, type PullRequestRef, type QueueBatch, type QueueMerge, type QueuePlace, type RepositoryRef, pullRequestUrl } from '../domain/queue.ts'
 import { type FailureSample, type Health, type Impact, mergeVerdicts, type TestVerdict } from '../domain/test-health.ts'
 import { arrayOf, type Guard, isBoolean, isHealth, isImpact, isNumber, isObject, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
 
@@ -219,9 +219,6 @@ const toFailureSamples = ({ failures }: WireFailures): FailureSample[] =>
 
 const timeOf = (eta: string | null | undefined) => (eta ? Date.parse(eta) : null)
 
-/** Where a pull request is on GitHub, for when Mergify does not say. */
-const pullRequestUrl = ({ owner, name }: RepositoryRef, number: number) => `https://github.com/${owner}/${name}/pull/${number}`
-
 const STAGE_BY_CODE = new Map<string, BatchStage>([
   ['preparing', 'preparing'],
   ['running', 'testing'],
@@ -237,24 +234,35 @@ const STAGE_BY_CODE = new Map<string, BatchStage>([
   ['frozen', 'frozen']
 ])
 
-function toBatch({ status, checks_summary, pull_requests, sub_batches }: WireBatch): QueueBatch {
+/** Whether a batch is over: what was in it has merged, or has been taken out of the queue. */
+const isOver = ({ status }: WireBatch) => status?.code === 'merged' || status?.code === 'failed'
+
+/** Those of a batch, and of the parts it is split into, as Mergify does not promise that it lists the latter in both. */
+function membersOf({ pull_requests, sub_batches }: WireBatch): WireQueued[] {
+  return [...pull_requests, ...(sub_batches ?? []).filter((part) => !isOver(part)).flatMap(membersOf)]
+}
+
+/** `queued` are the numbers of all that are in the queue: a part may outlast its pull requests there. */
+function toBatch(batch: WireBatch, queued: ReadonlySet<number>): QueueBatch {
+  const { status, checks_summary, sub_batches } = batch
   const { passed, total, failed = 0 } = checks_summary
   return {
     stage: STAGE_BY_CODE.get(status?.code ?? '') ?? 'unknown',
     checks: { passed, total, failed },
-    pullRequests: pull_requests.map(({ number }) => number),
-    parts: (sub_batches ?? []).map(toBatch)
+    pullRequests: [...new Set(membersOf(batch).map(({ number }) => number))].filter((number) => queued.has(number)),
+    parts: (sub_batches ?? []).map((part) => toBatch(part, queued)).filter(({ pullRequests }) => pullRequests.length > 0)
   }
 }
 
-/** Batched pull requests are ahead of waiting ones. */
+/** Batched pull requests are ahead of waiting ones. Each has one place, the first it is found in. */
 function toReading(repository: RepositoryRef, { batches, waiting_pull_requests, forming_batches = [], pause }: WireStatus): QueueReading {
+  const queued = new Set<number>()
   const listed: { pull: WireQueued; batch: WireBatch | null }[] = [
-    ...batches.flatMap((batch) => batch.pull_requests.map((pull) => ({ pull, batch }))),
+    ...batches.flatMap((batch) => membersOf(batch).map((pull) => ({ pull, batch }))),
     ...waiting_pull_requests.map((pull) => ({ pull, batch: null }))
   ]
-  const places = listed.map(({ pull, batch }, index): QueuePlace => {
-    const { number, title = '', url = pullRequestUrl(repository, number), author } = pull
+  const places = listed.filter(({ pull }) => !queued.has(pull.number) && queued.add(pull.number)).map(({ pull, batch }, index): QueuePlace => {
+    const { number, title = '', url = pullRequestUrl({ repository, number }), author } = pull
     const checks = batch && { passed: batch.checks_summary.passed, total: batch.checks_summary.total }
     return {
       entry: { number, position: index + 1, checks, estimatedMergeAt: timeOf(pull.estimated_merge_at ?? batch?.estimated_merge_at) },
@@ -263,8 +271,14 @@ function toReading(repository: RepositoryRef, { batches, waiting_pull_requests, 
       author: author?.login ?? ''
     }
   })
-  const forming = forming_batches.map(({ pull_request_numbers, target_size, batch_max_start_at }) => ({ pullRequests: pull_request_numbers, target: target_size, startsBy: timeOf(batch_max_start_at) }))
-  return { places, batches: batches.map(toBatch), forming, pause: pause?.paused ? { reason: pause.reason ?? null } : null }
+  const known = batches.map((batch) => toBatch(batch, queued))
+  const batched = new Set(known.flatMap(({ pullRequests }) => pullRequests))
+  const forming = forming_batches.map(({ pull_request_numbers, target_size, batch_max_start_at }) => ({
+    pullRequests: pull_request_numbers.filter((number) => queued.has(number) && !batched.has(number)),
+    target: target_size,
+    startsBy: timeOf(batch_max_start_at)
+  }))
+  return { places, batches: known, forming: forming.filter(({ pullRequests }) => pullRequests.length > 0), pause: pause?.paused ? { reason: pause.reason ?? null } : null }
 }
 
 /** The journal also has what pull request rules merged past the queue. */
@@ -275,7 +289,7 @@ const toMerges = (repository: RepositoryRef, { commits }: WireJournal): QueueMer
       pull_requests.map(({ number, title, html_url, author }) => ({
         number,
         title: title ?? '',
-        url: html_url ?? pullRequestUrl(repository, number),
+        url: html_url ?? pullRequestUrl({ repository, number }),
         author: author?.login ?? '',
         at: Date.parse(merged_at)
       }))
@@ -294,7 +308,7 @@ const toDepartures = ({ events }: WireLogs): DepartureEvent[] =>
             checksFailed: metadata.dequeue_code === 'CHECKS_FAILED',
             reason: metadata.reason,
             batchId: metadata.batch_id,
-            failedChecks: metadata.unsuccessful_checks.map((check) => check.name)
+            failedChecks: [...new Set(metadata.unsuccessful_checks.map((check) => check.name))]
           }
         ]
   )
@@ -489,9 +503,8 @@ export function createMergifyClient(deps: {
       query: { branch: base, per_page: '100' }
     })
     if (!answer.ok) return answer
-    const { pages, truncated } = answer.value
-    const listed = pages.flatMap(({ pull_requests }) => pull_requests)
-    return ok({ readiness: new Map(listed.map(({ number, state }) => [number, state === 'ready' ? 'ready' : 'waiting'])), isPartial: truncated })
+    const listed = answer.value.pages.flatMap(({ pull_requests }) => pull_requests)
+    return ok(new Map(listed.map(({ number, state }) => [number, state === 'ready' ? 'ready' : 'waiting'])))
   }
 
   async function departuresSince(repository: RepositoryRef, since: number): Promise<Result<DepartureEvent[]>> {

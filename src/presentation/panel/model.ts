@@ -29,7 +29,7 @@ export type PanelModel = {
   /** Every test is shown, not only the first few. */
   allTests: boolean
   settingsOpen: boolean
-  /** The presses, as JSON, that the worker has yet to answer. */
+  /** What the worker has yet to answer: presses, as JSON, and changes of settings. */
   pending: ReadonlySet<string>
   refusal: { subject: string; message: string } | null
   /** The number of the pull request that has just merged. */
@@ -52,5 +52,8 @@ export const INITIAL: PanelModel = {
 /** Where a refusal to connect, or to disconnect, is shown. */
 export const CONNECTION = 'connection'
 export const TESTS = 'tests'
-/** Where a refusal to change a setting is shown, and what tells that change from other pending ones. */
+/** Where a refusal to change a setting is shown. */
 export const settingSubject = (key: string) => `setting ${key}`
+/** What tells the `nth` change made from other pending ones: a setting can be changed again before the last change is answered. */
+export const settingChange = (key: string, nth: number) => `${settingSubject(key)} ${nth}`
+export const isSettingPending = ({ pending }: PanelModel, key: string) => [...pending].some((change) => change.startsWith(`${settingSubject(key)} `))

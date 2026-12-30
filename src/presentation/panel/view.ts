@@ -33,7 +33,7 @@ function connectedScreen(model: PanelModel, snapshot: Connected, now: number): H
   const content = () => {
     if (typeof repository === 'object') {
       const isOnQueue = repository.tests === null || model.tab === 'queue'
-      return html`${repositoryScreen(model, repository, stillWatching(watching), notes.length > 0, now)}${isOnQueue && otherQueues(model, watching, now)}`
+      return html`${repositoryScreen(model, repository, stillWatching(watching), now)}${isOnQueue && otherQueues(model, watching, now)}`
     }
     if (repository === 'none') return overview(model, watching, now)
     return notes.length === 0 && scanSteps(accountOf(snapshot))

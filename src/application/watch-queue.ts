@@ -31,7 +31,6 @@ import {
   type PollIntervals,
   type PullRequestLocator,
   type QueueReading,
-  type UnqueuedPullRequests,
   type Refusal,
   refuse,
   type Result,
@@ -45,10 +44,11 @@ import { isEmptyState } from './test-backlog.ts'
 import { pullRequestOf } from './workspace-pull-request.ts'
 
 export type RepositoryStatus = 'ok' | 'no-queue' | 'inaccessible' | 'failing'
-/** A repository, how reading it last went (`refusal` is why it failed), and when to read it again. */
+/** A repository, when it was last read and how that went (`refusal` is why it failed), and when to read it again. */
 export type WatchedRepository = {
   ref: RepositoryRef
   status: RepositoryStatus
+  readAt: number
   dueAt: number
   failures: number
   refusal: Refusal | null
@@ -96,7 +96,8 @@ type UnansweredBranches = Map<string, string>
 type Readings = Map<string, { queue: QueueReading; repository: RepositoryRef; readAt: number }>
 /** By pull request number, the latest departure of each. */
 type Departures = Map<number, DepartureEvent>
-type Listing = QueueReadiness | false | null
+/** What is answered when a pull request can no longer be asked about: no checkout of its repository is left. */
+type FreshState = PullRequestState | 'out-of-reach' | null
 type Resolution = {
   pullRequests: Rows
   /** By repository key, how far its departures have now been read. */
@@ -158,10 +159,16 @@ function statusAfter(refusal: Refusal | null): RepositoryStatus {
 
 type ReadAttempt = { ref: RepositoryRef; refusal: Refusal | null; queue: QueueReading | null }
 
-function afterReading({ ref, refusal, queue }: ReadAttempt, previous: WatchedRepository | undefined, baseMs: number, now: number): WatchedRepository {
+function afterReading({ ref, refusal, queue }: ReadAttempt, previous: WatchedRepository | undefined, now: number): Omit<WatchedRepository, 'dueAt'> {
   const failures = refusal ? (previous?.failures ?? 0) + 1 : 0
-  const watched = { ref, status: statusAfter(refusal), failures, dueAt: now + pollDelayMs({ baseMs, failures, retryAfterMs: refusal?.retryAfterMs }), refusal }
+  const watched = { ref, status: statusAfter(refusal), failures, readAt: now, refusal }
   return { ...watched, queue: isPolled(watched) ? queue : null }
+}
+
+/** From when it was last read, so that an interval that has changed since counts from then too. */
+function scheduled(repository: Omit<WatchedRepository, 'dueAt'>, baseMs: number): WatchedRepository {
+  const { readAt, failures, refusal } = repository
+  return { ...repository, dueAt: readAt + pollDelayMs({ baseMs, failures, retryAfterMs: refusal?.retryAfterMs }) }
 }
 
 /** A repository acted on is read at once, unless it is backing off. */
@@ -226,8 +233,9 @@ function applyRefresh(loaded: TrackingState, latest: TrackingState, results: Ref
   }
 }
 
+/** The limit is on how far failures draw it out, not on the interval that was chosen. */
 export function pollDelayMs({ baseMs, failures, retryAfterMs = 0 }: { baseMs: number; failures: number; retryAfterMs?: number }): number {
-  return Math.max(Math.min(baseMs * 2 ** failures, MAX_POLL_DELAY_MS), retryAfterMs)
+  return Math.max(baseMs, Math.min(baseMs * 2 ** failures, MAX_POLL_DELAY_MS), retryAfterMs)
 }
 
 export function createQueueWatch(deps: {
@@ -372,14 +380,14 @@ export function createQueueWatch(deps: {
 
   /**
    * What GitHub says of a pull request now, asked from its own workspace or else from any checkout of
-   * its repository. Its last known state when there is nowhere to ask or the answer is about another
+   * its repository. Its last known state when the answer is about another
    * pull request; null when a lookup was refused, so that a later refresh can ask again.
    */
-  async function freshState({ ref, workspaceId, branch, state }: TrackedPullRequest, local: LocalWorkspace[], located: RepositoriesByPath, problems: Problems): Promise<PullRequestState | null> {
+  async function freshState({ ref, workspaceId, branch, state }: TrackedPullRequest, local: LocalWorkspace[], located: RepositoriesByPath, problems: Problems): Promise<FreshState> {
     const own = local.filter(({ id }) => id === workspaceId).map(({ path }) => path)
     const checkout = [...own, ...located.keys()].find((path) => isCheckoutOf(located, path, repositoryKey(ref.repository)))
     // A path whose repository is unknown might have been the one to ask.
-    if (checkout === undefined) return [...located.values()].includes(undefined) ? null : state
+    if (checkout === undefined) return [...located.values()].includes(undefined) ? null : 'out-of-reach'
     const lookup = await locator.pullRequest(checkout, branch, { maxAgeMs: 0 })
     if (!lookup.ok) {
       record(lookup.refusal, problems)
@@ -389,38 +397,37 @@ export function createQueueWatch(deps: {
   }
 
   /**
-   * How the pull requests that are not in the queue stand with it: false for one that Mergify does not list as unqueued,
-   * null when that is not known. It costs a request for each branch they are to merge into, and none without any. A
+   * How the pull requests that are not in the queue stand with it: null for one that Mergify does not list as unqueued,
+   * or that it could not be asked about. It costs a request for each branch they are to merge into, and none without any. A
    * refusal is no problem to report: the queue itself was read.
    */
-  async function readUnqueued(repository: RepositoryRef, rows: readonly TrackedPullRequest[]): Promise<(row: TrackedPullRequest) => Listing> {
+  async function readUnqueued(repository: RepositoryRef, rows: readonly TrackedPullRequest[]): Promise<(row: TrackedPullRequest) => QueueReadiness | null> {
     const asks = rows.filter(({ state, standing }) => state === 'open' || standing.kind === 'requested')
-    const lists = new Map<string, UnqueuedPullRequests>()
+    const lists = new Map<string, ReadonlyMap<number, QueueReadiness>>()
     for (const base of new Set(asks.flatMap((row) => (row.base === null ? [] : [row.base])))) {
       const answer = await mergeQueue.unqueued(repository, base)
       if (answer.ok) lists.set(base, answer.value)
     }
-    return ({ ref, base }) => {
-      const list = base === null ? undefined : lists.get(base)
-      return list ? (list.readiness.get(ref.number) ?? (list.isPartial ? null : false)) : null
-    }
+    return ({ ref, base }) => (base === null ? null : (lists.get(base)?.get(ref.number) ?? null))
   }
 
   /** A row whose fate cannot be learnt keeps its standing until a later refresh can. */
-  async function resolveRow(row: TrackedPullRequest, entry: QueueEntry | null, departures: Departures | null, listing: Listing, askGitHub: () => Promise<PullRequestState | null>): Promise<TrackedPullRequest> {
+  async function resolveRow(row: TrackedPullRequest, entry: QueueEntry | null, departures: Departures | null, readiness: QueueReadiness | null, askGitHub: () => Promise<FreshState>): Promise<TrackedPullRequest> {
     const missing = entry === null && awaitsDeparture(row.standing)
     if (missing && departures === null) return row
     const departure = missing ? (departures?.get(row.ref.number) ?? null) : null
+    const now = clock.now()
     let { state } = row
-    // Gone from the queue with nothing to say why: the cached state may predate a merge or a close.
-    if (missing && departure === null && row.standing.kind === 'queued') {
+    // Gone from the queue, or long on its way there, with nothing to say why: the cached state may predate a merge or a close.
+    if (missing && departure === null && (row.standing.kind === 'queued' || (readiness === null && !isMoving(row.standing, now)))) {
       const fresh = await askGitHub()
       if (fresh === null) return row
-      state = fresh
+      // Nothing is left here that a request could be followed for, or its end be told by.
+      if (fresh === 'out-of-reach' && row.standing.kind === 'requested') return { ...row, standing: { kind: 'not-queued' }, readiness: null }
+      if (fresh !== 'out-of-reach') state = fresh
     }
-    const isUnqueued = listing === null ? null : listing !== false
-    const standing = nextStanding(row.standing, { entry, departure, state, isUnqueued, now: clock.now() })
-    return { ...row, state, standing, readiness: standing.kind === 'not-queued' ? listing || null : null }
+    const standing = nextStanding(row.standing, { entry, departure, state, isUnqueued: readiness !== null, now })
+    return { ...row, state, standing, readiness: standing.kind === 'not-queued' ? readiness : null }
   }
 
   async function lookUpFailedTests(repository: RepositoryRef, batchId: string | null): Promise<Result<TestVerdict[]>> {
@@ -465,10 +472,10 @@ export function createQueueWatch(deps: {
           record(result.refusal, problems, repository)
         }
       }
-      const listingOf = await readUnqueued(repository, own.flatMap(([, row]) => (queued.has(row.ref.number) ? [] : [row])))
+      const readinessOf = await readUnqueued(repository, own.flatMap(([, row]) => (queued.has(row.ref.number) ? [] : [row])))
       const resolved: Rows = {}
       for (const [rowKey, row] of own) {
-        resolved[rowKey] = await resolveRow(row, queued.get(row.ref.number) ?? null, departures, listingOf(row), () => freshState(row, local, located, problems))
+        resolved[rowKey] = await resolveRow(row, queued.get(row.ref.number) ?? null, departures, readinessOf(row), () => freshState(row, local, located, problems))
       }
       const transitions = new Map(diffQueue(standingsOf(Object.fromEntries(own)), standingsOf(resolved)).map((transition) => [transition.key, transition]))
       for (const [rowKey, row] of Object.entries(resolved)) {
@@ -538,13 +545,10 @@ export function createQueueWatch(deps: {
     const repositories: Repositories = new Map()
     for (const [key, ref] of covered) {
       const last = previous.get(key)
-      if (last && !asked.has(key)) {
-        repositories.set(key, last)
-        continue
-      }
       const refusal = asked.get(key) ?? resolution.departureRefusals.get(key) ?? null
       const queue = readings.get(key)?.queue ?? held.get(key)?.queue ?? null
-      repositories.set(key, afterReading({ ref, refusal, queue }, last, busy.has(key) ? intervals.activeMs : intervals.idleMs, now))
+      const latest = last && !asked.has(key) ? last : afterReading({ ref, refusal, queue }, last, now)
+      repositories.set(key, scheduled(latest, busy.has(key) ? intervals.activeMs : intervals.idleMs))
     }
     watched = { token, repositories }
     publish({ connected: true, repositories: [...repositories.values()], tracking, problems: [...problems.values()] })

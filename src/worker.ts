@@ -92,7 +92,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     changed: publish,
     refresh: () => void logged(refresh({ full: true }))
   })
-  const openPullRequest = createPullRequestOpener({ store, workspaces, browser: createOrcaBrowser({ execFile: edge.execFile }) })
+  const openPullRequest = createPullRequestOpener({ workspaces, browser: createOrcaBrowser({ execFile: edge.execFile }) })
   const dispatcher = createFixDispatcher({
     testHealth: mergify,
     launcher: createFixAgentLauncher(orca),
@@ -296,7 +296,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     history.subscribe(publish),
     settings.subscribe(() => {
       publish()
-      // How often to poll is read by a refresh, and a longer interval may be running.
+      // A refresh reads how often to poll, and by that decides anew when each repository is due.
       void logged(refresh())
     }),
     workspaces.subscribe(() => void logged(refresh({ full: true }))),

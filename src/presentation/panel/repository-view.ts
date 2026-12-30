@@ -91,10 +91,22 @@ function mainAction(model: PanelModel, { key, kind, readiness }: PullRequestRow,
       return button(model, canFix ? 'secondary' : 'merge', 'Add back to merge queue', queue(key), 'Adding…')
     case 'queued':
       return button(model, 'secondary', 'Leave merge queue', leaveQueue(key), 'Leaving…')
-    case 'draft':
     case 'requested':
+      return button(model, 'secondary', 'Cancel request', leaveQueue(key), 'Cancelling…')
+    case 'draft':
       return null
   }
+}
+
+/** Those of the checks that the reason does not name. Longer names go first, as one may hold another. */
+function unnamedIn(reason: string | null, checks: readonly CheckRow[]): Set<CheckRow> {
+  let rest = reason ?? ''
+  const unnamed = new Set<CheckRow>()
+  for (const check of [...checks].sort((a, b) => b.name.length - a.name.length)) {
+    if (rest.includes(check.name)) rest = rest.replace(check.name, '')
+    else unnamed.add(check)
+  }
+  return unnamed
 }
 
 /** A pull request in full: that of the focused workspace, and any that left the queue. */
@@ -102,7 +114,8 @@ function card({ model, now }: Shown, row: PullRequestRow): Html {
   const { key, kind, number, title, branch, url, projectId, updatedAt, checks, reason, tests, failedChecks } = row
   const canFix = [...tests, ...failedChecks].some((failure) => failure.canFix)
   // Not said again below when the reason names it.
-  const unnamed = failedChecks.filter(({ name, canFix: fixable, fix }) => fixable || fix || !reason?.includes(name))
+  const untold = unnamedIn(reason, failedChecks)
+  const listed = failedChecks.filter((check) => check.canFix || check.fix || untold.has(check))
   return html`<section class="card" id="card ${key}">
     <div class="block">
       <div class="title">${icon(kind === 'draft' ? 'git-pull-request-draft' : 'git-pull-request', kind === 'left' ? 'bad' : '')}${opener(model, key, url, html`#${number}`)}${standingBadge(row)}
@@ -113,7 +126,7 @@ function card({ model, now }: Shown, row: PullRequestRow): Html {
       ${mainAction(model, row, canFix)}${refusalAt(model, key)}
     </div>
     ${checks && checks.passed + checks.failed + checks.running > 0 && tally(checks)}
-    ${tests.length + unnamed.length > 0 && html`<ul>${tests.map((test) => testItem(model, 'primary', test, key, projectId, true))}${unnamed.map((check) => checkItem(model, check, key, projectId))}</ul>`}
+    ${tests.length + listed.length > 0 && html`<ul>${tests.map((test) => testItem(model, 'primary', test, key, projectId, true))}${listed.map((check) => checkItem(model, check, key, projectId))}</ul>`}
   </section>`
 }
 
@@ -124,15 +137,21 @@ function stateIcon({ kind, checks, readiness }: PullRequestRow): Html {
   return kind === 'requested' || readiness === 'waiting' ? icon('clock', 'warn') : icon('git-pull-request', 'good')
 }
 
+/** What only the icon says where a button takes the place of the state. */
+function checksSaid({ kind, checks }: PullRequestRow): Part {
+  if (kind !== 'open' || checks === null || checks.failed + checks.running === 0) return null
+  return html`<span class="spoken">${checks.failed > 0 ? 'Checks failed' : 'Checks running'}</span>`
+}
+
 /** One line for a pull request of the user's: what can be done about it takes the place of its state. */
 function ownRow(model: PanelModel, row: PullRequestRow): Html {
   const { key, kind, readiness, number, title, branch, url } = row
   const label = readiness === 'waiting' ? 'Queue when ready' : 'Queue'
-  return html`<li id="own ${key}"><div class="row">${stateIcon(row)}${opener(model, key, url, html`<i>#${number}</i> ${title || branch}`)}
-    ${kind === 'open' ? button(model, readiness === 'waiting' ? 'quiet' : 'secondary', label, queue(key), 'Adding…') : standingBadge(row)}</div>${refusalAt(model, key)}</li>`
+  return html`<li id="own ${key}"><div class="row">${stateIcon(row)}${opener(model, key, url, html`<i>#${number}</i> ${title || branch}`)}${checksSaid(row)}
+    ${kind === 'open' ? button(model, readiness === 'waiting' ? 'quiet' : 'secondary', label, queue(key), 'Adding…', `#${number}`) : standingBadge(row)}</div>${refusalAt(model, key)}</li>`
 }
 
-/** What is not queued yet; those that are stand in the line. */
+/** What does not stand in the line. */
 function waitingToJoin({ model }: Shown, rows: readonly PullRequestRow[]): Part {
   return rows.length > 0 && section('own', 'git-pull-request', 'Your other pull requests', rows.length, null, html`<ul>${rows.map((row) => ownRow(model, row))}</ul>`)
 }
@@ -145,9 +164,9 @@ function pauseNote(pause: RepositoryView['pause']): Part {
 
 /** The queue of a repository that is not on show, in the same detail; `rest` is what stands below it. */
 function otherQueue(shown: Shown, summary: WatchedSummary, rest: Part): Html {
-  const { name, line, pause } = summary
-  const length = line.length === 0 ? 'Queue empty' : `${line.length} in queue`
-  const aside = html`${pause !== null && badge('warn', 'Paused')}<span class="fact">${length}</span>`
+  const { name, reading, line, pause } = summary
+  const length = reading === 'none' ? 'Could not be read' : line.length === 0 ? 'Queue empty' : `${line.length} in queue`
+  const aside = html`${reading === 'outdated' && badge('warn', 'Outdated')}${pause !== null && badge('warn', 'Paused')}<span class="fact">${length}</span>`
   return section(`repository ${name}`, 'list-ordered', name.slice(name.indexOf('/') + 1), null, aside, html`${pauseNote(pause)}${line.length > 0 && queueLine(shown, summary, null)}${rest}`)
 }
 
@@ -158,7 +177,7 @@ export function otherQueues(model: PanelModel, watching: readonly WatchedSummary
 
 /** With no repository in focus: how things stand in each that is watched. */
 export function overview(model: PanelModel, watching: readonly WatchedSummary[], now: number): Html {
-  if (watching.length === 0) return html`<p class="block quiet">None of your local repositories has a merge queue.</p>`
+  if (watching.length === 0) return html`<p class="block quiet">No merge queue was found for your local repositories.</p>`
   return html`${watching.map((summary) => {
     const { line, pullRequests } = summary
     const inLine = new Set(line.map(({ key }) => key))
@@ -168,12 +187,11 @@ export function overview(model: PanelModel, watching: readonly WatchedSummary[],
   })}`
 }
 
-/** `isUnread`: the queue could not be read, and a note says why. */
-function lineSection(shown: Shown, view: RepositoryView, focused: string | null, isUnread: boolean): Html {
+function lineSection(shown: Shown, view: RepositoryView, focused: string | null): Html {
   const { line, pause, defaultBranch, placeholder } = view
   const into = pause ? badge('warn', 'Paused') : defaultBranch !== '' && html`<span class="fact">into ${defaultBranch}</span>`
   const content = (): Part => {
-    if (isUnread) return html`<p class="row"><span class="quiet">The queue could not be read</span></p>`
+    if (placeholder === 'unreadable') return html`<p class="row"><span class="quiet">The queue could not be read</span></p>`
     if (placeholder === 'loading') return busyLine('Reading the queue')
     if (line.length === 0) return html`<p class="row">${icon('circle-check', 'good')}<span class="grow quiet">Nothing is waiting to merge</span></p>`
     return queueLine(shown, view, focused)
@@ -201,20 +219,21 @@ function mergedSection({ model, now }: Shown, repository: string, rows: readonly
   if (rows.length === 0) return null
   const items = rows.map(({ number, title, url, author, at }) => {
     const key = `${repository}#${number}`
-    return html`<li id="merged ${key}" class="${number === model.merged ? 'fresh' : ''}"><div class="row">${icon('git-merge', 'merged')}${opener(model, key, url, html`<i>#${number}</i> ${title}`)}<span class="fact">${author}</span><span class="fact time">${ago(at, now)}</span></div></li>`
+    return html`<li id="merged ${key}" class="${number === model.merged ? 'fresh' : ''}"><div class="row">${icon('git-merge', 'merged')}${opener(model, key, url, html`<i>#${number}</i> ${title}`)}<span class="fact author">${author}</span><span class="fact time">${ago(at, now)}</span></div></li>`
   })
   return section('merged', 'git-merge', 'Recently merged', null, null, html`<ul>${items}</ul>`)
 }
 
-/** `elsewhere` says which other repositories are watched; `hasNotes` when something wrong is noted above. */
-export function repositoryScreen(model: PanelModel, view: RepositoryView, elsewhere: string, hasNotes: boolean, now: number): Html {
+/** `elsewhere` says which other repositories are watched. */
+export function repositoryScreen(model: PanelModel, view: RepositoryView, elsewhere: string, now: number): Html {
   const { name, pullRequests, tests, merged, placeholder } = view
   const shown = { model, now }
   const cards = pullRequests.filter(({ isFocused, kind }) => isFocused || kind === 'left')
-  const others = pullRequests.filter((row) => !cards.includes(row) && row.kind !== 'queued')
+  const inLine = new Set(view.line.map(({ key }) => key))
+  const others = pullRequests.filter((row) => !cards.includes(row) && !inLine.has(row.key))
   const focused = pullRequests.find(({ isFocused }) => isFocused)?.key ?? null
   if (placeholder === 'no-queue') return html`${cards.map((row) => card(shown, row))}<p class="block quiet">This repository has no merge queue.${elsewhere}</p>`
   const isOnTests = tests !== null && model.tab === 'tests'
   return html`${tests && html`<nav class="tabs" aria-label="View">${tab(model, 'queue', 'Queue', placeholder === null ? view.line.length : null)}${tab(model, 'tests', 'Flaky tests', tests.isLoaded ? tests.rows.length : null)}</nav>`}
-    ${isOnTests ? testsTab(model, name, tests) : html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused, placeholder === 'loading' && hasNotes)}${waitingToJoin(shown, others)}${mergedSection(shown, name, merged)}`}`
+    ${isOnTests ? testsTab(model, name, tests) : html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused)}${waitingToJoin(shown, others)}${mergedSection(shown, name, merged)}`}`
 }

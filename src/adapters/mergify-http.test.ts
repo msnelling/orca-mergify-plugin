@@ -268,6 +268,16 @@ test('a split batch holds its parts, whose pull requests keep one place in the q
   assert.deepEqual(answer.value.places.map(({ entry }) => [entry.number, entry.position]), [[412, 1], [413, 2], [414, 3]])
 })
 
+test('a pull request listed only in a part of a split batch is in the queue; a part that is over keeps nobody there', async () => {
+  const split = wireBatch('bisecting', [412], [wireBatch('running', [412, 413]), wireBatch('failed', [414]), wireBatch('running', [412])])
+  const body = { batches: [split], waiting_pull_requests: [{ number: 413 }, { number: 415 }], forming_batches: [{ pull_request_numbers: [413, 415], target_size: 3 }, { pull_request_numbers: [412], target_size: 3 }] }
+  const answer = await client([['GET', STATUS, { status: 200, body }]]).api.read(repo)
+  assert.ok(answer.ok)
+  assert.deepEqual(answer.value.places.map(({ entry }) => [entry.number, entry.position]), [[412, 1], [413, 2], [415, 3]])
+  assert.deepEqual(answer.value.batches.map(({ pullRequests, parts }) => [pullRequests, parts.map((part) => part.pullRequests)]), [[[412, 413], [[412, 413], [412]]]])
+  assert.deepEqual(answer.value.forming.map(({ pullRequests }) => pullRequests), [[415]])
+})
+
 test('a batch that is filling says who is in it, how many it takes and when it starts at the latest', async () => {
   const forming_batches = [{ pull_request_numbers: [415, 416], target_size: 5, batch_max_start_at: '2026-12-30T10:05:00Z' }, { pull_request_numbers: [417], target_size: 2, batch_max_start_at: null }]
   const answer = await client([['GET', STATUS, { status: 200, body: { ...emptyStatus, forming_batches, waiting_pull_requests: [415, 416, 417].map((number) => ({ number })) } }]]).api.read(repo)
@@ -595,14 +605,14 @@ const unqueuedPage = (pulls: [number, string][], next?: string) => ({
 
 test('those nobody has queued are read for a base branch, ready or waiting for the conditions', async () => {
   const c = client([['GET', UNQUEUED, unqueuedPage([[418, 'ready'], [421, 'waiting_for_conditions']])]])
-  assert.deepEqual(await c.api.unqueued(repo, 'release/1 & 2'), ok({ readiness: new Map([[418, 'ready'], [421, 'waiting']]), isPartial: false }))
+  assert.deepEqual(await c.api.unqueued(repo, 'release/1 & 2'), ok(new Map([[418, 'ready'], [421, 'waiting']])))
   const asked = new URL(c.fetch.calls[0].url).searchParams
   assert.deepEqual([asked.get('branch'), asked.get('per_page')], ['release/1 & 2', '100'])
 })
 
-test('too many of them to read is said to be so', async () => {
+test('of too many of them only the first pages are read', async () => {
   const c = client([['GET', UNQUEUED, unqueuedPage([[418, 'ready']], `${API}${UNQUEUED}?cursor=2`)]])
   const answer = await c.api.unqueued(repo, 'main')
-  assert.ok(answer.ok && answer.value.isPartial)
+  assert.deepEqual(answer, ok(new Map([[418, 'ready']])))
   assert.equal(c.fetch.calls.length, 3)
 })

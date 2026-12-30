@@ -30,8 +30,8 @@ export type QueueStay = Exclude<QueueStanding, { kind: 'not-queued' | 'merged' }
 export type PullRequestPhase = QueueStay['kind'] | 'open' | 'draft'
 /** Whether a pull request nobody has queued meets the conditions of the queue. */
 export type QueueReadiness = 'ready' | 'waiting'
-/** `isUnqueued`: whether Mergify lists it as one nobody has asked to queue; null when that is not known. */
-export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; isUnqueued: boolean | null; now: number }
+/** `isUnqueued`: whether Mergify lists it as one nobody has asked to queue. */
+export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; isUnqueued: boolean; now: number }
 export type QueueTransition = { key: string; kind: 'merged' } | { key: string; kind: 'left'; reason: string | null }
 
 /** How long Mergify may take to act on a request; one that waits for the conditions of the queue can take any time. */
@@ -48,6 +48,17 @@ export function parseRepositoryKey(key: string): RepositoryRef | null {
 
 export function pullRequestKey(p: PullRequestRef): string {
   return `${repositoryKey(p.repository)}#${p.number}`
+}
+
+/** Strict, as what it answers becomes an address. */
+export function parsePullRequestKey(key: string): PullRequestRef | null {
+  const [, owner, name, number] = /^([\w.-]+)\/([\w.-]+)#([1-9]\d*)$/.exec(key) ?? []
+  return owner && name && number ? { repository: { owner, name }, number: Number(number) } : null
+}
+
+/** Where it is on GitHub. */
+export function pullRequestUrl({ repository, number }: PullRequestRef): string {
+  return `https://github.com/${repositoryKey(repository)}/pull/${number}`
 }
 
 /** Whether only the queue can tell what becomes of the pull request. */
@@ -82,7 +93,7 @@ export function nextStanding(previous: QueueStanding, seen: QueueObservation): Q
       return closed ? { kind: 'not-queued' } : previous
     case 'requested':
       if (closed) return { kind: 'not-queued' }
-      return isUnqueued === true && !isRecent(previous, now) ? { kind: 'not-queued' } : previous
+      return isUnqueued && !isRecent(previous, now) ? { kind: 'not-queued' } : previous
     case 'queued':
       return closed ? { kind: 'not-queued' } : { kind: 'left', at: now, checksFailed: false, reason: null, batchId: null, failedChecks: [], seen: false }
     case 'merged':

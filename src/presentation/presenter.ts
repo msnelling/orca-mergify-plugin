@@ -278,7 +278,8 @@ function testsSection(backlog: BacklogView | null, status: RepositoryStatus | nu
 /** An empty line by itself is an empty queue, which must not be claimed of one that was never read. */
 function placeholderFor(status: RepositoryStatus | null, queue: QueueReading | null): RepositoryView['placeholder'] {
   if (status === 'no-queue') return 'no-queue'
-  return queue === null ? 'loading' : null
+  if (queue !== null) return null
+  return status === null ? 'loading' : 'unreadable'
 }
 
 function isUnseen({ standing }: LeftRow): boolean {
@@ -322,13 +323,13 @@ function shownOf(current: CurrentRepository): Shown {
   return current ? current.repository : current
 }
 
-/** The other repositories with a queue, which are heard of though they are not on show. */
+/** The other repositories with a queue, or that may have one, as Mergify does not answer: they are heard of though they are not on show. */
 function watchedBeside(watch: WatchState, current: Shown): WatchedSummary[] {
   // Whether the plan includes quarantine is known of the repository on show only.
   const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: true }
   return watch.repositories
-    .filter(({ ref, status }) => status === 'ok' && !isOf(ref, current))
-    .map(({ ref }) => ({ name: repositoryKey(ref), ...queueOf(watch, ref), pullRequests: pullRequestRows(rowsOf(watch, ref), undefined, offers) }))
+    .filter(({ ref, status }) => (status === 'ok' || status === 'failing') && !isOf(ref, current))
+    .map(({ ref, status, queue }) => ({ name: repositoryKey(ref), reading: status === 'ok' ? 'latest' : queue ? 'outdated' : 'none', ...queueOf(watch, ref), pullRequests: pullRequestRows(rowsOf(watch, ref), undefined, offers) }))
 }
 
 function remedyFor({ means, refusal }: { means: Attempt['means']; refusal: Refusal }): string {

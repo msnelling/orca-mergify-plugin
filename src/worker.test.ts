@@ -708,6 +708,15 @@ test("a pull request opens in Orca's browser beside the focused workspace", asyn
   await b.worker.deactivate()
 })
 
+test('a poll interval that is changed takes effect at once', async () => {
+  const b = await boot({ queued: [] })
+  await b.settle()
+  await b.worker.request('settings.change', { key: 'idlePollSeconds', value: 60 })
+  await b.settle()
+  assert.equal(b.clock.scheduled.at(-1)?.delayMs, 60_000)
+  await b.worker.deactivate()
+})
+
 test('Refresh in the panel reads everything again', async () => {
   const b = await boot()
   await b.settle()

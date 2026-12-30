@@ -56,8 +56,8 @@ export type Notice =
   | { kind: 'disconnect-refused'; refusal: Refusal }
 export type PollIntervals = { activeMs: number; idleMs: number }
 
-/** By number, those of a base branch that nobody has queued; `isPartial` when there were too many to read. */
-export type UnqueuedPullRequests = { readiness: Map<number, QueueReadiness>; isPartial: boolean }
+/** By number, those of a base branch that nobody has queued; of very many, only the first. */
+export type UnqueuedPullRequests = Map<number, QueueReadiness>
 export interface MergeQueue {
   unqueued(repository: RepositoryRef, base: string): Promise<Result<UnqueuedPullRequests>>
   read(repository: RepositoryRef): Promise<Result<QueueReading>>

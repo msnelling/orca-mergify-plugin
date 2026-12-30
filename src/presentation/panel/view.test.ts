@@ -123,14 +123,14 @@ test('the others that are not queued have rows of their own; those that are stan
   assert.match(text, /Your other pull requests \| 1 \| #418 \| Drop the unused queue settings \| Queue/)
   assert.equal(count(text, 'Export reports as CSV'), 1)
   assert.ok(buttons.some(({ label, press }) => label === 'Take #415 out of the merge queue' && 'name' in press && press.name === 'queue.remove'))
-  assert.match(draw(fixtures.ready).text, /#421 \| Paginate the export \| Queue when ready \| #422 \| Try the new parser \| Draft/)
+  assert.match(draw(fixtures.ready).text, /#421 \| Paginate the export \| Checks failed \| Queue when ready \| #422 \| Try the new parser \| Draft/)
 })
 
 // The line
 
 test('the whole queue is shown in order, whoever is in it, by batch with the progress of its checks', () => {
   const { text, markup } = draw(fixtures.queued)
-  assert.match(text, /Merge queue \| into main \| Batch of 2, testing \| #412 \| Evict cache entries by age \| You \| ~12m \| #414 \| Show who invited a member \| mona \| ~12m \| 45 of 67 checks \| #416 .* hubot \| ~31m \| 3 of 67 checks \| #415 \| Export reports as CSV \| You/)
+  assert.match(text, /Merge queue \| into main \| Batch of 2, testing \| #412 \| This pull request \| ~12m \| #414 \| Show who invited a member \| mona \| ~12m \| 45 of 67 checks \| #416 .* hubot \| ~31m \| 3 of 67 checks, 1 failed \| #415 \| Export reports as CSV \| You/)
   assert.equal(count(markup, 'class="batch"'), 3)
   assert.ok(markup.includes('--share:0.672'))
   assert.equal(count(markup, 'class="fill bad"'), 1)
@@ -276,11 +276,11 @@ test('without a queue it says so calmly and what is still watched', () => {
 test('with no repository in focus it shows how things stand in each, with what can be queued there', () => {
   const { text, buttons } = draw(fixtures.noRepository)
   // In the detail its own view has, then those of the user that are not in the queue; each is there once.
-  assert.match(text, /^Mergify \| api \| 4 in queue \| Batch of 2, testing \| #412 \| Evict cache entries by age \| You \| ~12m \| #414 .* 45 of 67 checks \| #416 .* 3 of 67 checks \| #415 .* You \| #409 \| Time out slow logins \| Left queue \| #418 \| Drop the unused queue settings \| Queue \| web \| Queue empty \| No pull requests of yours$/)
+  assert.match(text, /^Mergify \| api \| 4 in queue \| Batch of 2, testing \| #412 \| Evict cache entries by age \| You \| ~12m \| #414 .* 45 of 67 checks \| #416 .* 3 of 67 checks, 1 failed \| #415 .* You \| #409 \| Time out slow logins \| Left queue \| #418 \| Drop the unused queue settings \| Queue \| web \| Queue empty \| No pull requests of yours$/)
   assert.equal(count(text, 'Evict cache entries by age'), 1)
   assert.ok(buttons.some(({ label }) => label === 'Take #412 out of the merge queue'))
   assert.ok(buttons.some(({ label, press }) => label === 'Queue' && 'subject' in press && press.subject === 'acme/api#418'))
-  assert.ok(draw({ ...fixtures.noRepository, watching: [] } as Snapshot).text.includes('None of your local repositories has a merge queue'))
+  assert.ok(draw({ ...fixtures.noRepository, watching: [] } as Snapshot).text.includes('No merge queue was found for your local repositories'))
 })
 
 test('below the repository on show, others with something in their queue are shown in detail; empty ones are not', () => {
@@ -299,7 +299,7 @@ test('notes are shown with the repository, and in place of looking for one', () 
 })
 
 test('a queue that could not be read says so under its note, and does not look as if it were still being read', () => {
-  const snapshot = { ...fixtures.connectedTo({ ...fixtures.emptyView, placeholder: 'loading', tests: null }), notes: ['This repository is not accessible with this token.'] } as Snapshot
+  const snapshot = { ...fixtures.connectedTo({ ...fixtures.emptyView, placeholder: 'unreadable', tests: null }), notes: ['This repository is not accessible with this token.'] } as Snapshot
   const { text, markup } = draw(snapshot)
   assert.ok(text.includes('The queue could not be read') && !text.includes('Reading the queue') && !markup.includes('turning'))
 })
@@ -362,4 +362,38 @@ test("choosing Orca's browser says what it needs; an interval set elsewhere is s
 test('a refused setting says so beside it', () => {
   const { markup } = settingsWith({}, { refusal: { subject: 'setting fixAgent', message: 'Orca did not answer.' } })
   assert.match(markup, /name="fixAgent"[\s\S]*role="alert">Orca did not answer\.<\/p><\/div>\s*<div class="setting"><label for="setting-activePollSeconds"/)
+})
+
+test('the pull request that has a card is not told again in the line', () => {
+  const { text, buttons } = draw(fixtures.queued)
+  assert.equal(count(text, 'Evict cache entries by age'), 1)
+  assert.equal(buttons.filter(({ press }) => press.do === 'open' && press.pullRequest === 'acme/api#412').length, 1)
+})
+
+test('another repository that could not be read says so, with its queue as it was if there is one', () => {
+  const overviewOf = (reading: 'outdated' | 'none', over = {}) => draw({ ...fixtures.noRepository, watching: [fixtures.watched('acme/web', { reading, ...over })] } as Snapshot).text
+  assert.match(overviewOf('outdated', { line: [fixtures.place(1, 77, 'Redraw the header')] }), /web \| Outdated \| 1 in queue \| #77/)
+  const unread = overviewOf('none')
+  assert.ok(unread.includes('Could not be read') && !unread.includes('Queue empty') && !unread.includes('No merge queue'))
+})
+
+test('one held as queued that the line does not have is still shown, with its state', () => {
+  const gone = fixtures.own(430, 'Trim the logs', { kind: 'queued' })
+  assert.match(drawView({ ...fixtures.emptyView, pullRequests: [gone] }).text, /Your other pull requests \| 1 \| #430 \| Trim the logs \| Queued/)
+})
+
+test('a request can be taken back', () => {
+  const cancel = card({ kind: 'requested' }).buttons.find(({ label }) => label === 'Cancel request')
+  assert.deepEqual(cancel?.press, { do: 'request', name: 'queue.remove', input: { pullRequest: 'acme/api#412' }, subject: 'acme/api#412' })
+})
+
+test('a failed check whose name is part of another one is not lost behind it', () => {
+  const failedChecks = ['build', 'build-docs'].map((name) => ({ ...lint, key: name, name }))
+  const { text } = left({ tests: [], failedChecks, reason: 'The check build-docs failed' })
+  assert.match(text, /The check build-docs failed \| Add back to merge queue \| build \| Merge queue/)
+})
+
+test('what an icon alone shows of a pull request is told as well, and its button names it', () => {
+  const failing = drawView({ ...fixtures.emptyView, pullRequests: [fixtures.own(418, 'Drop it', { checks: { passed: 1, failed: 2, running: 0 } })] })
+  assert.ok(failing.markup.includes('<span class="spoken">Checks failed</span>') && failing.markup.includes('aria-label="Queue #418"'))
 })

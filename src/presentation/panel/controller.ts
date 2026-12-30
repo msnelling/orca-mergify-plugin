@@ -1,7 +1,7 @@
 import type { PluginRequestOptions, PluginRequests } from 'orca'
 import { DEFAULT_SETTINGS, type PluginSettings } from '../../application/settings.ts'
 import type { ActionResult, MergedPullRequest, Snapshot } from '../protocol.ts'
-import { CONNECTION, INITIAL, type PanelModel, type Press, type RequestPress, settingSubject, TESTS } from './model.ts'
+import { CONNECTION, INITIAL, type PanelModel, type Press, type RequestPress, settingChange, settingSubject, TESTS } from './model.ts'
 
 const WORKER_UNREACHABLE = "Orca could not reach the plugin's worker."
 /** The longest wait Orca allows: most presses end with a refresh, which runs `gh` for each workspace. */
@@ -41,13 +41,17 @@ function needsTests(snapshot: Snapshot): boolean {
   return snapshot.status === 'connected' && typeof snapshot.repository === 'object' && snapshot.repository.tests?.isLoaded === false
 }
 
-function hasUnseen(snapshot: Snapshot): boolean {
-  return snapshot.status === 'connected' && typeof snapshot.repository === 'object' && snapshot.repository.unseenDepartures > 0
+/** Whether a departure is on the screen that the worker does not know has been seen. */
+function showsUnseen({ snapshot, settingsOpen, tab }: PanelModel): boolean {
+  if (snapshot?.status !== 'connected' || typeof snapshot.repository !== 'object' || settingsOpen) return false
+  const { tests, unseenDepartures } = snapshot.repository
+  return unseenDepartures > 0 && (tab === 'queue' || tests === null)
 }
 
 export function createController(host: Host): Controller {
   let model = INITIAL
   let testsAskedFor: string | null = null
+  let settingChanges = 0
 
   function change(next: Partial<PanelModel>): void {
     model = { ...model, ...next }
@@ -58,13 +62,14 @@ export function createController(host: Host): Controller {
   function show(next: Snapshot): void {
     const previous = model.snapshot
     const connectionChanged = next.status !== previous?.status
+    if (connectionChanged) testsAskedFor = null
     change({
       snapshot: next,
       unreachable: false,
       ...(connectionChanged ? { draft: '', pasting: false, settingsOpen: false, tab: 'queue' as const } : {}),
       ...(placeOf(next) !== placeOf(previous) ? { refusal: null, allTests: false, merged: null } : {})
     })
-    loadTests(next)
+    loadTests()
   }
 
   async function load(): Promise<void> {
@@ -76,14 +81,18 @@ export function createController(host: Host): Controller {
     }
   }
 
+  /** What is said late, of a repository or a connection that is no longer on show, would be taken to be about the one that is. */
+  function refuserFor(subject: string): (message: string) => void {
+    const place = placeOf(model.snapshot)
+    return (message) => {
+      if (placeOf(model.snapshot) === place) change({ refusal: { subject, message } })
+    }
+  }
+
   /** Everything asked of the worker goes through here: it shows as pending until answered, and a refusal or an unreachable worker is shown, never thrown. */
   async function ask(key: string, subject: string, name: keyof PluginRequests, input?: unknown): Promise<void> {
     if (model.pending.has(key)) return
-    const place = placeOf(model.snapshot)
-    // What is said late, of a repository or a connection that is no longer on show, would be taken to be about the one that is.
-    const refuse = (message: string) => {
-      if (placeOf(model.snapshot) === place) change({ refusal: { subject, message } })
-    }
+    const refuse = refuserFor(subject)
     change({ refusal: null, pending: new Set([...model.pending, key]) })
     try {
       const result = (await host.request(name, input, PRESS_OPTIONS)) as ActionResult
@@ -92,6 +101,7 @@ export function createController(host: Host): Controller {
       refuse(WORKER_UNREACHABLE)
     } finally {
       change({ pending: new Set([...model.pending].filter((other) => other !== key)) })
+      loadTests()
     }
   }
 
@@ -106,15 +116,17 @@ export function createController(host: Host): Controller {
     const held = settings()
     if (!Object.hasOwn(held, key)) return
     const isNumber = typeof held[key as keyof PluginSettings] === 'number'
-    await ask(settingSubject(key), settingSubject(key), 'settings.change', { key, value: isNumber ? Number(value) : value })
+    settingChanges += 1
+    await ask(settingChange(key, settingChanges), settingSubject(key), 'settings.change', { key, value: isNumber ? Number(value) : value })
   }
 
   /** Orca allows this only while the press is being handled, so it is called before anything else. */
   async function openInSystemBrowser(url: string, subject: string): Promise<void> {
     const opening = host.openExternal(url)
+    const refuse = refuserFor(subject)
     change({ refusal: null })
     const { opened, reason } = await opening.catch(() => ({ opened: false, reason: 'failed' }))
-    if (!opened && reason !== 'cancelled') change({ refusal: { subject, message: 'Orca could not open the pull request.' } })
+    if (!opened && reason !== 'cancelled') refuse('Orca could not open the pull request.')
   }
 
   const attempt = () => (model.snapshot?.status === 'disconnected' ? model.snapshot.attempt : null)
@@ -152,28 +164,40 @@ export function createController(host: Host): Controller {
       case 'show-settings':
         return change({ settingsOpen: true })
       case 'hide-settings':
-        return change({ settingsOpen: false })
+        change({ settingsOpen: false })
+        return tellSeen()
       case 'show-tab':
-        return change({ tab: pressed.tab })
+        change({ tab: pressed.tab })
+        return tellSeen()
       case 'all-tests':
         return change({ allTests: true })
     }
   }
 
-  /** Once for each repository that comes on show: after that, the tests are read again on a press. */
-  function loadTests(snapshot: Snapshot): void {
+  /**
+   * Once for each repository that comes on show: after that, the tests are read again on a press. One that comes back
+   * while it is still being asked for waits for that answer, which the worker drops when it was asked for another since.
+   */
+  function loadTests(): void {
+    const { snapshot, pending } = model
     const repository = shownRepository(snapshot)
-    if (repository === null || repository === testsAskedFor || !needsTests(snapshot)) return
+    if (!snapshot || repository === null || repository === testsAskedFor || !needsTests(snapshot)) return
+    const asking: Press = { do: 'load-tests', repository }
+    if (pending.has(JSON.stringify(asking))) return
     testsAskedFor = repository
-    void press({ do: 'load-tests', repository })
+    void press(asking)
+  }
+
+  /** The worker takes `state.get` to mean that what it answers has been seen, and Orca closes the page of a panel that is hidden. */
+  async function tellSeen(): Promise<void> {
+    if (showsUnseen(model)) await load()
   }
 
   return {
     load,
     show: (next) => {
       show(next)
-      // The worker takes `state.get` to mean that what it answers has been seen, and Orca closes the page of a panel that is hidden.
-      if (hasUnseen(next)) void load()
+      void tellSeen()
     },
     merged: ({ repository, number }) => {
       if (repository !== shownRepository(model.snapshot)) return

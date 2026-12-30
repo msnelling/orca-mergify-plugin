@@ -107,7 +107,7 @@ export function fakeLocator() {
 export function fakeMergeQueue() {
   return recorded<MergeQueue>({
     read: async () => ok({ places: [], batches: [], forming: [], pause: null }),
-    unqueued: async () => ok({ readiness: new Map(), isPartial: false }),
+    unqueued: async () => ok(new Map()),
     departuresSince: async () => ok([]),
     merges: async () => ok([]),
     queue: async () => ok(undefined),

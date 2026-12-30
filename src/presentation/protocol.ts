@@ -66,7 +66,7 @@ export type MergedRow = { number: number; title: string; url: string; author: st
 export type TestsSection = { isLoaded: boolean; note: string | null; rows: TestRow[] }
 /**
  * `pullRequests` are the user's own: the focused one first, then those that left, are queued, requested, open and draft.
- * `line` is the whole queue in order. `placeholder` is what to say in place of a queue that has not been read or is not
+ * `line` is the whole queue in order. `placeholder` is what to say in place of a queue that has yet to be read, could not be, or is not
  * there; an empty `line` without one is an empty queue. `pause` is set while the queue is paused. `merged` holds the latest
  * few, newest first. `tests` is null when there is no queue to go with them.
  */
@@ -79,12 +79,15 @@ export type RepositoryView = {
   forming: FormingRow[]
   pause: { reason: string | null } | null
   merged: MergedRow[]
-  placeholder: 'loading' | 'no-queue' | null
+  placeholder: 'loading' | 'unreadable' | 'no-queue' | null
   tests: TestsSection | null
   unseenDepartures: number
 }
-/** A repository that is watched but not on show: its queue, as in `RepositoryView`, and the user's own pull requests, queued or not. */
-export type WatchedSummary = Pick<RepositoryView, 'name' | 'line' | 'batches' | 'forming' | 'pause' | 'pullRequests'>
+/**
+ * A repository that is watched but not on show: its queue, as in `RepositoryView`, and the user's own pull requests, queued or
+ * not. When the queue could not be read just now, `reading` says whether what was read before is still there to show.
+ */
+export type WatchedSummary = Pick<RepositoryView, 'name' | 'line' | 'batches' | 'forming' | 'pause' | 'pullRequests'> & { reading: 'latest' | 'outdated' | 'none' }
 /** Why a connection stopped: what happened, and what to do about it, where backquotes mark a command. */
 export type ConnectFailure = { title: string; remedy: string; canRetry: boolean }
 /** Getting hold of a token, then asking Mergify whose it is; under way until there is a `failure`. */

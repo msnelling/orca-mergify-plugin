@@ -52,7 +52,7 @@ const brokenInvoice: TestVerdict = { testId: 't-invoice', name: 'test_invoice_to
 function repoStatus(key: string, status: RepositoryStatus, queue: WatchedRepository['queue'] = status === 'ok' ? readingOf() : null): WatchedRepository {
   const ref = parseRepositoryKey(key)
   assert.ok(ref)
-  return { ref, status, dueAt: now, failures: 0, refusal: null, queue }
+  return { ref, status, readAt: now, dueAt: now, failures: 0, refusal: null, queue }
 }
 
 type Over = { rows?: TrackedPullRequest[]; repositories?: WatchedRepository[]; dispatches?: FixDispatch[]; problems?: WatchState['problems'] }
@@ -276,7 +276,7 @@ test('a queue is only said to be empty once it has been read, whatever pull requ
   assert.deepEqual([shown(state()).placeholder, shown(state()).line], [null, []])
   const unread = state({ rows: [open(418)], repositories: [], problems: [{ code: 'host-unavailable', detail: null }] })
   assert.deepEqual([shown(unread).placeholder, shown(unread).tests], ['loading', null])
-  for (const status of ['inaccessible', 'failing'] as const) assert.equal(shown(state({ repositories: [repoStatus('acme/api', status)] })).placeholder, 'loading')
+  for (const status of ['inaccessible', 'failing'] as const) assert.equal(shown(state({ repositories: [repoStatus('acme/api', status)] })).placeholder, 'unreadable')
 })
 
 const inLine = { entry: { number: 412, position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: now + 60_000 }, title: 'Evict stale cache entries', url: 'https://github.com/acme/api/pull/412', author: 'octo-dev' }
@@ -486,4 +486,10 @@ test('a refusal from a command line tool names the tool', () => {
   assert.equal(describeRefusal({ code: 'cli-missing', detail: null, program: 'mergify' }), 'The mergify CLI was not found.')
   assert.equal(describeRefusal({ code: 'cli-not-logged-in', detail: null, program: 'gh' }), 'The gh CLI is not logged in.')
   assert.equal(describeRefusal({ code: 'unavailable', detail: null, program: 'gh' }), 'The gh CLI did not answer as expected.')
+})
+
+test('another repository that cannot be read for now stays, with what was read of it before if there is any', () => {
+  const held = { places: [inLine], batches: [], forming: [], pause: null }
+  const watch = state({ repositories: [repoStatus('acme/api', 'failing', held), repoStatus('acme/web', 'failing'), repoStatus('acme/ops', 'ok'), repoStatus('acme/docs', 'inaccessible')] })
+  assert.deepEqual(snapshotOf(watch, { current: null }).watching.map(({ name, reading, line }) => [name, reading, line.length]), [['acme/api', 'outdated', 1], ['acme/web', 'none', 0], ['acme/ops', 'latest', 0]])
 })

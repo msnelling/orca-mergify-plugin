@@ -17,9 +17,9 @@ function pressable(model: PanelModel, press: Press): Html {
 
 const isPending = (model: PanelModel, press: Press) => model.pending.has(JSON.stringify(press))
 
-/** `busy` is what the button says until the worker has answered. */
-export function button(model: PanelModel, look: Look, label: string, press: Press, busy = label): Html {
-  return html`<button type="button" class="${look}" ${pressable(model, press)}>${isPending(model, press) ? busy : label}</button>`
+/** `busy` is what the button says until the worker has answered; `about` tells it from others like it where it is read out alone. */
+export function button(model: PanelModel, look: Look, label: string, press: Press, busy = label, about = ''): Html {
+  return html`<button type="button" class="${look}"${about !== '' && html` aria-label="${label} ${about}"`} ${pressable(model, press)}>${isPending(model, press) ? busy : label}</button>`
 }
 
 /** An icon that can be pressed; it turns, or fades, until the worker has answered. */
@@ -45,7 +45,7 @@ export function badge(tone: 'good' | 'bad' | 'warn' | 'plain', text: string): Ht
 
 /** `aside` is what stands at the right: a tool, or a fact about the whole section. */
 export function section(id: string, name: IconName, title: string, count: number | null, aside: Part, content: Part): Html {
-  return html`<section id="${id}"><div class="section">${icon(name)}<h2>${title}</h2>${count !== null && html`<span class="count">${count}</span>`}<span class="aside">${aside}</span></div>${content}</section>`
+  return html`<section id="${id}"><div class="section">${icon(name)}<h2 title="${title}">${title}</h2>${count !== null && html`<span class="count">${count}</span>`}<span class="aside">${aside}</span></div>${content}</section>`
 }
 
 export function refusalAt({ refusal }: PanelModel, subject: string): Part {

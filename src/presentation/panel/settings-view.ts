@@ -1,7 +1,7 @@
 import { AGENTS, BROWSERS, type PluginSettings } from '../../application/settings.ts'
 import type { Snapshot } from '../protocol.ts'
 import { type Html, html, type Part } from './html.ts'
-import { CONNECTION, type PanelModel, settingSubject } from './model.ts'
+import { CONNECTION, isSettingPending, type PanelModel, settingSubject } from './model.ts'
 import { button, iconButton, refusalAt } from './parts.ts'
 
 type Connected = Extract<Snapshot, { status: 'connected' }>
@@ -34,7 +34,7 @@ function labelled<Value extends string>(values: readonly Value[], labels: Record
 function setting(model: PanelModel, settings: PluginSettings, key: keyof PluginSettings, label: string, options: readonly Option[], hint: Part = null): Html {
   const id = `setting-${key}`
   return html`<div class="setting"><label for="${id}">${label}</label>
-    <select id="${id}" name="${key}"${model.pending.has(settingSubject(key)) && html` aria-disabled="true"`}>${options.map(
+    <select id="${id}" name="${key}"${isSettingPending(model, key) && html` aria-disabled="true"`}>${options.map(
       ({ value, label: said }) => html`<option value="${value}"${settings[key] === value && html` selected`}>${said}</option>`
     )}</select>${hint}${refusalAt(model, settingSubject(key))}</div>`
 }

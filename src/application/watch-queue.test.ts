@@ -760,6 +760,7 @@ test('pollDelayMs doubles per failure, is capped at 30 minutes, and never underc
   assert.equal(pollDelayMs({ baseMs: 30_000, failures: 0 }), 30_000)
   assert.equal(pollDelayMs({ baseMs: 30_000, failures: 3 }), 240_000)
   assert.equal(pollDelayMs({ baseMs: 30_000, failures: 20 }), 1_800_000)
+  assert.equal(pollDelayMs({ baseMs: 3_600_000, failures: 0 }), 3_600_000)
   assert.equal(pollDelayMs({ baseMs: 30_000, failures: 0, retryAfterMs: 90_000 }), 90_000)
   assert.equal(pollDelayMs({ baseMs: 300_000, failures: 1, retryAfterMs: 1_000 }), 600_000)
 })
@@ -1458,12 +1459,12 @@ test('a row takes the facts of the latest lookup, and keeps those it has while g
   assert.deepEqual(factsOf(), facts)
 })
 
-const listing = (readiness: [number, 'ready' | 'waiting'][], isPartial = false) => async () => ok({ readiness: new Map(readiness), isPartial })
+const listing = (readiness: [number, 'ready' | 'waiting'][]) => async () => ok(new Map(readiness))
 const readinessOf = (h: ReturnType<typeof harness>) => Object.fromEntries(Object.values(h.store.current().pullRequests).map(({ ref, readiness }) => [ref.number, readiness]))
 
 test('a pull request that is not queued is known to be ready or to wait, by its base branch, in one request for each', async () => {
   const h = harness({ pullRequests: { 'chore/bump-deps': { ...openPullRequest(418, 'chore/bump-deps'), base: 'release' } } })
-  h.mergeQueue.unqueued = async (_, base) => ok({ readiness: new Map(base === 'main' ? [[412, 'ready' as const]] : [[418, 'waiting' as const]]), isPartial: false })
+  h.mergeQueue.unqueued = async (_, base) => ok(new Map(base === 'main' ? [[412, 'ready' as const]] : [[418, 'waiting' as const]]))
   await h.watch.refresh()
   assert.deepEqual(readinessOf(h), { 412: 'ready', 418: 'waiting' })
   assert.deepEqual(h.mergeQueue.calls.filter(({ method }) => method === 'unqueued').map(({ args }) => args[1]).sort(), ['main', 'release'])
@@ -1487,7 +1488,7 @@ test('a request that waits for the conditions of the queue stays, is read at the
   h.clock.advance(300_000)
   await h.watch.refresh()
   assert.deepEqual([kind(), h.watch.nextDelayMs()], ['requested', 300_000])
-  h.mergeQueue.unqueued = listing([], true)
+  h.mergeQueue.unqueued = listing([])
   h.clock.advance(300_000)
   await h.watch.refresh()
   assert.equal(kind(), 'requested')
@@ -1495,4 +1496,39 @@ test('a request that waits for the conditions of the queue stays, is read at the
   h.clock.advance(300_000)
   await h.watch.refresh()
   assert.deepEqual([kind(), readinessOf(h)], ['not-queued', { 418: 'waiting' }])
+})
+
+for (const [state, standing, notices] of [['merged', 'merged', ['merged']], ['closed', 'not-queued', []]] as const) {
+  test(`a request whose pull request was ${state} by hand ends, once Mergify has had its time`, async () => {
+    const h = harness({ workspaces: [ws418], freshState: { 'chore/bump-deps': state } })
+    await h.watch.refresh()
+    await setStanding(h, 'acme/api#418', { kind: 'requested', at: h.clock.now() })
+    await h.watch.refresh({ full: true })
+    assert.deepEqual([standingOf(h, 'acme/api#418')?.kind, freshLookups(h).length], ['requested', 0])
+    h.clock.advance(300_000)
+    await h.watch.refresh()
+    assert.deepEqual([standingOf(h, 'acme/api#418')?.kind, h.notifier.notices.map(({ kind }) => kind)], [standing, notices])
+  })
+}
+
+test('a request is given up when no checkout of its repository is left to follow it from, and its repository with it', async () => {
+  const h = harness({ workspaces: [], projects: [], tracking: stored409Requested })
+  await h.watch.refresh()
+  assert.equal(standingOf(h, 'acme/api#409')?.kind, 'requested')
+  h.clock.advance(300_000)
+  await h.watch.refresh()
+  await h.watch.refresh()
+  assert.deepEqual([h.watch.state().tracking.pullRequests, h.watch.state().repositories], [{}, []])
+})
+
+test('an interval that is changed counts from the last read, for repositories that are not due yet as well', async () => {
+  let idleMs = 3_600_000
+  const h = harness({ intervals: async () => ({ activeMs: 30_000, idleMs }) })
+  await h.watch.refresh()
+  assert.equal(h.watch.nextDelayMs(), 3_600_000)
+  h.clock.advance(20_000)
+  idleMs = 60_000
+  await h.watch.refresh()
+  assert.equal(h.mergeQueue.calls.filter(({ method }) => method === 'read').length, 1)
+  assert.equal(h.watch.nextDelayMs(), 40_000)
 })
