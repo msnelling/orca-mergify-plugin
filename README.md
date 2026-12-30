@@ -12,11 +12,12 @@
 
 Quarantine and fix agents only ever run when you press for them.
 
-The panel and the status bar follow the focused workspace and show its GitHub repository only: the
-queue, drawn as a line into the default branch, the pull requests ready to join it and, once you press
-**Show**, the flaky and broken tests. The other repositories are still watched and notified of. When a pull request of one of them
-leaves the queue, the status bar names the repository, such as `web#409 left the queue`, until you
-focus one of its workspaces with the panel open.
+The panel and the status bar follow the focused workspace and show its GitHub repository: the pull
+request of that workspace, the whole merge queue, your other pull requests, the flaky and broken tests
+and what was merged last. With no repository in focus, the panel lists your pull requests in every
+repository with a merge queue. The other repositories are still watched and notified of. When a pull
+request of one of them leaves the queue, the status bar names the repository, such as
+`web#409 left the queue`, until you focus one of its workspaces with the panel open.
 
 ## Requirements
 
@@ -52,7 +53,8 @@ src/application     use cases, written against ports
 src/adapters        the Mergify API and the local CLIs
 src/adapters/orca   the Orca host
 src/presentation    presenter, and the panel's page in panel/
-src/vendor          copies of released packages (idiomorph 0.9.0, 0BSD)
+src/vendor          copies of released packages: idiomorph 0.9.0 (0BSD), the Geist font 1.10.0
+                    (OFL) and the licence of Lucide 1.97.0 (ISC), whose icons are in panel/icons.ts
 src/worker.ts       composition root
 ```
 
