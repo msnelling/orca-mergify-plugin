@@ -28,15 +28,22 @@ function draw(model: PanelModel): void {
   Idiomorph.morph(root, view(model, Date.now()).markup, {
     morphStyle: 'innerHTML',
     callbacks: {
-      // What has been typed is the field's own: the markup never holds the token.
       beforeNodeMorphed: (before, after) => {
-        if (!(before instanceof HTMLInputElement && after instanceof HTMLInputElement)) return true
-        before.setAttribute('aria-invalid', after.getAttribute('aria-invalid') ?? 'false')
-        return false
+        // What has been typed is the field's own: the markup never holds the token.
+        if (before instanceof HTMLInputElement && after instanceof HTMLInputElement) {
+          before.setAttribute('aria-invalid', after.getAttribute('aria-invalid') ?? 'false')
+          return false
+        }
+        // A choice stays as it was made until it is answered.
+        if (before instanceof HTMLSelectElement && after instanceof HTMLElement && after.ariaDisabled === 'true') {
+          before.ariaDisabled = 'true'
+          return false
+        }
+        return true
       }
     }
   })
-  // A choice that was refused goes back to what is set; one still pending stays as it was made.
+  // Once answered, it is what is set.
   for (const select of root.querySelectorAll('select:not([aria-disabled])')) {
     const set = select.querySelector<HTMLOptionElement>('option[selected]')
     if (set) set.selected = true
