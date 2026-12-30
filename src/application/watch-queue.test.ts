@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 
-import { repositoryKey } from '../domain/queue.ts'
+import { type DepartureEvent, repositoryKey } from '../domain/queue.ts'
 import { EMPTY_TRACKING, ok, refuse } from './ports.ts'
 import {
   dispatchLogin,
@@ -191,6 +191,24 @@ test('the last-seen time advances only when the read succeeds', async () => {
   const bad = harness({ tracking: { ...stored412Queued, lastSeenAt: { 'acme/api': 123 } }, departures: refuse('unavailable') })
   await bad.watch.refresh()
   assert.equal(bad.store.current().lastSeenAt['acme/api'], 123)
+})
+
+test('a pull request that leaves while the queue is being read is reported with its reason next time', async () => {
+  const h = harness({ tracking: { ...stored409Queued, pullRequests: { ...stored409Queued.pullRequests, ...stored412Queued.pullRequests } } })
+  const events: DepartureEvent[] = []
+  h.mergeQueue.departuresSince = async (_, since) => ok(events.filter((event) => event.at >= since))
+  // #409 is already gone, so departures are asked for; #412 leaves just after the queue has listed it.
+  h.mergeQueue.read = async () => {
+    h.clock.advance(1_000)
+    events.push({ ...leave409, number: 412, at: h.clock.now() })
+    h.clock.advance(1_000)
+    return ok({ entries: [entry412], paused: false })
+  }
+  await h.watch.refresh()
+  h.mergeQueue.read = async () => ok({ entries: [], paused: false })
+  await h.watch.refresh()
+  const standing = standingOf(h, 'acme/api#412')
+  assert.equal(standing?.kind === 'left' && standing.reason, 'checks failed')
 })
 
 test('when departures cannot be read, a pull request missing from the reading keeps its standing', async () => {

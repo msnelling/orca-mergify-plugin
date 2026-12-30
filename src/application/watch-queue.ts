@@ -54,8 +54,8 @@ type Problems = Map<RefusalCode, Refusal>
 type RepositoriesByPath = Map<string, LocatedRepository | null>
 /** By workspace id, the checked-out branch whose pull request could not be looked up. */
 type UnansweredBranches = Map<string, string>
-/** By repository key, the queues this refresh could read. */
-type Readings = Map<string, QueueReading & { repository: RepositoryRef }>
+/** By repository key, the queues this refresh could read, each with the time it was asked. */
+type Readings = Map<string, QueueReading & { repository: RepositoryRef; readAt: number }>
 /** By pull request number, the latest departure of each. */
 type Departures = Map<number, DepartureEvent>
 type Resolution = { pullRequests: Rows; lastSeenAt: TrackingState['lastSeenAt']; notices: Notice[] }
@@ -155,8 +155,9 @@ export function createQueueWatch(deps: {
     const repositories: WatchedRepository[] = []
     const readings: Readings = new Map()
     for (const [key, { repository, defaultBranch }] of distinct) {
+      const readAt = clock.now()
       const reading = valueFrom(await mergeQueue.read(repository), problems)
-      if (reading) readings.set(key, { ...reading, repository })
+      if (reading) readings.set(key, { ...reading, repository, readAt })
       const projectIds = projects.filter((project) => {
         const own = located.get(project.path)
         return own != null && repositoryKey(own.repository) === key
@@ -200,15 +201,15 @@ export function createQueueWatch(deps: {
   async function resolveStandings(rows: Rows, readings: Readings, local: LocalWorkspace[], lastSeenAt: TrackingState['lastSeenAt'], problems: Problems): Promise<Resolution> {
     const resolution: Resolution = { pullRequests: { ...rows }, lastSeenAt: { ...lastSeenAt }, notices: [] }
     const paths = new Map(local.map(({ id, path }) => [id, path]))
-    for (const [key, { repository, entries }] of readings) {
+    for (const [key, { repository, entries, readAt }] of readings) {
       const own = Object.entries(rows).filter(([, row]) => repositoryKey(row.ref.repository) === key)
       const queued = new Map(entries.map((entry) => [entry.number, entry]))
       let departures: Departures | null = new Map()
       if (own.some(([, row]) => awaitsDeparture(row.standing) && !queued.has(row.ref.number))) {
-        const askedAt = clock.now()
-        const events = valueFrom(await mergeQueue.departuresSince(repository, lastSeenAt[key] ?? askedAt - FIRST_DEPARTURES_WINDOW_MS), problems)
+        const events = valueFrom(await mergeQueue.departuresSince(repository, lastSeenAt[key] ?? readAt - FIRST_DEPARTURES_WINDOW_MS), problems)
         departures = events && latestByNumber(events)
-        if (events) resolution.lastSeenAt[key] = askedAt
+        // From the reading, not from now: a pull request it still listed may have left since.
+        if (events) resolution.lastSeenAt[key] = readAt
       }
       const resolved: Rows = {}
       for (const [rowKey, row] of own) {
