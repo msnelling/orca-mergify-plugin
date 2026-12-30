@@ -21,7 +21,7 @@ export const emptyView: RepositoryView = {
   queue: [],
   ready: [],
   placeholder: 'nothing',
-  tests: { offersLoad: true, note: null, rows: [] },
+  tests: { note: null, rows: [] },
   unseenDepartures: 0
 }
 
@@ -93,7 +93,7 @@ export const failedView: RepositoryView = {
 export const backlogView: RepositoryView = {
   ...queuedView,
   tests: {
-    offersLoad: false,
+   
     note: null,
     rows: [
       { ...loginTimeout, quarantined: true, canQuarantine: false, canFix: false, fix: { workspaceId: 'identity:ws-fix', agentStarted: true } },
@@ -109,7 +109,7 @@ export const failed = connectedTo(failedView)
 export const backlog = connectedTo(backlogView)
 export const featureAbsent = connectedTo({
   ...emptyView,
-  tests: { offersLoad: false, note: "Test Engine quarantine is not part of this organisation's Mergify plan.", rows: [] }
+  tests: { note: "Test Engine quarantine is not part of this organisation's Mergify plan.", rows: [] }
 })
 export const noQueue = connectedTo({ ...emptyView, name: 'acme/docs', placeholder: 'no-queue', tests: null }, ['acme/api', 'acme/web'])
 export const noRepository: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: ['acme/api'], repository: 'none' }

@@ -214,6 +214,11 @@ test('a pull request that left stays on show though its repository has no Mergif
   assert.deepEqual([placeholder, queue.map((r) => r.number)], ['no-queue', [409]])
 })
 
+test('a pull request is not said to be queued where there is no queue any longer', () => {
+  const watch = state({ rows: [queued(412, 1, null, null)], repositories: [repoStatus('acme/api', 'no-queue')] })
+  assert.deepEqual([shown(watch).queue, presentStatusBar({ watch, current: located(repo) }).text], [[], 'No queue'])
+})
+
 test('nothing is said to be queued or ready only once the queue has been read', () => {
   assert.equal(shown(state()).placeholder, 'nothing')
   assert.equal(shown(state({ rows: [open(418)] })).placeholder, null)
@@ -248,7 +253,7 @@ test('a host that does not answer is a note, and what is held stays on show', ()
   assert.deepEqual([snapshotOf(watch).notes, shown(watch).queue.length], [['Orca is not answering; retrying.'], 1])
 })
 
-const NOT_LOADED = { offersLoad: true, note: null, rows: [] }
+const NOT_LOADED = { note: null, rows: [] }
 
 test('the tests are offered until they are loaded, and one held for another repository is not shown', () => {
   assert.deepEqual(testsOf(state()), NOT_LOADED)
@@ -257,7 +262,7 @@ test('the tests are offered until they are loaded, and one held for another repo
 
 test('the backlog held for the focused repository is shown', () => {
   const tests = testsOf(state(), view('available', { tests: [flakyLogin, brokenInvoice], truncated: true }))
-  assert.deepEqual([tests.offersLoad, tests.note], [false, 'Not all tests are shown.'])
+  assert.deepEqual(tests.note, 'Not all tests are shown.')
   assert.deepEqual(tests.rows.map((t) => [t.key, t.canQuarantine, t.canFix]), [
     ['test:acme/api:test_login_timeout', true, true],
     ['test:acme/api:test_invoice_totals', true, true]
@@ -265,10 +270,10 @@ test('the backlog held for the focused repository is shown', () => {
 })
 
 test('a backlog without tests says so', () => {
-  assert.deepEqual(testsOf(state(), view('available')), { offersLoad: false, note: 'None found.', rows: [] })
+  assert.deepEqual(testsOf(state(), view('available')), { note: 'None found.', rows: [] })
 })
 
-test('a backlog that could not be loaded says why, and is offered again', () => {
+test('a backlog that could not be loaded says why, and has no rows', () => {
   const problem = { code: 'rate-limited', detail: null } as const
   assert.deepEqual(testsOf(state(), view('available', { problem })), { ...NOT_LOADED, note: describeRefusal(problem) })
 })
@@ -279,7 +284,7 @@ for (const [availability, note] of [
   ['branch-not-tracked', "Mergify does not track tests on this repository's default branch."]
 ] as const) {
   test(`${availability} replaces the rows with one note`, () => {
-    assert.deepEqual(testsOf(state(), view(availability)), { offersLoad: false, note, rows: [] })
+    assert.deepEqual(testsOf(state(), view(availability)), { note, rows: [] })
   })
 }
 

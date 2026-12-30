@@ -26,6 +26,8 @@ h2 { font-size: 13px; font-weight: 600; }
 strong { font-weight: 600; }
 code { padding: 1px 5px; border-radius: 4px; background: var(--orca-muted); font: 12px var(--orca-font-mono); user-select: all; }
 .aside { color: var(--quiet); }
+.spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+main:focus { outline: none; }
 
 button, input { font: inherit; border-radius: 6px; }
 button { cursor: pointer; white-space: nowrap; border: 1px solid transparent; padding: 3px 10px; background: none; color: inherit; }

@@ -1,4 +1,4 @@
-// The panel <-> worker contract, declared once: panel.tsx and worker.ts both read it.
+// The panel <-> worker contract, declared once: the panel's page and worker.ts both read it.
 export type ActionResult = { ok: true } | { ok: false; message: string }
 /** `agentStarted` is false when Orca made the workspace but could not start the agent in it. */
 export type FixState = { workspaceId: string; agentStarted: boolean } | null
@@ -31,10 +31,10 @@ export type QueueRow = {
   checks: CheckRow[]
 }
 export type ReadyRow = { key: string; number: number; branch: string }
-/** `offersLoad` until the tests have been loaded: they never are without a press. */
-export type TestsSection = { offersLoad: boolean; note: string | null; rows: TestRow[] }
+/** Empty until the tests have been loaded: they never are without a press. */
+export type TestsSection = { note: string | null; rows: TestRow[] }
 /**
- * `defaultBranch` is empty when it is not known. `placeholder` is what to say of a queue that has nothing to show; `tests`
+ * `defaultBranch` is empty when it is not known. `placeholder` is what to say of a queue that has nothing to show, or is not there; `tests`
  * is null when there is no queue to go with them.
  */
 export type RepositoryView = {

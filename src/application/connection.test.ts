@@ -32,10 +32,9 @@ function make(over: Overrides = {}) {
   if (over.verify) verifier.verify = over.verify
   if (over.importToken) importer.importToken = over.importToken
   let refreshes = 0
-  const refresh = async () => {
+  const refresh = () => {
     refreshes += 1
   }
-  const refreshInBackground = () => void refresh()
   let backlogResets = 0
   const resetBacklog = () => {
     // The refresh that follows must find the backlog already gone.
@@ -50,7 +49,7 @@ function make(over: Overrides = {}) {
   }
   const seen: ConnectionState[] = []
   const changed = () => void seen.push(connection.state())
-  const connection = createConnection({ credentials, verifier, importer, store, resetBacklog, accountChanged, refresh, refreshInBackground, changed })
+  const connection = createConnection({ credentials, verifier, importer, store, resetBacklog, accountChanged, refresh, changed })
   return { seen, importer, connection, credentials, verifier, store, refreshes: () => refreshes, backlogResets: () => backlogResets, accountChanges }
 }
 
@@ -241,22 +240,41 @@ test('of two attempts only the later one counts', async () => {
   assert.deepEqual(await m.credentials.token(), ok('mut_second'))
 })
 
-test('connecting answers without waiting for the refresh it starts', async () => {
-  const credentials = fakeCredentials()
-  let started = 0
-  const connection = createConnection({
-    credentials, verifier: fakeVerifier(), importer: fakeImporter(), store: fakeStore(), resetBacklog: () => {}, accountChanged: () => {}, changed: () => {},
-    refresh: () => new Promise(() => {}),
-    refreshInBackground: () => { started += 1 }
-  })
-  assert.deepEqual(await connection.connectWithCli(), ok(undefined))
-  assert.equal(started, 1)
+test('giving up answers at once, though Mergify, or the CLI, never does', async () => {
+  const never = () => new Promise<never>(() => {})
+  for (const over of [{ importToken: never }, { verify: never }]) {
+    const m = make(over)
+    const connecting = m.connection.connectWithCli()
+    await new Promise((resolve) => setImmediate(resolve))
+    m.connection.abandonAttempt()
+    assert.deepEqual(await connecting, ok(undefined))
+    assert.deepEqual(m.connection.state(), { login: null, attempt: null })
+  }
 })
+
+for (const [how, leave] of [
+  ['abandoned', (m: ReturnType<typeof make>) => m.connection.abandonAttempt()],
+  ['followed by a disconnect', (m: ReturnType<typeof make>) => void m.connection.disconnect()]
+] as const) {
+  test(`an attempt ${how} while its token is being saved leaves nothing behind`, async () => {
+    const m = make()
+    const { store } = m.credentials
+    m.credentials.store = async (token, login) => {
+      const stored = await store(token, login)
+      leave(m)
+      return stored
+    }
+    await m.connection.connectWithCli()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(m.connection.state(), { login: null, attempt: null })
+    assert.deepEqual([await m.credentials.token(), m.accountChanges.includes(true)], [ok(null), false])
+  })
+}
 
 test('who is signed in is known again after a restart, and forgotten on leaving', async () => {
   const m = make()
   await m.connection.connectWithCli()
-  const restarted = createConnection({ credentials: m.credentials, verifier: m.verifier, importer: m.importer, store: m.store, resetBacklog: () => {}, accountChanged: () => {}, changed: () => {}, refresh: async () => {}, refreshInBackground: () => {} })
+  const restarted = createConnection({ credentials: m.credentials, verifier: m.verifier, importer: m.importer, store: m.store, resetBacklog: () => {}, accountChanged: () => {}, changed: () => {}, refresh: () => {} })
   await restarted.restore()
   assert.equal(restarted.state().login, 'octo-dev')
   await restarted.disconnect()

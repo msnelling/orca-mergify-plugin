@@ -78,8 +78,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     resetBacklog: backlog.reset,
     accountChanged: watch.accountChanged,
     changed: publish,
-    refresh: () => refresh({ full: true }),
-    refreshInBackground: () => void logged(refresh({ full: true }))
+    refresh: () => void logged(refresh({ full: true }))
   })
   const dispatcher = createFixDispatcher({
     testHealth: mergify,

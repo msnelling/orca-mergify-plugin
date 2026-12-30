@@ -40,11 +40,14 @@ export function createConnection(deps: {
   accountChanged: (connected: boolean) => void
   /** Hears of each change of state. */
   changed: () => void
-  refresh: () => Promise<void>
-  refreshInBackground: () => void
+  /** Starts a full refresh, and does not wait for it. */
+  refresh: () => void
 }): Connection {
-  const { credentials, verifier, importer, store, resetBacklog, accountChanged, changed, refresh, refreshInBackground } = deps
+  const { credentials, verifier, importer, store, resetBacklog, accountChanged, changed, refresh } = deps
   let state: ConnectionState = { login: null, attempt: null }
+  /** Ends the attempt under way, if there is one. */
+  let giveUp = (): void => {}
+  let accountChange: Promise<unknown> = Promise.resolve()
 
   function become(next: ConnectionState): void {
     state = next
@@ -66,50 +69,69 @@ export function createConnection(deps: {
     }
   }
 
-  async function connect(means: ConnectAttempt['means'], obtainToken: () => Promise<Result<string>>): Promise<Result<void>> {
-    const { login } = state
-    let own: ConnectAttempt | null = null
+  /** One at a time: what is stored and what is tracked must be of the same account. */
+  function changeAccount<T>(change: () => Promise<T>): Promise<T> {
+    const changed = accountChange.then(change)
+    accountChange = changed.catch(() => {})
+    return changed
+  }
 
-    function reach(step: ConnectAttempt['step'], refusal: Refusal | null = null): void {
-      own = { means, step, refusal }
-      become({ login, attempt: own })
+  async function connect(means: ConnectAttempt['means'], obtainToken: () => Promise<Result<string>>): Promise<Result<void>> {
+    giveUp()
+    let step: ConnectAttempt['step'] = 'credential'
+    let isLive = true
+    const givenUp = new Promise<Result<void>>((resolve) => {
+      giveUp = () => {
+        isLive = false
+        resolve(ok(undefined))
+      }
+    })
+
+    function reach(next: ConnectAttempt['step'], refusal: Refusal | null = null): void {
+      step = next
+      become({ ...state, attempt: { means, step, refusal } })
     }
-    /** Whether the attempt still is the one on show: nothing may come of any other. */
-    const isLive = () => state.attempt === own
-    function stopAt(step: ConnectAttempt['step'], refused: { ok: false; refusal: Refusal }): Result<void> {
-      if (!isLive()) return ok(undefined)
-      reach(step, refused.refusal)
+    function stop(refused: { ok: false; refusal: Refusal }): Result<void> {
+      if (isLive) reach(step, refused.refusal)
       return refused
+    }
+
+    async function save(token: string, login: string): Promise<Result<void>> {
+      if (!isLive) return ok(undefined)
+      const stored = await credentials.store(token, login)
+      if (!stored.ok) return stop(stored)
+      await reset()
+      // Given up while it was being saved.
+      if (!isLive) return credentials.clear()
+      // Only now: until the reset is through, the watch can still take up rows of the previous account.
+      accountChanged(true)
+      become({ login, attempt: null })
+      refresh()
+      return ok(undefined)
     }
 
     async function run(): Promise<Result<void>> {
       reach('credential')
       const obtained = await obtainToken()
-      if (!obtained.ok) return stopAt('credential', obtained)
-      if (!isLive()) return ok(undefined)
+      if (!obtained.ok) return stop(obtained)
+      if (!isLive) return ok(undefined)
       reach('account')
       const token = obtained.value
       const verified = await verifier.verify(token)
-      if (!verified.ok) return stopAt('account', verified)
+      if (!verified.ok) return stop(verified)
       // Before anything changes: the new token must never run over another account's state, and what has been read once can be reset.
-      if (!(await canReadTracking())) return stopAt('account', { ok: false, refusal: { code: 'host-unavailable', detail: null } })
-      if (!isLive()) return ok(undefined)
-      const stored = await credentials.store(token, verified.value.login)
-      if (!stored.ok) return stopAt('account', stored)
-      await reset()
-      // Only now: until the reset is through, the watch can still take up rows of the previous account.
-      accountChanged(true)
-      become({ login: verified.value.login, attempt: null })
-      refreshInBackground()
-      return ok(undefined)
+      if (!(await canReadTracking())) return stop({ ok: false, refusal: { code: 'host-unavailable', detail: null } })
+      return changeAccount(() => save(token, verified.value.login))
     }
 
-    try {
-      return await run()
-    } catch (error) {
-      if (state.attempt && isLive()) reach(state.attempt.step, { code: 'unknown', detail: null })
-      throw error
-    }
+    // Giving up answers at once: the CLI, or Mergify, may still take a while.
+    return Promise.race([
+      givenUp,
+      run().catch((error) => {
+        stop({ ok: false, refusal: { code: 'unknown', detail: null } })
+        throw error
+      })
+    ])
   }
 
   function checked(pasted: string): Result<string> {
@@ -135,22 +157,32 @@ export function createConnection(deps: {
         const imported = await importer.importToken()
         return imported.ok ? checked(imported.value) : imported
       }),
-    abandonAttempt: () => become({ ...state, attempt: null }),
+    abandonAttempt: () => {
+      giveUp()
+      become({ ...state, attempt: null })
+    },
     disconnect: async () => {
-      const cleared = await credentials.clear()
-      if (!cleared.ok) return cleared
-      await resetOnLeaving()
-      accountChanged(false)
-      become({ login: null, attempt: null })
-      await refresh()
+      giveUp()
+      const cleared = await changeAccount(async () => {
+        const result = await credentials.clear()
+        if (!result.ok) return result
+        await resetOnLeaving()
+        accountChanged(false)
+        become({ login: null, attempt: null })
+        return result
+      })
+      if (cleared.ok) refresh()
       return cleared
     },
     dropRejectedToken: async () => {
-      const cleared = await credentials.clear()
-      // Even when it is still stored: the account is over, and a row left behind could still be asked about with it.
-      await resetOnLeaving()
-      become({ login: null, attempt: null })
-      await refresh()
+      const cleared = await changeAccount(async () => {
+        const result = await credentials.clear()
+        // Even when it is still stored: the account is over, and a row left behind could still be asked about with it.
+        await resetOnLeaving()
+        become({ ...state, login: null })
+        return result
+      })
+      refresh()
       return cleared
     }
   }

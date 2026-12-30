@@ -15,9 +15,9 @@ const NAMED_AT_MOST = 3
 
 /** `busy` is what the button says until the worker has answered. */
 function button(model: PanelModel, look: Look, label: string, press: Press, busy = label): Html {
-  const key = press.do === 'show-tests' ? TESTS : JSON.stringify(press)
+  const key = JSON.stringify(press)
   const isPending = model.pending.has(key)
-  return html`<button type="button" class="${look}" data-press="${JSON.stringify(press)}"${isPending && html` aria-disabled="true"`}>${isPending ? busy : label}</button>`
+  return html`<button type="button" class="${look}" data-press="${key}"${isPending && html` aria-disabled="true"`}>${isPending ? busy : label}</button>`
 }
 
 function refusalAt({ refusal }: PanelModel, subject: string): Part {
@@ -33,6 +33,7 @@ function withCommands(text: string): Part {
   return text.split('`').map((piece, index) => (index % 2 === 1 ? html`<code>${piece}</code>` : piece))
 }
 
+const mergedText = (number: number) => `#${number} just merged`
 const shortName = (repository: string) => repository.slice(repository.indexOf('/') + 1)
 
 // Connecting
@@ -42,7 +43,7 @@ function stop(state: Stop, content: Part): Html {
 }
 
 function busyLine(text: string): Html {
-  return html`<ul class="lane" role="status">${stop('busy', text)}</ul>`
+  return html`<ul class="lane">${stop('busy', text)}</ul>`
 }
 
 /** What the token field says of what has been typed so far. */
@@ -82,6 +83,8 @@ function connectScreen(model: PanelModel, { notes }: Disconnected): Html {
     <footer><p>Your token stays in Orca's encrypted storage and is sent only to Mergify.</p></footer>`
 }
 
+const CHECKING = 'Checking it with Mergify'
+const LOOKING = 'Looking through your repositories'
 const CREDENTIAL_STOP: Record<ConnectAttempt['means'], { busy: string; done: string }> = {
   cli: { busy: 'Reading your CLI login', done: 'Found your CLI login' },
   token: { busy: 'Reading the token', done: 'Token read' }
@@ -97,9 +100,9 @@ function attemptScreen(model: PanelModel, { means, step, failure }: ConnectAttem
     </div>`
   const at = (busy: string) => (failed ? stop('failed', failed) : stop('busy', busy))
   return html`<header><h1>${failure ? 'Not connected' : 'Connecting'}</h1></header>
-    <ul class="lane" role="status">
+    <ul class="lane">
       ${step === 'credential' ? at(credential.busy) : stop('done', credential.done)}
-      ${step === 'account' ? at('Checking it with Mergify') : stop('todo', 'Check it with Mergify')}
+      ${step === 'account' ? at(CHECKING) : stop('todo', 'Check it with Mergify')}
       ${stop('todo', 'Look through your repositories')}
     </ul>
     ${refusalAt(model, CONNECTION)}
@@ -175,7 +178,7 @@ function lane(model: PanelModel, { defaultBranch, queue, ready }: RepositoryView
   })
   return html`<ul class="lane">
     <li class="stop target" id="target"><span class="${model.merged === null ? 'dot' : 'dot hit'}"></span><strong>${defaultBranch || 'Default branch'}</strong>
-      ${model.merged !== null && html`<p class="aside" role="status">#${model.merged} just merged</p>`}</li>
+      ${model.merged !== null && html`<p class="aside">${mergedText(model.merged)}</p>`}</li>
     ${first?.progress?.position === 1 && stretch(first, now)}
     ${stops}
     ${ready.map((row) => readyRow(model, row))}
@@ -184,16 +187,16 @@ function lane(model: PanelModel, { defaultBranch, queue, ready }: RepositoryView
 
 // What failed
 
-type Failure = { key: string; name: string; canFix: boolean; fix: FixState; request: FixRequest }
+type Failure = { key: string; subject: string; canFix: boolean; fix: FixState; request: FixRequest }
 
-function fixControls(model: PanelModel, look: Look, { key, canFix, fix, request }: Failure): Part {
+function fixControls(model: PanelModel, look: Look, { key, subject, canFix, fix, request }: Failure): Part {
   if (fix) {
     return [
-      button(model, 'secondary', 'Open its workspace', { do: 'request', name: 'fix.open', input: { workspaceId: fix.workspaceId }, subject: key }, 'Opening…'),
-      button(model, 'quiet', 'Clear', { do: 'request', name: 'fix.clear', input: { key }, subject: key }, 'Clearing…')
+      button(model, 'secondary', 'Open its workspace', { do: 'request', name: 'fix.open', input: { workspaceId: fix.workspaceId }, subject }, 'Opening…'),
+      button(model, 'quiet', 'Clear', { do: 'request', name: 'fix.clear', input: { key }, subject }, 'Clearing…')
     ]
   }
-  return canFix && button(model, look, 'Fix with agent', { do: 'request', name: 'fix.dispatch', input: request, subject: key }, 'Starting an agent…')
+  return canFix && button(model, look, 'Fix with agent', { do: 'request', name: 'fix.dispatch', input: request, subject }, 'Starting an agent…')
 }
 
 function agentState(fix: FixState): string[] {
@@ -203,18 +206,22 @@ function agentState(fix: FixState): string[] {
 
 const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
-/** `projectId` is the project of the row's pull request; null leaves the choice to the worker. */
-function testItem(model: PanelModel, look: Look, row: TestRow, projectId: string | null): Html {
+/**
+ * `place` tells apart the rows of one test: two pull requests can fail on it. `projectId` is the project of the row's pull
+ * request; null leaves the choice to the worker.
+ */
+function testItem(model: PanelModel, look: Look, row: TestRow, place: string, projectId: string | null): Html {
+  const subject = `${place} ${row.key}`
   const { key, repository, testName, testId, health, impact, quarantined, canQuarantine, canFix, fix } = row
   const more = [...(impact ? [`${impact} impact`] : []), ...(quarantined ? ['quarantined'] : []), ...agentState(fix)]
   const request: FixRequest = { kind: 'test', repository, testName, testId, projectId }
   const controls: Part[] = [
-    fixControls(model, look, { key, name: testName, canFix, fix, request }),
-    canQuarantine && button(model, 'secondary', 'Quarantine', { do: 'request', name: 'test.quarantine', input: { repository, testName }, subject: key }, 'Quarantining…')
+    fixControls(model, look, { key, subject, canFix, fix, request }),
+    canQuarantine && button(model, 'secondary', 'Quarantine', { do: 'request', name: 'test.quarantine', input: { repository, testName }, subject }, 'Quarantining…')
   ]
-  return html`<li class="failure" id="${projectId === null ? 'test' : 'failed'}-${key}"><div class="name" title="${testName}">${testName}</div>
+  return html`<li class="failure" id="${subject}"><div class="name" title="${testName}">${testName}</div>
     <p class="aside"><span class="${health}">${capitalised(health)}</span>${more.map((fact) => `, ${fact}`)}</p>
-    ${controls.some(Boolean) && html`<div class="actions">${controls}</div>`}${refusalAt(model, key)}</li>`
+    ${controls.some(Boolean) && html`<div class="actions">${controls}</div>`}${refusalAt(model, subject)}</li>`
 }
 
 function checkItem(model: PanelModel, look: Look, { key, name, canFix, fix }: CheckRow, pullRequest: string, projectId: string | null): Html {
@@ -222,7 +229,7 @@ function checkItem(model: PanelModel, look: Look, { key, name, canFix, fix }: Ch
   const request: FixRequest = { kind: 'check', pullRequest, checkName: name, projectId }
   return html`<li class="failure" id="failed-${key}"><div class="name" title="${name}">${name}</div>
     ${state.length > 0 && html`<p class="aside">${capitalised(state.join())}</p>`}
-    <div class="actions">${fixControls(model, look, { key, name, canFix, fix, request })}</div>${refusalAt(model, key)}</li>`
+    <div class="actions">${fixControls(model, look, { key, subject: key, canFix, fix, request })}</div>${refusalAt(model, key)}</li>`
 }
 
 /** A pull request that left the queue: off the lane, with what made it fail and what can be done about that. */
@@ -236,7 +243,7 @@ function departure(model: PanelModel, row: QueueRow): Html {
     <p class="why">Left the queue${reason && `. ${capitalised(reason)}`}</p>
     ${named.length > 0 && html`<p class="aside">Failed: ${list.format(named)}</p>`}
     ${tests.length + actedOn.length > 0 && html`<ul class="failures">
-      ${tests.map((test) => testItem(model, 'primary', test, projectId))}
+      ${tests.map((test) => testItem(model, 'primary', test, key, projectId))}
       ${actedOn.map((check) => checkItem(model, 'primary', check, key, projectId))}
     </ul>`}
     <div class="actions">
@@ -250,13 +257,14 @@ function departure(model: PanelModel, row: QueueRow): Html {
 function testsArea(model: PanelModel, repository: string, { note, rows }: TestsSection, departures: readonly QueueRow[]): Html {
   const above = new Set(departures.flatMap(({ tests }) => tests.map(({ key }) => key)))
   const rest = rows.filter(({ key }) => !above.has(key))
-  const isLoading = model.pending.has(TESTS)
   const title = above.size > 0 ? 'Other flaky and broken tests' : 'Flaky and broken tests'
-  const toggle = model.testsOpen && !isLoading ? button(model, 'quiet', 'Hide', { do: 'hide-tests' }) : button(model, 'quiet', 'Show', { do: 'show-tests', repository }, 'Loading…')
+  const show: Press = { do: 'show-tests', repository }
+  const isShown = model.testsOpen && !model.pending.has(JSON.stringify(show))
+  const toggle = isShown ? button(model, 'quiet', 'Hide', { do: 'hide-tests' }) : button(model, 'quiet', 'Show', show, 'Loading…')
   const isAllAbove = rows.length > 0 && rest.length === 0
   return html`<section class="tests"><div class="heading"><h2>${title}</h2>${toggle}</div>
     ${model.testsOpen && html`${note !== null && html`<p class="aside">${note}</p>`}${isAllAbove && html`<p class="aside">None besides those above.</p>`}
-      ${rest.length > 0 && html`<ul class="failures">${rest.map((row) => testItem(model, 'secondary', row, null))}</ul>`}`}
+      ${rest.length > 0 && html`<ul class="failures">${rest.map((row) => testItem(model, 'secondary', row, TESTS, null))}</ul>`}`}
     ${refusalAt(model, TESTS)}</section>`
 }
 
@@ -293,7 +301,7 @@ function footer(model: PanelModel, said: string | null): Html {
 function repositoryScreen(model: PanelModel, view: RepositoryView, { notes, watching }: Connected, now: number): Html {
   const { name, queue, tests } = view
   const departures = queue.filter(({ kind }) => kind === 'left')
-  const queued = queue.length - departures.length
+  const queued = queue.filter(({ kind }) => kind === 'queued').length
   return html`<header><h1 title="${name}">${shortName(name)}</h1>${queued > 0 && html`<p>${queued} of yours in the queue</p>`}</header>
     ${notesOf(notes)}
     ${departures.map((row) => departure(model, row))}
@@ -305,7 +313,7 @@ function connectedScreen(model: PanelModel, snapshot: Connected, now: number): H
   const { login, notes, watching, repository } = snapshot
   const account = login === null ? 'Connected to Mergify' : `Signed in as ${login}`
   if (repository === 'unknown' && notes.length === 0) {
-    return html`<ul class="lane" role="status">${stop('done', account)}${stop('busy', 'Looking through your repositories')}</ul>${footer(model, null)}`
+    return html`<ul class="lane">${stop('done', account)}${stop('busy', LOOKING)}</ul>${footer(model, null)}`
   }
   if (typeof repository === 'object') return html`${repositoryScreen(model, repository, snapshot, now)}${footer(model, account)}`
   return html`${notesOf(notes)}
@@ -323,9 +331,23 @@ function screen(model: PanelModel, now: number): Html {
   return snapshot.attempt ? attemptScreen(model, snapshot.attempt) : connectScreen(model, snapshot)
 }
 
+/** What is told to a screen reader as it happens; the rest it finds on the screen, and refusals are alerts of their own. */
+function spoken({ snapshot, merged }: PanelModel): string {
+  if (snapshot === null) return ''
+  if (snapshot.status === 'connected') {
+    if (merged !== null) return mergedText(merged)
+    return snapshot.repository === 'unknown' && snapshot.notes.length === 0 ? LOOKING : ''
+  }
+  if (!snapshot.attempt) return ''
+  const { means, step, failure } = snapshot.attempt
+  if (failure) return `${failure.title} ${failure.remedy.replaceAll('`', '')}`
+  return step === 'credential' ? CREDENTIAL_STOP[means].busy : CHECKING
+}
+
 /** The whole panel. A refusal whose subject has gone from the screen is shown at the top. */
 export function view(model: PanelModel, now: number): Html {
   const drawn = screen(model, now)
-  if (model.refusal === null || drawn.markup.includes('role="alert"')) return drawn
-  return html`<p class="refusal" role="alert">${model.refusal.message}</p>${drawn}`
+  const isPlaced = model.refusal === null || drawn.markup.includes('role="alert"')
+  return html`<p id="spoken" class="spoken" role="status">${spoken(model)}</p>
+    ${!isPlaced && html`<p class="refusal" role="alert">${model.refusal?.message ?? ''}</p>`}${drawn}`
 }

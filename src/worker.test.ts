@@ -229,6 +229,7 @@ test('a token that cannot be read back right after connecting or disconnecting d
   assert.deepEqual(lastShown(b).queue.map(({ number }) => number), [412])
   read = unavailable
   await b.worker.command('disconnect')
+  await b.settle()
   assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes, attempt: null })
   await b.worker.deactivate()
 })
@@ -360,11 +361,11 @@ test('the backlog of the repository on show is posted once it has loaded, comes 
   const b = await boot()
   await b.settle()
   const tests = () => lastShown(b).tests
-  const notLoaded = { offersLoad: true, note: null, rows: [] }
+  const notLoaded = { note: null, rows: [] }
   assert.deepEqual(tests(), notLoaded)
   assert.deepEqual(await b.worker.request('backlog.select', { repository: 'acme/api' }), { ok: true })
   const loaded = tests()
-  assert.deepEqual([loaded?.offersLoad, loaded?.rows.map(({ testName }) => testName)], [false, ['test_login_timeout']])
+  assert.deepEqual(loaded?.rows.map(({ testName }) => testName), ['test_login_timeout'])
   await b.focus(WEB_WORKSPACE.id)
   await b.focus('identity:ws-412')
   assert.deepEqual(tests(), loaded)
@@ -466,6 +467,7 @@ test('Mergify rejecting the stored token disconnects, says why in the panel and 
   await b.worker.command('refresh')
   assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: ['Mergify rejected the token.'], attempt: null })
   await b.worker.command('disconnect')
+  await b.settle()
   assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: [], attempt: null })
   assert.equal(b.notifications().length, 1)
   await b.worker.deactivate()

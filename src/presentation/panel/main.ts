@@ -14,13 +14,16 @@ style.textContent = STYLES
 document.head.append(style)
 document.documentElement.lang = 'en-GB'
 const root = document.createElement('main')
+root.tabIndex = -1
+root.ariaLabel = 'Mergify'
 document.body.append(root)
 
 let drawn: PanelModel = INITIAL
 
 function draw(model: PanelModel): void {
-  const opensField = model.pasting && !drawn.pasting
   drawn = model
+  const hadField = document.getElementById(TOKEN_FIELD) !== null
+  const focused = root.contains(document.activeElement) ? document.activeElement : null
   // Changes only what differs, so that focus stays and the lane can move.
   Idiomorph.morph(root, view(model, Date.now()).markup, {
     morphStyle: 'innerHTML',
@@ -33,7 +36,10 @@ function draw(model: PanelModel): void {
       }
     }
   })
-  if (opensField) document.getElementById(TOKEN_FIELD)?.focus()
+  const field = document.getElementById(TOKEN_FIELD)
+  if (field && !hadField) field.focus()
+  // The button that was pressed may be gone: the keyboard goes on from the top of the panel, not of the page.
+  else if (focused && !focused.isConnected) root.focus()
 }
 
 const controller = createController({

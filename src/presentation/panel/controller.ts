@@ -30,6 +30,11 @@ function shownRepository(snapshot: Snapshot | null): string | null {
   return snapshot?.status === 'connected' && typeof snapshot.repository === 'object' ? snapshot.repository.name : null
 }
 
+/** What a press is made on: the connection, and the repository on show. */
+function placeOf(snapshot: Snapshot | null): string {
+  return `${snapshot?.status} ${shownRepository(snapshot)}`
+}
+
 function hasUnseen(snapshot: Snapshot): boolean {
   return snapshot.status === 'connected' && typeof snapshot.repository === 'object' && snapshot.repository.unseenDepartures > 0
 }
@@ -53,12 +58,11 @@ export function createController(host: Host): Controller {
   function show(next: Snapshot): void {
     const previous = model.snapshot
     const connectionChanged = next.status !== previous?.status
-    const repositoryChanged = shownRepository(next) !== shownRepository(previous)
     change({
       snapshot: next,
       unreachable: false,
       ...(connectionChanged ? { draft: '', pasting: false } : {}),
-      ...(connectionChanged || repositoryChanged ? { refusal: null, testsOpen: false, merged: null } : {})
+      ...(placeOf(next) !== placeOf(previous) ? { refusal: null, testsOpen: false, merged: null } : {})
     })
   }
 
@@ -74,13 +78,18 @@ export function createController(host: Host): Controller {
   /** Everything asked of the worker goes through here: it shows as pending until answered, and a refusal or an unreachable worker is shown, never thrown. */
   async function ask(key: string, subject: string, name: keyof PluginRequests, input?: unknown): Promise<void> {
     if (model.pending.has(key)) return
+    const place = placeOf(model.snapshot)
+    // What is said late, of a repository or a connection that is no longer on show, would be taken to be about the one that is.
+    const refuse = (message: string) => {
+      if (placeOf(model.snapshot) === place) change({ refusal: { subject, message } })
+    }
     change({ refusal: null })
     setPending(key, true)
     try {
       const result = (await host.request(name, input, PRESS_OPTIONS)) as ActionResult
-      if (!result.ok && !TOLD_BY_SNAPSHOT.has(name)) change({ refusal: { subject, message: result.message } })
+      if (!result.ok && !TOLD_BY_SNAPSHOT.has(name)) refuse(result.message)
     } catch {
-      change({ refusal: { subject, message: WORKER_UNREACHABLE } })
+      refuse(WORKER_UNREACHABLE)
     } finally {
       setPending(key, false)
     }
@@ -106,8 +115,10 @@ export function createController(host: Host): Controller {
   }
 
   async function retryConnect(): Promise<void> {
-    if (attempt()?.means === 'token' && model.draft !== '') await submitToken()
-    else await send({ do: 'request', name: 'connection.useCli', subject: CONNECTION })
+    if (attempt()?.means !== 'token') await send({ do: 'request', name: 'connection.useCli', subject: CONNECTION })
+    // The page may have been closed since the token was pasted, and what was typed went with it.
+    else if (model.draft === '') await leaveAttempt(true)
+    else await submitToken()
   }
 
   async function press(pressed: Press): Promise<void> {
@@ -126,7 +137,7 @@ export function createController(host: Host): Controller {
         return retryConnect()
       case 'show-tests':
         change({ testsOpen: true })
-        return ask(TESTS, TESTS, 'backlog.select', { repository: pressed.repository })
+        return ask(JSON.stringify(pressed), TESTS, 'backlog.select', { repository: pressed.repository })
       case 'hide-tests':
         return change({ testsOpen: false })
     }

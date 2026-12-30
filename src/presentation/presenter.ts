@@ -235,11 +235,9 @@ function backlogNote({ availability, tests, truncated, problem }: BacklogView, s
   return truncated ? TRUNCATED_NOTE : null
 }
 
-/** Without a backlog, or with one that could not be loaded, loading it is what is offered. */
 function testsSection(backlog: BacklogView | null, status: RepositoryStatus | null, notes: readonly string[], offers: Offers): TestsSection {
-  if (!backlog) return { offersLoad: true, note: null, rows: [] }
+  if (!backlog) return { note: null, rows: [] }
   return {
-    offersLoad: backlog.problem !== null,
     note: backlogNote(backlog, status, notes),
     rows: backlog.tests.map((test) => testRow(backlog.repository, test, 'backlog', offers))
   }
@@ -263,7 +261,8 @@ function repositoryView({ watch, backlog }: PresenterInput, { repository: curren
   const rows = rowsOf(watch, current)
   const held = isOf(backlog?.repository, current) ? backlog : null
   const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held?.availability !== 'quarantine-not-in-plan' }
-  const queue = inQueueOrder(rows).map((row) => queueRow(row, offers))
+  // Without a queue nothing is in it, whatever was last heard; what has left it still wants an answer.
+  const queue = inQueueOrder(hasQueue ? rows : rows.filter(hasLeft)).map((row) => queueRow(row, offers))
   const ready = hasQueue ? readyRows(rows) : []
   return {
     name: repositoryKey(current),
@@ -335,11 +334,11 @@ function departuresText(departed: readonly LeftRow[], current: Shown): string {
 }
 
 function queueText(watch: WatchState, current: Shown): string {
+  const status = statusOf(watch, current)
+  if (current === null || status === 'no-queue') return 'No queue'
   const queued = inQueueOrder(rowsOf(watch, current)).filter(({ standing }) => standing.kind === 'queued')
   const [head] = queued
   if (head) return `Queue ${queued.length} · #${head.ref.number} ${ordinal(positionOf(head))}`
-  const status = statusOf(watch, current)
-  if (current === null || status === 'no-queue') return 'No queue'
   return status === 'ok' ? 'Queue 0' : 'Mergify'
 }
 

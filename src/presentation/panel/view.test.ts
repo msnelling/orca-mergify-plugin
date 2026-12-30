@@ -14,11 +14,14 @@ const plain = (markup: string) => markup.replace(/&\w+;|&#39;/g, (entity) => UNE
 const textsIn = (markup: string) => markup.split(/<[^>]*>/).map((text) => plain(text).replace(/\s+/g, ' ').trim()).filter((text) => text !== '')
 
 function draw(snapshot: Snapshot | null, over: Partial<PanelModel> = {}) {
-  const { markup } = view({ ...INITIAL, snapshot, ...over }, now)
+  const whole = view({ ...INITIAL, snapshot, ...over }, now).markup
+  const spoken = /^<p id="spoken"[^>]*>([^<]*)<\/p>/.exec(whole)
+  assert.ok(spoken)
+  const markup = whole.slice(spoken[0].length).trim()
   const buttons = [...markup.matchAll(/<button type="button" class="(\w+)" data-press="([^"]*)"([^>]*)>([^<]*)</g)].map(([, look, press, rest, label]) => ({
     look, label, press: JSON.parse(plain(press)) as Press, isPending: rest.includes('aria-disabled="true"')
   }))
-  return { markup, text: textsIn(markup).join(' | '), buttons, labels: buttons.map(({ label }) => label) }
+  return { markup, spoken: plain(spoken[1]), text: textsIn(markup).join(' | '), buttons, labels: buttons.map(({ label }) => label) }
 }
 const drawView = (repository: RepositoryView, over?: Partial<PanelModel>) => draw(fixtures.connectedTo(repository), over)
 const [first, second] = fixtures.queuedView.queue
@@ -172,12 +175,12 @@ test('the tests are shown when opened, without those a departure already shows',
   assert.ok(open.labels.includes('Hide') && open.text.includes('test_invoice_totals | Broken'))
   const both = { ...fixtures.failedView, tests: fixtures.backlogView.tests }
   assert.equal(count(drawView(both, { testsOpen: true }).text, 'test_login_timeout'), 1)
-  const only = { ...both, tests: { offersLoad: false, note: null, rows: fixtures.failedView.queue.flatMap(({ tests }) => tests) } }
+  const only = { ...both, tests: { note: null, rows: fixtures.failedView.queue.flatMap(({ tests }) => tests) } }
   assert.ok(drawView(only, { testsOpen: true }).text.includes('None besides those above.'))
 })
 
 test('loading tests says so, and a note stands in for tests that are not there', () => {
-  const loading = draw(fixtures.queued, { testsOpen: true, pending: new Set(['tests']) })
+  const loading = draw(fixtures.queued, { testsOpen: true, pending: new Set([JSON.stringify({ do: 'show-tests', repository: 'acme/api' })]) })
   assert.ok(loading.labels.includes('Loading…'))
   assert.match(draw(fixtures.featureAbsent, { testsOpen: true }).text, /Test Engine quarantine is not part of/)
 })
@@ -219,4 +222,28 @@ test('a refusal is shown once, at its subject, or at the top when that has gone'
 test('a branch name cannot put markup in the page', () => {
   const { markup } = drawView({ ...fixtures.queuedView, ready: [{ key: 'acme/api#1', number: 1, branch: '<img src=x onerror=alert(1)>' }] })
   assert.ok(!markup.includes('<img'))
+})
+
+test('what happens is spoken as it does, without its buttons', () => {
+  const failure = { title: 'The mergify CLI is not logged in.', remedy: 'Run `mergify auth login` in a terminal, then try again.', canRetry: true }
+  assert.equal(draw(fixtures.connecting({ means: 'cli', step: 'credential', failure: null })).spoken, 'Reading your CLI login')
+  assert.equal(draw(fixtures.connecting({ means: 'cli', step: 'account', failure: null })).spoken, 'Checking it with Mergify')
+  assert.equal(draw(fixtures.connecting({ means: 'cli', step: 'credential', failure })).spoken, 'The mergify CLI is not logged in. Run mergify auth login in a terminal, then try again.')
+  assert.equal(draw(fixtures.scanning).spoken, 'Looking through your repositories')
+  assert.equal(draw(fixtures.queued, { merged: 412 }).spoken, '#412 just merged')
+  assert.equal(draw(fixtures.queued).spoken, '')
+})
+
+test('two pull requests that failed on one test each have a row of their own, and a refusal shows at one', () => {
+  const twice = { ...fixtures.emptyView, placeholder: null, queue: [left, { ...left, key: 'acme/api#410', number: 410 }] }
+  const { markup, buttons } = drawView(twice)
+  const ids = [...markup.matchAll(/ id="([^"]*)"/g)].map(([, id]) => id)
+  assert.equal(new Set(ids).size, ids.length)
+  const press = buttons.find(({ label }) => label === 'Quarantine')?.press
+  assert.ok(press && 'subject' in press)
+  assert.equal(count(drawView(twice, { refusal: { subject: press.subject, message: 'No.' } }).markup, 'role="alert"'), 1)
+})
+
+test('only what is in the queue is counted there', () => {
+  assert.ok(drawView({ ...fixtures.queuedView, queue: [first, { ...second, kind: 'requested', progress: null }] }).text.includes('1 of yours in the queue'))
 })

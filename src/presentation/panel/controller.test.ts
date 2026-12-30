@@ -2,7 +2,7 @@ import { assert, test } from 'orca/testing'
 import * as fixtures from '../fixtures.ts'
 import type { Snapshot } from '../protocol.ts'
 import { createController, type Host } from './controller.ts'
-import { CONNECTION, INITIAL, type PanelModel, type Press, TESTS } from './model.ts'
+import { CONNECTION, INITIAL, type PanelModel, type Press } from './model.ts'
 
 const TOKEN = 'mut_test_0000'
 type Sent = { name: string; input: unknown; timeoutMs: number | undefined }
@@ -132,7 +132,7 @@ test('with no connection under way, opening the token field asks the worker noth
 test('showing the tests loads them, each time; hiding them asks nothing', async () => {
   const p = await open()
   const showing = p.controller.press({ do: 'show-tests', repository: 'acme/api' })
-  assert.deepEqual([p.model().testsOpen, p.model().pending.has(TESTS)], [true, true])
+  assert.deepEqual([p.model().testsOpen, p.model().pending.size], [true, 1])
   await showing
   await p.controller.press({ do: 'hide-tests' })
   assert.equal(p.model().testsOpen, false)
@@ -185,4 +185,20 @@ test('a pull request is opened as the first thing the press does; only a failure
     await p.controller.press(press)
     assert.deepEqual(p.model().refusal, { subject: 'acme/api#409', message: 'Orca could not open the pull request.' })
   }
+})
+
+test('a refusal that comes once another repository is on show is not told there', async () => {
+  let answer = (_: unknown) => {}
+  const p = await open(fixtures.queued, { 'queue.add': () => new Promise((resolve) => { answer = resolve }) })
+  const pressing = p.controller.press(queue418)
+  p.controller.show(fixtures.noQueue)
+  answer({ ok: false, message: 'Mergify cannot queue this pull request.' })
+  await pressing
+  assert.deepEqual([p.model().refusal, p.model().pending.size], [null, 0])
+})
+
+test('trying a token again that is no longer held asks for it, never for the CLI login', async () => {
+  const p = await open(stoppedAt(true))
+  await p.controller.press({ do: 'retry-connect' })
+  assert.deepEqual([p.model().pasting, p.sent.map(({ name }) => name)], [true, ['connection.abandon']])
 })
