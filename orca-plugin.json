@@ -15,8 +15,8 @@
       {
         "id": "mergify",
         "title": "Mergify",
-        "icon": "blocks",
-        "entry": "src/panel.tsx",
+        "icon": "branch",
+        "entry": "src/presentation/panel.tsx",
         "ui": "components"
       }
     ],
