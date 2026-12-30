@@ -118,6 +118,8 @@ export interface Notifier {
 export interface Clock {
   now(): number
 }
+/** The longest status bar text Orca shows. */
+export const STATUS_TEXT_LIMIT = 64
 export type StatusBarModel = { text: string; tone: 'neutral' | 'danger'; tooltip: string }
 export interface StatusBar {
   show(model: StatusBarModel): Promise<void>

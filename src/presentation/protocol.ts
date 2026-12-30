@@ -2,14 +2,53 @@
 export type ActionResult = { ok: true } | { ok: false; message: string }
 /** `agentStarted` is false when Orca made the workspace but could not start the agent in it. */
 export type FixState = { workspaceId: string; agentStarted: boolean } | null
-export type TestRow = { key: string; repository: string; testName: string; testId: string | null; verdict: string; quarantined: boolean; canQuarantine: boolean; canFix: boolean; fix: FixState }
+/** `verdict` is `health` and `impact` in words. */
+export type TestRow = {
+  key: string
+  repository: string
+  testName: string
+  testId: string | null
+  verdict: string
+  health: 'healthy' | 'flaky' | 'broken' | 'dormant'
+  impact: 'low' | 'medium' | 'high' | null
+  quarantined: boolean
+  canQuarantine: boolean
+  canFix: boolean
+  fix: FixState
+}
 export type CheckRow = { key: string; name: string; canFix: boolean; fix: FixState }
-export type QueueRow = { key: string; number: number; branch: string; url: string; projectId: string | null; kind: 'requested' | 'queued' | 'left'; summary: string; tests: TestRow[]; checks: CheckRow[] }
+/** `estimatedMergeAt` is in epoch milliseconds, and may have passed; `waitingFor` is the number of the pull request ahead. */
+export type QueueProgress = { position: number; checks: { passed: number; total: number } | null; estimatedMergeAt: number | null; waitingFor: number | null }
+/** `summary` is `progress`, which only a queued row has, or `reason`, why Mergify says a row left, in words. */
+export type QueueRow = {
+  key: string
+  number: number
+  branch: string
+  url: string
+  projectId: string | null
+  kind: 'requested' | 'queued' | 'left'
+  summary: string
+  progress: QueueProgress | null
+  reason: string | null
+  tests: TestRow[]
+  checks: CheckRow[]
+}
 export type ReadyRow = { key: string; number: number; branch: string }
-export type TestsSection = { repositories: string[]; selected: string | null; note: string | null; rows: TestRow[] }
+/** `offersLoad` until the tests have been loaded: they never are without a press. */
+export type TestsSection = { offersLoad: boolean; note: string | null; rows: TestRow[] }
+/** `placeholder` is what to say of a queue that has nothing to show; `tests` is null when there is no queue to go with them. */
+export type RepositoryView = {
+  name: string
+  queue: QueueRow[]
+  ready: ReadyRow[]
+  placeholder: 'loading' | 'nothing' | 'no-queue' | null
+  tests: TestsSection | null
+  unseenDepartures: number
+}
+/** `repository` is that of the focused workspace: 'none' without a GitHub repository in focus, 'unknown' until it is found. */
 export type Snapshot =
   | { status: 'disconnected'; notes: string[] }
-  | { status: 'connected'; queue: QueueRow[]; ready: ReadyRow[]; notes: string[]; unseenDepartures: number; tests: TestsSection }
+  | { status: 'connected'; notes: string[]; repository: RepositoryView | 'none' | 'unknown' }
 export type FixRequest =
   | { kind: 'test'; repository: string; testName: string; testId: string | null; projectId: string | null }
   | { kind: 'check'; pullRequest: string; checkName: string; projectId: string | null }

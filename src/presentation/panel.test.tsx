@@ -2,7 +2,7 @@ import { assert, type MockHost, type MockRequests, mockHost, mount, test } from 
 import { throwing, unavailable } from '../adapters/orca/mount.ts'
 import * as fixtures from './fixtures.ts'
 import * as panel from './panel.tsx'
-import type { QueueRow, Snapshot } from './protocol.ts'
+import type { QueueRow, RepositoryView, Snapshot } from './protocol.ts'
 
 const TOKEN = 'mut_test_0000'
 
@@ -177,6 +177,7 @@ test('a changed connection learnt from state.get takes the refusal away too', as
   await view.unmount()
 })
 
+const connectedTo = (view: RepositoryView, requests: MockRequests = {}) => connected(fixtures.connectedTo(view), requests)
 const connected = (snapshot: Snapshot, requests: MockRequests = {}) => mount(panel, { host: mockHost({ requests: { 'state.get': snapshot, ...requests } }) })
 
 type Sent = { name: string; input?: unknown; timeoutMs?: number }
@@ -192,18 +193,44 @@ function recording(...names: string[]): { calls: unknown[]; requests: MockReques
   return { calls, requests: Object.fromEntries(names.map((name) => [name, record(name)])) }
 }
 
-test('an empty connected panel says so once', async () => {
+test('an empty connected panel says so once, under the name of the repository', async () => {
   const view = await connected(fixtures.empty)
-  assert.equal(view.findAll({ type: 'EmptyState' }).length, 1)
-  assert.equal(view.find({ type: 'EmptyState' })?.label, 'No pull requests in local workspaces')
-  assert.equal(view.findAll({ type: 'Heading' }).length, 0)
+  assert.deepEqual(view.findAll({ type: 'EmptyState' }).map(({ label }) => label), ['Nothing queued or ready'])
+  assert.deepEqual(view.findAll({ type: 'Heading' }).map(({ text }) => text), ['acme/api'])
   assert.deepEqual([view.errors, view.refusals, view.warnings], [[], [], []])
   await view.unmount()
 })
 
-test('the queue section draws each row with its summary and its own controls', async () => {
+for (const [scenario, snapshot, title, headings] of [
+  ['a repository without a Mergify queue', fixtures.noQueue, 'No Mergify queue', ['acme/web']],
+  ['no GitHub repository in focus', fixtures.noRepository, 'No local GitHub repository in focus', []]
+] as const) {
+  test(`${scenario} is said in an empty state, with no warning and nothing to press`, async () => {
+    const view = await connected(snapshot)
+    assert.deepEqual(view.findAll({ type: 'EmptyState' }).map(({ label }) => label), [title])
+    assert.deepEqual(view.findAll({ type: 'Heading' }).map(({ text }) => text), headings)
+    assert.deepEqual([view.findAll({ type: 'Callout' }), view.findAll({ type: 'Button' })], [[], []])
+    assert.deepEqual([view.errors, view.refusals, view.warnings], [[], [], []])
+    await view.unmount()
+  })
+}
+
+test('until the repository is found and its queue read, a loading placeholder stands in, unless a note says why not', async () => {
+  const unread: RepositoryView = { ...fixtures.emptyView, placeholder: 'loading', tests: null }
+  const unknown: Snapshot = { status: 'connected', notes: [], repository: 'unknown' }
+  const noted: Snapshot = { ...unknown, notes: ['Orca is not answering; retrying.'] }
+  for (const [snapshot, loading] of [[fixtures.connectedTo(unread), 1], [unknown, 1], [noted, 0]] as const) {
+    const view = await connected(snapshot)
+    assert.equal(view.findAll({ type: 'Skeleton' }).length, loading)
+    assert.equal(view.find({ type: 'EmptyState' }), null)
+    await view.unmount()
+  }
+})
+
+test('the queue section draws each row with its summary and its own controls, naming the repository once', async () => {
   const view = await connected(fixtures.queued)
-  assert.deepEqual(view.findAll({ type: 'Heading' }).map((heading) => heading.text), ['Queue', 'Ready to queue', 'Flaky and broken tests'])
+  assert.deepEqual(view.findAll({ type: 'Heading' }).map((heading) => heading.text), ['acme/api', 'Queue', 'Ready to queue'])
+  assert.equal(view.findAll({ text: /acme\/api/, type: 'Text' }).length, 0)
   assert.ok(view.find({ text: /1st · CI 45\/67 · ~12 min/ }))
   assert.ok(view.find({ testId: 'dequeue:acme/api#412' }))
   assert.ok(view.find({ testId: 'queue:acme/api#418' }))
@@ -214,8 +241,8 @@ test('the queue section draws each row with its summary and its own controls', a
 
 test('a queued row offers Dequeue, one that left Requeue, Open PR and Dismiss, and a requested one nothing', async () => {
   const kinds = ['queued', 'requested', 'left'] as const
-  const queue = kinds.map((kind): QueueRow => ({ ...fixtures.queued.queue[0], key: kind, kind }))
-  const view = await connected({ ...fixtures.empty, queue })
+  const queue = kinds.map((kind): QueueRow => ({ ...fixtures.queuedView.queue[0], key: kind, kind }))
+  const view = await connectedTo({ ...fixtures.emptyView, queue, placeholder: null, tests: null })
   assert.deepEqual(view.findAll({ type: 'Button' }).map((button) => button.key), ['dequeue:queued', 'requeue:left', 'open-pr:left', 'dismiss:left'])
   await view.unmount()
 })
@@ -242,15 +269,27 @@ test('a refusal from Mergify is shown inline once and the rows stay as the worke
   await view.unmount()
 })
 
-test("each of the worker's notes is shown once", async () => {
-  const view = await connected({ ...fixtures.queued, notes: ['acme/api has no Mergify queue.'] })
-  assert.equal(view.findAll({ type: 'Callout', text: 'acme/api has no Mergify queue.' }).length, 1)
+test('the refusal of a press goes with the repository it was about', async () => {
+  const view = await connected(fixtures.queued, { 'queue.add': { ok: false, message: 'Mergify cannot queue this pull request.' } })
+  await view.press({ testId: 'queue:acme/api#418' })
+  await view.post('state.changed', fixtures.queued)
+  assert.ok(view.find({ type: 'Callout' }))
+  await view.post('state.changed', fixtures.noQueue)
+  assert.equal(view.find({ type: 'Callout' }), null)
+  await view.unmount()
+})
+
+test("the worker's notes share one callout, a line each", async () => {
+  const notes = ['Mergify is not answering; retrying.', 'The gh CLI is not logged in.']
+  const view = await connected({ status: 'connected', notes, repository: fixtures.queuedView })
+  assert.equal(view.findAll({ type: 'Callout' }).length, 1)
+  for (const text of notes) assert.equal(view.findAll({ type: 'Text', text }).length, 1)
   await view.unmount()
 })
 
 test('a note that says the same as the refusal of a press is shown once', async () => {
   const message = 'Orca cannot reach its secret storage.'
-  const view = await connected({ ...fixtures.queued, notes: [message, 'Not everything is shown.'] }, { 'queue.add': { ok: false, message } })
+  const view = await connected({ status: 'connected', notes: [message, 'Not everything is shown.'], repository: fixtures.queuedView }, { 'queue.add': { ok: false, message } })
   await view.press({ testId: 'queue:acme/api#418' })
   assert.deepEqual(view.findAll({ type: 'Callout' }).map((callout) => callout.text), [message, 'Not everything is shown.'])
   await view.unmount()
@@ -303,9 +342,9 @@ test('every press waits up to the host maximum for the worker', async () => {
 
 test('Fix with agent on a check names its pull request and the check', async () => {
   const key = 'check:acme/api#409:build / lint'
-  const queue: QueueRow[] = fixtures.failed.queue.map((row) => ({ ...row, checks: row.checks.map((check) => ({ ...check, canFix: true })) }))
+  const queue: QueueRow[] = fixtures.failedView.queue.map((row) => ({ ...row, checks: row.checks.map((check) => ({ ...check, canFix: true })) }))
   const { calls, requests } = recording('fix.dispatch')
-  const view = await connected({ ...fixtures.failed, queue }, requests)
+  const view = await connectedTo({ ...fixtures.failedView, queue }, requests)
   await view.press({ testId: `fix:${key}` })
   assert.deepEqual(calls, [['fix.dispatch', { kind: 'check', pullRequest: 'acme/api#409', checkName: 'build / lint', projectId: 'p-api' }]])
   await view.unmount()
@@ -348,19 +387,30 @@ test('Dismiss, Open workspace and Clear send their keys', async () => {
   ])
 })
 
-test('choosing a repository asks the worker to load its backlog', async () => {
+const SHOW_TESTS = 'Show flaky and broken tests'
+
+test('until they are loaded the tests are one button, which asks the worker for those of the repository', async () => {
   const { calls, requests } = recording('backlog.select')
   const view = await connected(fixtures.queued, requests)
-  assert.equal(view.find({ type: 'Select' })?.props.placeholder, 'Choose a repository')
-  await view.select({ type: 'Select' }, 'acme/api')
+  assert.equal(view.findAll({ text: /flaky and broken tests/i, type: 'Heading' }).length, 0)
+  await view.press({ text: SHOW_TESTS, type: 'Button' })
   assert.deepEqual(calls, [['backlog.select', { repository: 'acme/api' }]])
   await view.unmount()
 })
 
+test('tests that could not be loaded say why and can be asked for again', async () => {
+  const note = 'Mergify is not answering.'
+  const view = await connectedTo({ ...fixtures.queuedView, tests: { offersLoad: true, note, rows: [] } })
+  assert.equal(view.findAll({ type: 'Text', text: note }).length, 1)
+  assert.ok(view.find({ text: SHOW_TESTS, type: 'Button' }))
+  await view.unmount()
+})
+
 test('an agent that did not start is said so, with the workspace still to open or clear', async () => {
-  const { tests } = fixtures.backlog
+  const { tests } = fixtures.backlogView
+  assert.ok(tests)
   const rows = tests.rows.map((row) => (row.fix ? { ...row, fix: { ...row.fix, agentStarted: false } } : row))
-  const view = await connected({ ...fixtures.backlog, tests: { ...tests, rows } })
+  const view = await connectedTo({ ...fixtures.backlogView, tests: { ...tests, rows } })
   assert.equal(view.findAll({ text: 'agent did not start', type: 'Badge' }).length, 1)
   assert.equal(view.find({ text: 'agent working', type: 'Badge' }), null)
   assert.ok(view.find({ testId: 'open-ws:test:acme/api:test_login_timeout' }))
@@ -375,7 +425,8 @@ test('the backlog draws verdict, quarantine state and the agent at work, each on
   assert.ok(view.find({ testId: 'open-ws:test:acme/api:test_login_timeout' }))
   assert.equal(view.find({ testId: 'fix:test:acme/api:test_login_timeout' }), null)
   assert.ok(view.find({ testId: 'fix:test:acme/api:test_invoice_totals' }))
-  assert.equal(view.valueOf({ type: 'Select' }), 'acme/api')
+  assert.equal(view.findAll({ text: 'Flaky and broken tests', type: 'Heading' }).length, 1)
+  assert.equal(view.find({ text: SHOW_TESTS }), null)
   assert.deepEqual([view.errors, view.refusals, view.warnings], [[], [], []])
   await view.unmount()
 })

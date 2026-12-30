@@ -1,20 +1,21 @@
 import { assert, test } from 'orca/testing'
-import { type Notice, ok, type RefusalCode, refuse, type TrackedPullRequest } from '../application/ports.ts'
+import { type Notice, ok, type RefusalCode, refuse, STATUS_TEXT_LIMIT, type TrackedPullRequest } from '../application/ports.ts'
+import type { CurrentRepository } from '../application/current-repository.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
-import { dispatchLogin, flakyLogin, ref409, ref412, ref418, repo } from '../application/watch-harness.ts'
+import { dispatchLogin, flakyLogin, ref409, ref412, ref418, repo, webRepo } from '../application/watch-harness.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
-import { type ChecksProgress, parseRepositoryKey, type PullRequestState, pullRequestKey, type QueueStanding } from '../domain/queue.ts'
+import { type ChecksProgress, parseRepositoryKey, type PullRequestState, pullRequestKey, type QueueStanding, type RepositoryRef } from '../domain/queue.ts'
 import type { TestAvailability, TestVerdict } from '../domain/test-health.ts'
 import { describeRefusal, present, presentNotice, presentStatusBar, toActionResult } from './presenter.ts'
-import type { Snapshot } from './protocol.ts'
+import type { RepositoryView, Snapshot } from './protocol.ts'
 
 const now = Date.parse('2026-12-30T10:00:00Z')
 const BRANCHES: Record<number, string> = { 409: 'fix/login-timeout', 412: 'fix/cache-eviction', 415: 'feat/export-csv', 418: 'chore/bump-deps' }
 
-function row(number: number, standing: QueueStanding, prState: PullRequestState = 'open'): TrackedPullRequest {
+function row(number: number, standing: QueueStanding, prState: PullRequestState = 'open', repository: RepositoryRef = repo): TrackedPullRequest {
   return {
-    ref: { repository: repo, number },
+    ref: { repository, number },
     workspaceId: `identity:ws-${number}`,
     projectId: 'p-api',
     branch: BRANCHES[number] ?? `chore/task-${number}`,
@@ -31,9 +32,9 @@ const requested = (number: number) => row(number, { kind: 'requested', at: now -
 const open = (number: number) => row(number, { kind: 'not-queued' })
 const draft = (number: number) => row(number, { kind: 'not-queued' }, 'draft')
 
-function departed(number: number) {
+function departed(number: number, repository: RepositoryRef = repo) {
   const standing = { kind: 'left' as const, at: now - 60_000, checksFailed: true, reason: 'checks failed', batchId: null, failedChecks: ['ci / test'], seen: false }
-  return { ...row(number, standing), standing }
+  return { ...row(number, standing, 'open', repository), standing }
 }
 const left409 = departed(409)
 const left409b = departed(410)
@@ -53,10 +54,25 @@ function state({ rows = [], repositories = [repoStatus('acme/api', 'ok')], dispa
   return { connected: true, repositories, tracking: { pullRequests, lastSeenAt: {}, dispatches }, problems }
 }
 
-function shown(watch: WatchState, backlog: BacklogView | null = null): Extract<Snapshot, { status: 'connected' }> {
-  const snapshot = present({ watch, backlog, now })
+type Connected = Extract<Snapshot, { status: 'connected' }>
+
+function snapshotOf(watch: WatchState, { backlog = null, current = repo }: { backlog?: BacklogView | null; current?: CurrentRepository } = {}): Connected {
+  const snapshot = present({ watch, current, backlog, now })
   assert.ok(snapshot.status === 'connected')
   return snapshot
+}
+
+/** What is shown of `current`, which has to be a repository. */
+function shown(watch: WatchState, backlog: BacklogView | null = null, current: RepositoryRef = repo): RepositoryView {
+  const { repository } = snapshotOf(watch, { backlog, current })
+  assert.ok(typeof repository === 'object')
+  return repository
+}
+
+function testsOf(watch: WatchState, backlog: BacklogView | null = null) {
+  const { tests } = shown(watch, backlog)
+  assert.ok(tests)
+  return tests
 }
 
 function view(availability: TestAvailability, over: Partial<BacklogView> = {}): BacklogView {
@@ -64,7 +80,7 @@ function view(availability: TestAvailability, over: Partial<BacklogView> = {}): 
 }
 
 test('disconnected, the snapshot is that and why, if there is a reason', () => {
-  const disconnected = (problems: WatchState['problems']) => present({ watch: { ...state({ repositories: [], problems }), connected: false }, backlog: null, now })
+  const disconnected = (problems: WatchState['problems']) => present({ watch: { ...state({ repositories: [], problems }), connected: false }, current: undefined, backlog: null, now })
   assert.deepEqual(disconnected([]), { status: 'disconnected', notes: [] })
   assert.deepEqual(disconnected([{ code: 'credential-rejected', detail: null }]), { status: 'disconnected', notes: ['Mergify rejected the token.'] })
 })
@@ -77,6 +93,28 @@ test('queue rows read as in the design sketch, ordered by position, then request
     [420, 'requested', 'Queue requested'],
     [409, 'left', 'Left queue: checks failed']
   ])
+})
+
+test('beside its summary a row holds the facts it was made of', () => {
+  const inFlight = queued(412, 1, null, { passed: 45, total: 67 }, now + 60_000)
+  const { queue } = shown(state({ rows: [inFlight, queued(415, 2, 412, null, null), requested(420), departed(409), { ...left409b, standing: { ...left409b.standing, reason: null } }] }))
+  assert.deepEqual(queue.map((r) => [r.number, r.progress, r.reason]), [
+    [412, { position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: now + 60_000, waitingFor: null }, null],
+    [415, { position: 2, checks: null, estimatedMergeAt: null, waitingFor: 412 }, null],
+    [420, null, null],
+    [409, null, 'checks failed'],
+    [410, null, null]
+  ])
+})
+
+test('the reason a row holds is flattened but not cut', () => {
+  const reason = `The check \`ci / test\`\nfailed ${'r'.repeat(200)}`
+  assert.equal(shown(state({ rows: [{ ...left409, standing: { ...left409.standing, reason } }] })).queue[0].reason, `The check ci / test failed ${'r'.repeat(200)}`)
+})
+
+test('beside its verdict a test holds its health and impact', () => {
+  const { tests } = shown(state({ rows: [{ ...left409, failedTests: [flakyLogin, brokenInvoice] }] })).queue[0]
+  assert.deepEqual(tests.map(({ health, impact }) => [health, impact]), [['flaky', 'high'], ['broken', null]])
 })
 
 test('positions are ordinals, and an estimate in the past is left out', () => {
@@ -128,55 +166,89 @@ test('ready to queue lists open, unqueued pull requests only', () => {
   assert.deepEqual(s.ready, [{ key: 'acme/api#418', number: 418, branch: 'chore/bump-deps' }])
 })
 
-test('unseen departures are counted; repository and CLI problems become notes, each once', () => {
-  const s = shown(
-    state({
-      rows: [left409, { ...left409b, standing: { ...left409b.standing, seen: true } }],
-      repositories: [repoStatus('acme/web', 'no-queue'), repoStatus('acme/ops', 'inaccessible'), repoStatus('acme/api', 'failing')],
-      problems: [{ code: 'cli-missing', detail: null, program: 'gh' }]
-    })
-  )
-  assert.equal(s.unseenDepartures, 1)
-  assert.deepEqual(s.notes, [
-    'acme/web has no Mergify queue.',
-    'acme/ops is not accessible with this token.',
-    'Mergify is not answering for acme/api; retrying.',
-    'The gh CLI was not found, so pull requests cannot be matched to workspaces.'
-  ])
+test('only the focused repository is shown, under its name', () => {
+  const rows = [queued(412, 1, null, null, null), departed(409), row(77, { kind: 'queued', entry: { number: 77, position: 1, ahead: null, checks: null, estimatedMergeAt: null } }, 'open', webRepo), row(78, { kind: 'not-queued' }, 'open', webRepo)]
+  const watch = state({ rows, repositories: [repoStatus('acme/api', 'ok'), repoStatus('acme/web', 'ok')] })
+  const numbers = ({ name, queue, ready, unseenDepartures }: RepositoryView) => [name, queue.map((r) => r.number), ready.map((r) => r.number), unseenDepartures]
+  assert.deepEqual(numbers(shown(watch)), ['acme/api', [412, 409], [], 1])
+  assert.deepEqual(numbers(shown(watch, null, webRepo)), ['acme/web', [77], [78], 0])
 })
 
-test('a refusal a repository note already tells is not repeated, while one from gh is still shown', () => {
-  const s = shown(
-    state({
-      repositories: [repoStatus('acme/web', 'no-queue'), repoStatus('acme/ops', 'inaccessible'), repoStatus('acme/api', 'failing')],
-      problems: [
-        { code: 'no-merge-queue', detail: null },
-        { code: 'repository-inaccessible', detail: 'Not Found' },
-        { code: 'rate-limited', detail: null },
-        { code: 'unavailable', detail: null, program: 'gh' }
-      ]
-    })
-  )
-  assert.deepEqual(s.notes.slice(3), ['The gh CLI did not answer as expected.'])
+test('without a GitHub repository in focus, or while that is not known, no repository is shown', () => {
+  const watch = state({ rows: [left409] })
+  assert.deepEqual(snapshotOf(watch, { current: null }), { status: 'connected', notes: [], repository: 'none' })
+  assert.deepEqual(present({ watch, current: undefined, backlog: null, now }), { status: 'connected', notes: [], repository: 'unknown' })
+})
+
+test('a repository without a Mergify queue is no warning, and has neither pull requests to queue nor tests', () => {
+  const problems = [{ code: 'no-merge-queue', detail: null, repository: repo } as const]
+  const watch = state({ rows: [open(418)], repositories: [repoStatus('acme/api', 'no-queue')], problems })
+  const { placeholder, queue, ready, tests } = shown(watch, view('available'))
+  assert.deepEqual([snapshotOf(watch).notes, placeholder, queue, ready, tests], [[], 'no-queue', [], [], null])
+})
+
+test('a pull request that left stays on show though its repository has no Mergify queue any longer', () => {
+  const { placeholder, queue } = shown(state({ rows: [left409], repositories: [repoStatus('acme/api', 'no-queue')] }))
+  assert.deepEqual([placeholder, queue.map((r) => r.number)], ['no-queue', [409]])
+})
+
+test('nothing is said to be queued or ready only once the queue has been read', () => {
+  assert.equal(shown(state()).placeholder, 'nothing')
+  assert.equal(shown(state({ rows: [open(418)] })).placeholder, null)
+  const unread = state({ repositories: [] })
+  assert.deepEqual([shown(unread).placeholder, shown(unread).tests], ['loading', null])
+  assert.equal(shown({ ...unread, problems: [{ code: 'host-unavailable', detail: null }] }).placeholder, null)
+  for (const status of ['inaccessible', 'failing'] as const) assert.equal(shown(state({ repositories: [repoStatus('acme/api', status)] })).placeholder, null)
+})
+
+test('notes tell of the focused repository and of problems of none in particular, each once, never of another repository', () => {
+  const repositories = [repoStatus('acme/web', 'inaccessible'), repoStatus('acme/ops', 'no-queue'), repoStatus('acme/api', 'failing')]
+  const problems: WatchState['problems'] = [
+    { code: 'cli-missing', detail: null, program: 'gh' },
+    { code: 'repository-inaccessible', detail: 'Not Found', repository: webRepo },
+    { code: 'rate-limited', detail: null, repository: repo },
+    { code: 'configuration-invalid', detail: null, repository: webRepo }
+  ]
+  const watch = state({ repositories, problems })
+  const gh = 'The gh CLI was not found, so pull requests cannot be matched to workspaces.'
+  assert.deepEqual(snapshotOf(watch).notes, ['Mergify is not answering; retrying.', gh])
+  assert.deepEqual(snapshotOf(watch, { current: webRepo }).notes, ['This repository is not accessible with this token.', gh, 'The Mergify configuration of this repository is invalid.'])
+  assert.deepEqual(snapshotOf(watch, { current: null }).notes, [gh])
+})
+
+test('a refusal from gh is shown though the note of the focused repository has the same code', () => {
+  const watch = state({ repositories: [repoStatus('acme/api', 'failing')], problems: [{ code: 'unavailable', detail: null, program: 'gh' }] })
+  assert.deepEqual(snapshotOf(watch).notes, ['Mergify is not answering; retrying.', 'The gh CLI did not answer as expected.'])
 })
 
 test('a host that does not answer is a note, and what is held stays on show', () => {
-  const s = shown(state({ rows: [left409], problems: [{ code: 'host-unavailable', detail: null }] }))
-  assert.deepEqual([s.notes, s.queue.length], [['Orca is not answering; retrying.'], 1])
+  const watch = state({ rows: [left409], problems: [{ code: 'host-unavailable', detail: null }] })
+  assert.deepEqual([snapshotOf(watch).notes, shown(watch).queue.length], [['Orca is not answering; retrying.'], 1])
 })
 
-test('the tests section offers every covered repository and shows the selected backlog', () => {
-  const s = shown(state(), view('available', { tests: [flakyLogin, brokenInvoice], truncated: true }))
-  assert.deepEqual([s.tests.repositories, s.tests.selected, s.tests.note], [['acme/api'], 'acme/api', 'Not all tests are shown.'])
-  assert.deepEqual(s.tests.rows.map((t) => [t.key, t.verdict, t.canQuarantine, t.canFix]), [
+const NOT_LOADED = { offersLoad: true, note: null, rows: [] }
+
+test('the tests are offered until they are loaded, and one held for another repository is not shown', () => {
+  assert.deepEqual(testsOf(state()), NOT_LOADED)
+  assert.deepEqual(testsOf(state(), view('available', { repository: webRepo, tests: [flakyLogin] })), NOT_LOADED)
+})
+
+test('the backlog held for the focused repository is shown', () => {
+  const tests = testsOf(state(), view('available', { tests: [flakyLogin, brokenInvoice], truncated: true }))
+  assert.deepEqual([tests.offersLoad, tests.note], [false, 'Not all tests are shown.'])
+  assert.deepEqual(tests.rows.map((t) => [t.key, t.verdict, t.canQuarantine, t.canFix]), [
     ['test:acme/api:test_login_timeout', 'flaky · high impact', true, true],
     ['test:acme/api:test_invoice_totals', 'broken', true, true]
   ])
 })
 
-test('a backlog that could not be loaded says why', () => {
-  const s = shown(state(), view('available', { problem: { code: 'rate-limited', detail: null } }))
-  assert.equal(s.tests.note, describeRefusal({ code: 'rate-limited', detail: null }))
+test('a backlog without tests says so', () => {
+  assert.deepEqual(testsOf(state(), view('available')), { offersLoad: false, note: 'None found.', rows: [] })
+})
+
+test('a backlog that could not be loaded says why, and is offered again', () => {
+  const problem = { code: 'rate-limited', detail: null } as const
+  assert.deepEqual(testsOf(state(), view('available', { problem })), { ...NOT_LOADED, note: describeRefusal(problem) })
 })
 
 for (const [availability, note] of [
@@ -185,49 +257,78 @@ for (const [availability, note] of [
   ['branch-not-tracked', "Mergify does not track tests on this repository's default branch."]
 ] as const) {
   test(`${availability} replaces the rows with one note`, () => {
-    const s = shown(state(), view(availability))
-    assert.deepEqual([s.tests.rows, s.tests.note], [[], note])
+    assert.deepEqual(testsOf(state(), view(availability)), { offersLoad: false, note, rows: [] })
   })
 }
 
-test("a 402 also hides Quarantine on that repository's failed rows", () => {
-  const s = shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }] }), view('quarantine-not-in-plan'))
-  assert.equal(s.queue[0].tests[0].canQuarantine, false)
+test("a 402 also hides Quarantine on that repository's failed rows, and on no other's", () => {
+  const canQuarantine = (repository: RepositoryRef) => shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }] }), view('quarantine-not-in-plan', { repository })).queue[0].tests[0].canQuarantine
+  assert.deepEqual([canQuarantine(repo), canQuarantine(webRepo)], [false, true])
 })
 
-test("a problem the selected repository's note already tells is not said again in the tests section", () => {
+test("a backlog's problem that a note already tells is not said again", () => {
   const told = [
-    ['no-queue', 'no-merge-queue'],
     ['inaccessible', 'repository-inaccessible'],
     ['failing', 'rate-limited'],
     ['failing', 'unavailable']
   ] as const
   for (const [status, code] of told) {
-    const s = shown(state({ repositories: [repoStatus('acme/api', status)] }), view('available', { problem: { code, detail: null } }))
-    assert.equal(s.tests.note, null)
+    const tests = testsOf(state({ repositories: [repoStatus('acme/api', status)] }), view('available', { problem: { code, detail: null } }))
+    assert.deepEqual(tests, NOT_LOADED)
   }
-})
-
-test("another repository's note, or one that tells something else, leaves the backlog's problem in place", () => {
-  const problem = { code: 'repository-inaccessible', detail: null } as const
-  const s = shown(state({ repositories: [repoStatus('acme/ops', 'inaccessible'), repoStatus('acme/api', 'failing')] }), view('available', { problem }))
-  assert.equal(s.tests.note, describeRefusal(problem))
-})
-
-test("a backlog's problem that the notes already tell in the same words is not repeated", () => {
   const problem = { code: 'secrets-unavailable', detail: null } as const
-  const s = shown(state({ problems: [problem] }), view('available', { problem }))
-  assert.deepEqual([s.notes, s.tests.note], [[describeRefusal(problem)], null])
+  assert.deepEqual(testsOf(state({ problems: [problem] }), view('available', { problem })), NOT_LOADED)
 })
 
-test('the status bar: disconnected, idle, queued, and a departure not yet seen', () => {
-  const bar = (watch: WatchState) => presentStatusBar({ watch, backlog: null, now })
+test("another repository's trouble, or a note that tells something else, leaves the backlog's problem in place", () => {
+  const problem = { code: 'repository-inaccessible', detail: null } as const
+  const watch = state({ repositories: [repoStatus('acme/ops', 'inaccessible'), repoStatus('acme/api', 'failing')] })
+  assert.equal(testsOf(watch, view('available', { problem })).note, describeRefusal(problem))
+})
+
+const bar = (watch: WatchState, current: CurrentRepository = repo) => presentStatusBar({ watch, current, backlog: null, now })
+const TOOLTIP = 'Mergify: press to refresh'
+
+test('the status bar shows the queue of the focused repository', () => {
+  const inWeb = row(77, { kind: 'queued', entry: { number: 77, position: 3, ahead: null, checks: null, estimatedMergeAt: null } }, 'open', webRepo)
+  const watch = state({ rows: [queued(415, 2, 412, null, null), queued(412, 1, null, null, null), inWeb] })
+  assert.deepEqual(bar(watch), { text: 'Queue 2 · #412 1st', tone: 'neutral', tooltip: TOOLTIP })
+  assert.equal(bar(watch, webRepo).text, 'Queue 1 · #77 3rd')
+  assert.equal(bar(state()).text, 'Queue 0')
+})
+
+test('the status bar says when there is no queue to show, and claims nothing of one that was not read', () => {
   assert.deepEqual(bar({ ...state(), connected: false }), { text: 'Not connected', tone: 'neutral', tooltip: 'Mergify: open the panel to connect' })
-  assert.deepEqual(bar(state()), { text: 'Queue 0', tone: 'neutral', tooltip: 'Mergify: press to refresh' })
-  assert.deepEqual(bar(state({ rows: [queued(415, 2, 412, null, null), queued(412, 1, null, null, null)] })), { text: 'Queue 2 · #412 1st', tone: 'neutral', tooltip: 'Mergify: press to refresh' })
-  assert.deepEqual(bar(state({ rows: [left409] })), { text: '#409 left the queue', tone: 'danger', tooltip: 'Mergify: press to refresh' })
-  assert.equal(bar(state({ rows: [left409, left409b] })).text, '2 left the queue')
+  assert.equal(bar(state(), null).text, 'No queue')
+  assert.equal(bar(state({ repositories: [repoStatus('acme/api', 'no-queue')] })).text, 'No queue')
+  assert.equal(presentStatusBar({ watch: state(), current: undefined, backlog: null, now }).text, 'Mergify')
+  assert.equal(bar(state({ repositories: [] })).text, 'Mergify')
+  assert.equal(bar(state({ repositories: [repoStatus('acme/api', 'failing')] })).text, 'Mergify')
+})
+
+test('an unseen departure comes first in the status bar, with its repository when that is not the focused one', () => {
+  const queuedToo = queued(412, 1, null, null, null)
+  assert.deepEqual(bar(state({ rows: [queuedToo, left409] })), { text: '#409 left the queue', tone: 'danger', tooltip: TOOLTIP })
+  assert.equal(bar(state({ rows: [queuedToo, left409] }), webRepo).text, 'api#409 left the queue')
+  assert.equal(bar(state({ rows: [left409] }), null).text, 'api#409 left the queue')
   assert.equal(bar(state({ rows: [{ ...left409, standing: { ...left409.standing, seen: true } }] })).tone, 'neutral')
+})
+
+test('several departures are counted, with their repositories unless all are of the focused one', () => {
+  const rows = [left409, left409b]
+  assert.equal(bar(state({ rows })).text, '2 left the queue')
+  assert.equal(bar(state({ rows }), webRepo).text, '2 left the queue: api')
+  assert.equal(bar(state({ rows: [...rows, departed(77, webRepo)] })).text, '3 left the queue: api, web')
+})
+
+test('a long repository name is cut so that the status bar still says what happened', () => {
+  const long = { owner: 'acme', name: 'r'.repeat(100) }
+  const one = bar(state({ rows: [departed(409, long)] })).text
+  assert.equal(one.length, STATUS_TEXT_LIMIT)
+  assert.ok(one.endsWith('r…#409 left the queue'))
+  const several = bar(state({ rows: [departed(409, long), departed(410, long)] })).text
+  assert.equal(several.length, STATUS_TEXT_LIMIT)
+  assert.ok(several.startsWith('2 left the queue: r') && several.endsWith('…'))
 })
 
 test('notices', () => {

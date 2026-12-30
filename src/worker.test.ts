@@ -6,9 +6,9 @@ import { type FakeRoute, type FetchCall, fakeFetch } from './adapters/fake-fetch
 import type { FetchLike } from './adapters/mergify-http.ts'
 import { unavailable, workspaceRow } from './adapters/orca/mount.ts'
 import type { RefusalCode, TrackingState } from './application/ports.ts'
-import { stored409Left, stored409LeftWithFlakyLogin } from './application/watch-harness.ts'
+import { stored409Left, stored409LeftWithFlakyLogin, webProject, webRepo } from './application/watch-harness.ts'
 import { describeRefusal } from './presentation/presenter.ts'
-import type { Snapshot } from './presentation/protocol.ts'
+import type { RepositoryView, Snapshot } from './presentation/protocol.ts'
 import * as main from './worker.ts'
 
 const TOKEN = 'mut_test_0000'
@@ -17,10 +17,14 @@ const POLL_IDLE_MS = 300_000
 
 const BRANCHES: Record<string, number> = { 'fix/cache-eviction': 412, 'chore/bump-deps': 418, 'fix/login-timeout': 409 }
 
+/** Of another repository, which has no Mergify queue. */
+const WEB_WORKSPACE = { ...workspaceRow({ id: 'identity:ws-web', name: 'web-cart', branch: 'feat/cart' }), projectId: webProject.id }
+
 const WORKSPACES = [
   workspaceRow({ id: 'identity:ws-412', name: 'api-cache', branch: 'fix/cache-eviction' }),
   workspaceRow({ id: 'identity:ws-418', name: 'api-deps', branch: 'chore/bump-deps' }),
-  workspaceRow({ id: 'identity:ws-409', name: 'api-timeout', branch: 'fix/login-timeout' })
+  workspaceRow({ id: 'identity:ws-409', name: 'api-timeout', branch: 'fix/login-timeout' }),
+  WEB_WORKSPACE
 ]
 
 const FLAKY_LOGIN = { test_id: 't-1', test_name: 'test_login_timeout', state: null, health_status: 'flaky', failed_executions_impact: 'high' }
@@ -70,6 +74,7 @@ function routes({ queued = [412], statusAnswers = 200, userAnswers = 200 }: Boot
   return [
     ['GET', '/user', { status: userAnswers, body: { login: 'octo-dev' } }],
     ['GET', '/repos/acme/api/merge-queue/status', { status: statusAnswers, body: { batches: [batch], waiting_pull_requests: [] } }],
+    ['GET', '/repos/acme/web/merge-queue/status', { status: 404, body: {} }],
     ['GET', '/repos/acme/api/logs', { status: 200, body: { events: [] } }],
     ['POST', '/repos/acme/api/merge-queue/pull/', { status: 202 }],
     ['GET', '/ci/acme/repositories/api/search/tests', { status: 200, body: { tests: [FLAKY_LOGIN] } }],
@@ -79,13 +84,19 @@ function routes({ queued = [412], statusAnswers = 200, userAnswers = 200 }: Boot
 
 const hangingFetch = (): FetchLike & { calls: FetchCall[] } => Object.assign(() => new Promise<never>(() => {}), { calls: [] })
 
-const commandLine: ExecScript = (file, args) => {
+const commandLine: ExecScript = (file, args, { cwd }) => {
   if (file === 'mergify') return answered(`${TOKEN}\n`)
-  if (args[0] === 'repo') return answered({ nameWithOwner: 'acme/api', defaultBranchRef: { name: 'main' } })
+  if (args[0] === 'repo') return answered({ nameWithOwner: cwd === webProject.path ? 'acme/web' : 'acme/api', defaultBranchRef: { name: 'main' } })
   const branch = args.at(-1) ?? ''
   const number = BRANCHES[branch]
   if (number === undefined) return { exitCode: 1, stdout: '', stderr: 'no pull requests found' }
   return answered({ number, state: 'OPEN', isDraft: false, headRefName: branch, url: `https://github.com/acme/api/pull/${number}` })
+}
+
+/** What Orca says of the focused workspace. */
+function contextOf(id: string | null) {
+  const row = WORKSPACES.find((workspace) => workspace.id === id)
+  return row ? { workspaceId: row.id, branch: row.branch ?? '', displayName: row.name, terminals: [] } : null
 }
 
 async function boot(over: Boot = {}) {
@@ -93,15 +104,14 @@ async function boot(over: Boot = {}) {
   const clock = manualClock()
   const fetch = over.hangFetch ? hangingFetch() : fakeFetch(routes(over))
   const exec = fakeExec(commandLine)
-  const row = WORKSPACES.find(({ id }) => id === focused)
   const host = mockHost({
     secrets,
     storage,
     settings,
     results: {
       'workspace.list': { workspaces: WORKSPACES, truncated: false },
-      'project.list': { projects: [{ id: 'p-api', name: 'api', kind: 'git', hostId: 'local', path: '/work/api' }], truncated: false },
-      'workspace.readContext': row ? { workspaceId: row.id, branch: row.branch, displayName: row.name, terminals: [] } : null,
+      'project.list': { projects: [{ id: 'p-api', name: 'api', kind: 'git', hostId: 'local', path: '/work/api' }, { ...webProject, name: 'web', kind: 'git', hostId: 'local' }], truncated: false },
+      'workspace.readContext': contextOf(focused),
       'workspace.create': { workspaceId: 'identity:ws-fix' },
       'workspace.open': { opened: true },
       ...results
@@ -118,9 +128,14 @@ async function boot(over: Boot = {}) {
       await new Promise((resolve) => setImmediate(resolve))
     }
   }
+  async function focus(id: string | null): Promise<void> {
+    host.respond('workspace.readContext', contextOf(id))
+    await worker.emit('workspace.changed', { context: contextOf(id) })
+    await settle()
+  }
   const barUpdates = () => host.callsOf('statusBar.update') as { id: string; text: string; tone: string; tooltip: string }[]
   const notifications = () => host.callsOf('notifications.show') as { title: string; body?: string }[]
-  return { worker, host, fetch, exec, clock, settle, barUpdates, notifications }
+  return { worker, host, fetch, exec, clock, settle, focus, barUpdates, notifications }
 }
 
 /** The last snapshot posted to the panel; fails the test when it is not a connected one. */
@@ -129,6 +144,15 @@ function lastConnected({ worker }: Awaited<ReturnType<typeof boot>>): Extract<Sn
   assert.ok(payload?.status === 'connected')
   return payload
 }
+
+/** The repository on show in a connected snapshot. */
+function viewIn(snapshot: Snapshot | undefined): RepositoryView {
+  assert.ok(snapshot?.status === 'connected' && typeof snapshot.repository === 'object')
+  return snapshot.repository
+}
+
+/** The repository on show in the last snapshot posted. */
+const lastShown = (b: Awaited<ReturnType<typeof boot>>): RepositoryView => viewIn(lastConnected(b))
 
 const refused = (code: RefusalCode) => ({ ok: false, message: describeRefusal({ code, detail: null }) })
 
@@ -181,11 +205,11 @@ test('state.get still answers when what was tracked cannot be read', async () =>
 
 test('a token that cannot be read shows what is stored with the reason, not the way to connect, and is tried again', async () => {
   const b = await boot({ storage: { tracking: stored409Left }, results: { 'secrets.get': unavailable } })
+  await b.settle()
   const shown = await b.worker.request('state.get')
   assert.ok(shown.status === 'connected')
-  assert.deepEqual([shown.queue.map(({ number }) => number), shown.notes], [[409], ['Orca cannot reach its secret storage.']])
-  await b.settle()
-  assert.deepEqual(lastConnected(b).queue.map(({ number }) => number), [409])
+  assert.deepEqual([viewIn(shown).queue.map(({ number }) => number), shown.notes], [[409], ['Orca cannot reach its secret storage.']])
+  assert.deepEqual(lastShown(b).queue.map(({ number }) => number), [409])
   assert.equal(b.clock.scheduled.at(-1)?.delayMs, 60_000)
   assert.equal(b.fetch.calls.length, 0)
   await b.worker.deactivate()
@@ -201,7 +225,7 @@ test('a token that cannot be read back right after connecting or disconnecting d
   assert.deepEqual(lastConnected(b).notes, notes)
   read = () => ({ value: TOKEN })
   await b.worker.command('refresh')
-  assert.deepEqual(lastConnected(b).queue.map(({ number }) => number), [412])
+  assert.deepEqual(lastShown(b).queue.map(({ number }) => number), [412])
   read = unavailable
   await b.worker.command('disconnect')
   assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes })
@@ -324,23 +348,69 @@ test('a dismissed departure whose workspace is gone is nowhere in the next post,
   await b.settle()
   const timers = b.clock.scheduled.length
   assert.deepEqual(await b.worker.request('departure.dismiss', { pullRequest: 'acme/api#409' }), { ok: true })
-  const { queue, ready } = lastConnected(b)
+  const { queue, ready } = lastShown(b)
   assert.deepEqual([queue, ready].map((rows) => rows.map(({ number }) => number)), [[412], [418]])
   assert.equal(b.clock.scheduled.length, timers + 1)
   assert.equal(b.clock.cancelled, timers)
   await b.worker.deactivate()
 })
 
-test('a selected backlog is posted once it has loaded, and is forgotten on disconnect', async () => {
+test('the backlog of the repository on show is posted once it has loaded, comes back with that repository, and is forgotten on disconnect', async () => {
   const b = await boot()
   await b.settle()
-  const tests = () => lastConnected(b).tests
-  assert.equal(tests().selected, null)
+  const tests = () => lastShown(b).tests
+  const notLoaded = { offersLoad: true, note: null, rows: [] }
+  assert.deepEqual(tests(), notLoaded)
   assert.deepEqual(await b.worker.request('backlog.select', { repository: 'acme/api' }), { ok: true })
-  assert.deepEqual([tests().selected, tests().rows.map(({ testName }) => testName)], ['acme/api', ['test_login_timeout']])
+  const loaded = tests()
+  assert.deepEqual([loaded?.offersLoad, loaded?.rows.map(({ testName }) => testName)], [false, ['test_login_timeout']])
+  await b.focus(WEB_WORKSPACE.id)
+  await b.focus('identity:ws-412')
+  assert.deepEqual(tests(), loaded)
   await b.worker.command('disconnect')
   await b.worker.request('connection.saveToken', { token: TOKEN })
-  assert.equal(tests().selected, null)
+  await b.settle()
+  assert.deepEqual(tests(), notLoaded)
+  await b.worker.deactivate()
+})
+
+test('focusing a workspace of another repository shows that one from what is held: nothing is asked of Mergify or gh', async () => {
+  const b = await boot()
+  await b.settle()
+  assert.deepEqual([lastShown(b).name, lastShown(b).queue.map(({ number }) => number)], ['acme/api', [412]])
+  const asked = () => [b.fetch.calls.length, b.exec.calls.length, b.clock.scheduled.length]
+  const before = asked()
+  await b.focus(WEB_WORKSPACE.id)
+  assert.deepEqual([lastShown(b).name, lastShown(b).placeholder, lastConnected(b).notes], ['acme/web', 'no-queue', []])
+  assert.equal(b.barUpdates().at(-1)?.text, 'No queue')
+  await b.focus(null)
+  assert.equal(lastConnected(b).repository, 'none')
+  await b.focus('identity:ws-412')
+  assert.equal(lastShown(b).name, 'acme/api')
+  assert.deepEqual(asked(), before)
+  await b.worker.deactivate()
+})
+
+test('state.get leaves the departure of a repository that is not on show unseen', async () => {
+  const b = await boot({ storage: { tracking: stored409Left }, focused: WEB_WORKSPACE.id })
+  await b.settle()
+  assert.equal(viewIn(await b.worker.request('state.get')).name, `${webRepo.owner}/${webRepo.name}`)
+  assert.deepEqual([b.barUpdates().at(-1)?.text, b.barUpdates().at(-1)?.tone], ['api#409 left the queue', 'danger'])
+  await b.focus('identity:ws-409')
+  assert.equal(b.barUpdates().at(-1)?.text, '#409 left the queue')
+  await b.worker.request('state.get')
+  assert.equal(b.barUpdates().at(-1)?.tone, 'neutral')
+  await b.worker.deactivate()
+})
+
+test('a repository that could not be looked up when it was focused is looked up again by the next refresh, even one that fails', async () => {
+  const b = await boot({ results: { 'workspace.readContext': unavailable, 'storage.get': unavailable } })
+  await b.settle()
+  assert.equal(lastConnected(b).repository, 'unknown')
+  b.host.respond('workspace.readContext', contextOf('identity:ws-418'))
+  b.clock.scheduled.at(-1)?.run()
+  await b.settle()
+  assert.equal(lastShown(b).name, 'acme/api')
   await b.worker.deactivate()
 })
 

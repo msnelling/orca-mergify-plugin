@@ -30,7 +30,6 @@ import {
   type PullRequestLocator,
   type QueueReading,
   type Refusal,
-  type RefusalCode,
   refuse,
   type Result,
   type TestHealth,
@@ -44,8 +43,10 @@ import { isEmptyState } from './test-backlog.ts'
 export type RepositoryStatus = 'ok' | 'no-queue' | 'inaccessible' | 'failing'
 /** A repository, how reading it last went (`refusal` is why it failed), and when to read it again. */
 export type WatchedRepository = { ref: RepositoryRef; status: RepositoryStatus; dueAt: number; failures: number; refusal: Refusal | null }
+/** Without a `repository`, the problem is of none in particular. */
+export type Problem = Refusal & { repository?: RepositoryRef }
 /** While disconnected, `problems` says why, if there is a reason. */
-export type WatchState = { connected: boolean; repositories: WatchedRepository[]; tracking: TrackingState; problems: Refusal[] }
+export type WatchState = { connected: boolean; repositories: WatchedRepository[]; tracking: TrackingState; problems: Problem[] }
 export type QueueWatch = {
   /**
    * Reads the credentials and the stored tracking: no network, no CLI. Tracking that cannot be read
@@ -64,7 +65,8 @@ export type QueueWatch = {
    * rejected, is held any longer. The refresh that has to follow tells subscribers.
    */
   accountChanged(connected: boolean): void
-  markSeen(): Promise<void>
+  /** Marks this repository's departures as seen. */
+  markSeen(repository: RepositoryRef): Promise<void>
   /** Removes a row that left the queue, then refreshes, as its branch may still be checked out. Refused when nothing is tracked under the key. */
   dismiss(key: string): Promise<Result<void>>
   nextDelayMs(): number
@@ -72,8 +74,8 @@ export type QueueWatch = {
 }
 
 type Rows = TrackingState['pullRequests']
-/** The first refusal of each code, so a failure shared by many lookups is reported once. */
-type Problems = Map<RefusalCode, Refusal>
+/** By repository and code, the first refusal of each, so a failure shared by many lookups is reported once. */
+type Problems = Map<string, Problem>
 /** Null is a path that is not a GitHub repository; undefined, one whose lookup was refused. */
 type RepositoriesByPath = Map<string, LocatedRepository | null | undefined>
 /** By workspace id, the checked-out branch whose pull request could not be looked up. */
@@ -110,8 +112,16 @@ const MIN_SCHEDULE_DELAY_MS = 1_000
 
 const DISCONNECTED: WatchState = { connected: false, repositories: [], tracking: EMPTY_TRACKING, problems: [] }
 
-function record(refusal: Refusal, problems: Problems): void {
-  if (!problems.has(refusal.code)) problems.set(refusal.code, refusal)
+function record(refusal: Refusal, problems: Problems, repository?: RepositoryRef): void {
+  const key = `${repository ? repositoryKey(repository) : ''}:${refusal.code}`
+  if (!problems.has(key)) problems.set(key, repository ? { ...refusal, repository } : refusal)
+}
+
+/** Why no answer of the run can be trusted, whichever repository Mergify was asked about when the token failed. */
+function tokenRefusalIn(problems: Problems): Result<never> | null {
+  const codes = new Set([...problems.values()].map(({ code }) => code))
+  const code = (['credential-rejected', 'secrets-unavailable'] as const).find((candidate) => codes.has(candidate))
+  return code ? refuse(code) : null
 }
 
 /** Whether the path is known to hold the repository with this key. */
@@ -312,14 +322,14 @@ export function createQueueWatch(deps: {
     for (const [key, repository] of covered) {
       const last = previous.get(key)
       if (last && !isDue(last, named.has(key), clock.now())) {
-        if (last.refusal) record(last.refusal, problems)
+        if (last.refusal) record(last.refusal, problems, repository)
         continue
       }
       const readAt = clock.now()
       const result = await mergeQueue.read(repository)
       if (!result.ok) {
         asked.set(key, result.refusal)
-        record(result.refusal, problems)
+        record(result.refusal, problems, repository)
         continue
       }
       asked.set(key, null)
@@ -376,7 +386,7 @@ export function createQueueWatch(deps: {
       const found = await lookUpFailedTests(ref.repository, standing.batchId)
       if (found.ok) return found.value
       const { code } = found.refusal
-      if (!isEmptyState(code)) record(found.refusal, problems)
+      if (!isEmptyState(code)) record(found.refusal, problems, ref.repository)
       // Only these can pass: any other refusal would be given again, and would withhold the check fix for good.
       return code === 'unavailable' || code === 'rate-limited' ? null : []
     }
@@ -400,7 +410,7 @@ export function createQueueWatch(deps: {
         } else {
           departures = null
           resolution.departureRefusals.set(key, result.refusal)
-          record(result.refusal, problems)
+          record(result.refusal, problems, repository)
         }
       }
       const resolved: Rows = {}
@@ -460,8 +470,8 @@ export function createQueueWatch(deps: {
     const stored = await credentials.token()
     if (!stored.ok) return stored
     if (stored.value !== token) return ok(undefined)
-    const tokenRefusal = problems.get('credential-rejected') ?? problems.get('secrets-unavailable')
-    if (tokenRefusal) return { ok: false, refusal: tokenRefusal }
+    const tokenRefusal = tokenRefusalIn(problems)
+    if (tokenRefusal) return tokenRefusal
     let notices: Notice[] = []
     const tracking = await store.update((latest) => {
       const applied = applyRefresh(loaded, latest, { ...resolution, listedWorkspaces })
@@ -589,8 +599,12 @@ export function createQueueWatch(deps: {
       const due = current.repositories.filter(isPolled).map(({ dueAt }) => dueAt)
       return Math.max(MIN_SCHEDULE_DELAY_MS, due.length === 0 ? intervals.idleMs : Math.min(...due) - clock.now())
     },
-    markSeen: async () => {
-      await changeRows((_, row) => (row.standing.kind === 'left' && !row.standing.seen ? { ...row, standing: { ...row.standing, seen: true } } : row))
+    markSeen: async (repository) => {
+      const shown = repositoryKey(repository)
+      await changeRows((_, row) => {
+        const { ref, standing } = row
+        return standing.kind === 'left' && !standing.seen && repositoryKey(ref.repository) === shown ? { ...row, standing: { ...standing, seen: true } } : row
+      })
     },
     dismiss: async (dismissed) => {
       const { changed, tracking } = await changeRows((key, row) => (key === dismissed && row.standing.kind === 'left' ? null : row))

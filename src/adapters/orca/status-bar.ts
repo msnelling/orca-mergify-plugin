@@ -1,10 +1,9 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { StatusBar } from '../../application/ports.ts'
+import { STATUS_TEXT_LIMIT, type StatusBar } from '../../application/ports.ts'
 
 const ITEM_ID = 'queue'
 
-/** The longest text and tooltip the host accepts. */
-const TEXT_LIMIT = 64
+/** The longest tooltip the host accepts. */
 const TOOLTIP_LIMIT = 256
 
 export function createStatusBar(orca: OrcaWorkerApi): StatusBar {
@@ -12,7 +11,7 @@ export function createStatusBar(orca: OrcaWorkerApi): StatusBar {
 
   return {
     show: async ({ text, tone, tooltip }) => {
-      const update = { id: ITEM_ID, text: text.slice(0, TEXT_LIMIT), tone, tooltip: tooltip.slice(0, TOOLTIP_LIMIT) }
+      const update = { id: ITEM_ID, text: text.slice(0, STATUS_TEXT_LIMIT), tone, tooltip: tooltip.slice(0, TOOLTIP_LIMIT) }
       const sending = JSON.stringify(update)
       if (sending === shown) return
       shown = sending

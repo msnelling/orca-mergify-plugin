@@ -1,12 +1,13 @@
-import type { Notice, Refusal, RefusalCode, Result, StatusBarModel, TrackedPullRequest } from '../application/ports.ts'
+import type { CurrentRepository } from '../application/current-repository.ts'
+import { type Notice, type Refusal, type RefusalCode, type Result, STATUS_TEXT_LIMIT, type StatusBarModel, type TrackedPullRequest } from '../application/ports.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
 import type { RepositoryStatus, WatchState } from '../application/watch-queue.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
 import { hasStay, isReadyToQueue, pullRequestKey, type QueueEntry, type QueueStanding, type QueueStay, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { offersCheckFix, offersFix, offersQuarantine, type RowContext, type TestVerdict } from '../domain/test-health.ts'
-import type { ActionResult, CheckRow, FixState, QueueRow, ReadyRow, Snapshot, TestRow, TestsSection } from './protocol.ts'
+import type { ActionResult, CheckRow, FixState, QueueProgress, QueueRow, ReadyRow, RepositoryView, Snapshot, TestRow, TestsSection } from './protocol.ts'
 
-export type PresenterInput = { watch: WatchState; backlog: BacklogView | null; now: number }
+export type PresenterInput = { watch: WatchState; current: CurrentRepository; backlog: BacklogView | null; now: number }
 
 type Left = Extract<QueueStanding, { kind: 'left' }>
 type ShownRow = TrackedPullRequest & { standing: QueueStay }
@@ -15,13 +16,14 @@ type LeftRow = TrackedPullRequest & { standing: Left }
 /** What the rows that can be acted on share. */
 type Offers = {
   dispatches: readonly FixDispatch[]
-  /** The key of the repository whose plan is known not to include quarantine. */
-  noQuarantine: string | null
+  /** False when the plan of the repository on show is known not to include it. */
+  quarantine: boolean
 }
 
 const REASON_LIMIT = 120
 const TOOLTIP_REFRESH = 'Mergify: press to refresh'
 const TRUNCATED_NOTE = 'Not all tests are shown.'
+const NO_TESTS_NOTE = 'None found.'
 const KIND_ORDER: Record<QueueStay['kind'], number> = { queued: 0, requested: 1, left: 2 }
 
 const SENTENCES: Record<RefusalCode, string> = {
@@ -61,15 +63,21 @@ const SENTENCES: Record<RefusalCode, string> = {
   unknown: 'Something went wrong.'
 }
 
-/** For each repository status that has a note: the note, and the refusals it already tells. */
-const REPOSITORY_NOTES: Record<Exclude<RepositoryStatus, 'ok'>, { note: (key: string) => string; tells: readonly RefusalCode[] }> = {
-  'no-queue': { note: (key) => `${key} has no Mergify queue.`, tells: ['no-merge-queue'] },
-  inaccessible: { note: (key) => `${key} is not accessible with this token.`, tells: ['repository-inaccessible'] },
-  failing: { note: (key) => `Mergify is not answering for ${key}; retrying.`, tells: ['unavailable', 'rate-limited', 'unexpected-response', 'unknown'] }
+/** For each repository status: its note, and the refusals the status already tells. That there is no queue is said in place of the queue. */
+const REPOSITORY_NOTES: Record<RepositoryStatus, { note: string | null; tells: readonly RefusalCode[] }> = {
+  ok: { note: null, tells: [] },
+  'no-queue': { note: null, tells: ['no-merge-queue'] },
+  inaccessible: { note: SENTENCES['repository-inaccessible'], tells: ['repository-inaccessible'] },
+  failing: { note: 'Mergify is not answering; retrying.', tells: ['unavailable', 'rate-limited', 'unexpected-response', 'unknown'] }
 }
 
 function flatten(text: string): string {
   return text.replaceAll('`', '').replace(/\s+/g, ' ').trim()
+}
+
+/** Says that it was cut when it was. */
+function cut(text: string, limit: number): string {
+  return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`
 }
 
 /** A departure reason fit for one line; empty when there is none. */
@@ -105,6 +113,10 @@ function queuedSummary({ position, ahead, checks, estimatedMergeAt }: QueueEntry
   else if (ahead !== null) parts.push(`waiting for #${ahead}`)
   if (estimatedMergeAt !== null && estimatedMergeAt > now) parts.push(`~${Math.ceil((estimatedMergeAt - now) / 60_000)} min`)
   return parts.join(' · ')
+}
+
+function progressOf({ position, ahead, checks, estimatedMergeAt }: QueueEntry): QueueProgress {
+  return { position, checks, estimatedMergeAt, waitingFor: ahead }
 }
 
 function summaryOf(standing: QueueStay, now: number): string {
@@ -147,15 +159,16 @@ function fixOffer(target: FixTarget, offered: boolean, { dispatches }: Offers): 
 
 function testRow(repository: RepositoryRef, verdict: TestVerdict, context: RowContext, offers: Offers): TestRow {
   const { testId, name: testName, health, impact, quarantined } = verdict
-  const repositoryName = repositoryKey(repository)
   return {
     ...fixOffer({ kind: 'test', repository, testName, testId }, offersFix(verdict, context), offers),
-    repository: repositoryName,
+    repository: repositoryKey(repository),
     testName,
     testId,
     verdict: impact ? `${health} · ${impact} impact` : health,
+    health,
+    impact,
     quarantined,
-    canQuarantine: offersQuarantine(verdict) && offers.noQuarantine !== repositoryName
+    canQuarantine: offersQuarantine(verdict) && offers.quarantine
   }
 }
 
@@ -175,6 +188,8 @@ function queueRow(row: ShownRow, offers: Offers, now: number): QueueRow {
     projectId,
     kind: standing.kind,
     summary: summaryOf(standing, now),
+    progress: standing.kind === 'queued' ? progressOf(standing.entry) : null,
+    reason: standing.kind === 'left' ? flatten(standing.reason ?? '') || null : null,
     tests: hasLeft(row) ? (row.failedTests ?? []).map((test) => testRow(ref.repository, test, 'failed-pull-request', offers)) : [],
     checks: hasLeft(row) ? checkRows(row, offers) : []
   }
@@ -194,76 +209,117 @@ function problemNote(problem: Refusal): string {
   return stopsMatching ? `${sentence.slice(0, -1)}, so pull requests cannot be matched to workspaces.` : sentence
 }
 
-/** Whether the notes of repositories in these statuses already tell this problem. */
-function isTold(problem: Refusal, statuses: readonly RepositoryStatus[]): boolean {
-  // A command line tool's refusal is never one a repository note tells, whatever its code.
-  return problem.program === undefined && statuses.some((status) => status !== 'ok' && REPOSITORY_NOTES[status].tells.includes(problem.code))
+/** Whether the status of the repository on show already tells this refusal, which is about that repository. */
+function isTold({ code }: Refusal, status: RepositoryStatus | null): boolean {
+  return status !== null && REPOSITORY_NOTES[status].tells.includes(code)
 }
 
-function notesFor({ repositories, problems }: WatchState): string[] {
-  const notes = repositories.flatMap(({ ref, status }) => (status === 'ok' ? [] : [REPOSITORY_NOTES[status].note(repositoryKey(ref))]))
-  const statuses = repositories.map(({ status }) => status)
-  const untold = problems.filter((problem) => !isTold(problem, statuses))
-  return [...new Set([...notes, ...untold.map(problemNote)])]
+function isOf(repository: RepositoryRef | undefined, current: CurrentRepository): boolean {
+  return repository != null && current != null && repositoryKey(repository) === repositoryKey(current)
 }
 
-/** Leaves out a problem that `notes`, or the note of its own repository, already tells. */
-function backlogNote({ repository, availability, truncated, problem }: BacklogView, repositories: WatchState['repositories'], notes: readonly string[]): string | null {
+/** Null until a refresh has covered the repository. */
+function statusOf({ repositories }: WatchState, current: CurrentRepository): RepositoryStatus | null {
+  return repositories.find(({ ref }) => isOf(ref, current))?.status ?? null
+}
+
+function rowsOf({ tracking }: WatchState, current: CurrentRepository): TrackedPullRequest[] {
+  return Object.values(tracking.pullRequests).filter(({ ref }) => isOf(ref.repository, current))
+}
+
+/** About the repository on show and about none in particular; what is wrong with another one is left out. */
+function notesFor(watch: WatchState, current: CurrentRepository): string[] {
+  const status = statusOf(watch, current)
+  const note = status && REPOSITORY_NOTES[status].note
+  const untold = watch.problems.filter((problem) => (problem.repository ? isOf(problem.repository, current) && !isTold(problem, status) : true))
+  return [...new Set([...(note ? [note] : []), ...untold.map(problemNote)])]
+}
+
+/** Leaves out a problem that `notes`, or the status of the repository, already tells. */
+function backlogNote({ availability, tests, truncated, problem }: BacklogView, status: RepositoryStatus | null, notes: readonly string[]): string | null {
   if (availability !== 'available') return SENTENCES[availability]
   if (problem) {
-    const key = repositoryKey(repository)
-    const ownStatuses = repositories.filter(({ ref }) => repositoryKey(ref) === key).map(({ status }) => status)
     const note = describeRefusal(problem)
-    return isTold(problem, ownStatuses) || notes.includes(note) ? null : note
+    return isTold(problem, status) || notes.includes(note) ? null : note
   }
+  if (tests.length === 0) return NO_TESTS_NOTE
   return truncated ? TRUNCATED_NOTE : null
 }
 
-function testsSection(watch: WatchState, backlog: BacklogView | null, notes: readonly string[], offers: Offers): TestsSection {
-  const repositories = watch.repositories.map(({ ref }) => repositoryKey(ref))
-  if (!backlog) return { repositories, selected: null, note: null, rows: [] }
+/** Without a backlog, or with one that could not be loaded, loading it is what is offered. */
+function testsSection(backlog: BacklogView | null, status: RepositoryStatus | null, notes: readonly string[], offers: Offers): TestsSection {
+  if (!backlog) return { offersLoad: true, note: null, rows: [] }
   return {
-    repositories,
-    selected: repositoryKey(backlog.repository),
-    note: backlogNote(backlog, watch.repositories, notes),
-    rows: backlog.availability === 'available' ? backlog.tests.map((test) => testRow(backlog.repository, test, 'backlog', offers)) : []
+    offersLoad: backlog.problem !== null,
+    note: backlogNote(backlog, status, notes),
+    rows: backlog.tests.map((test) => testRow(backlog.repository, test, 'backlog', offers))
   }
 }
 
-function unseenDeparturesOf(rows: TrackedPullRequest[]): LeftRow[] {
-  return rows.filter(hasLeft).filter(({ standing }) => !standing.seen)
+/** Nothing is claimed of a queue that could not be read: the notes say why. */
+function placeholderFor(status: RepositoryStatus | null, hasRows: boolean, notes: readonly string[]): RepositoryView['placeholder'] {
+  if (status === 'no-queue') return 'no-queue'
+  if (hasRows) return null
+  if (status === null) return notes.length === 0 ? 'loading' : null
+  return status === 'ok' ? 'nothing' : null
 }
 
-export function present({ watch, backlog, now }: PresenterInput): Snapshot {
-  const notes = notesFor(watch)
+function isUnseen({ standing }: LeftRow): boolean {
+  return !standing.seen
+}
+
+function repositoryView({ watch, backlog, now }: PresenterInput, current: RepositoryRef, notes: readonly string[]): RepositoryView {
+  const status = statusOf(watch, current)
+  const hasQueue = status !== 'no-queue'
+  const rows = rowsOf(watch, current)
+  const held = isOf(backlog?.repository, current) ? backlog : null
+  const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held?.availability !== 'quarantine-not-in-plan' }
+  const queue = inQueueOrder(rows).map((row) => queueRow(row, offers, now))
+  const ready = hasQueue ? readyRows(rows) : []
+  return {
+    name: repositoryKey(current),
+    queue,
+    ready,
+    placeholder: placeholderFor(status, queue.length + ready.length > 0, notes),
+    tests: hasQueue && status !== null ? testsSection(held, status, notes, offers) : null,
+    unseenDepartures: rows.filter(hasLeft).filter(isUnseen).length
+  }
+}
+
+export function present(input: PresenterInput): Snapshot {
+  const { watch, current } = input
+  const notes = notesFor(watch, current)
   if (!watch.connected) return { status: 'disconnected', notes }
-  const rows = Object.values(watch.tracking.pullRequests)
-  const offers: Offers = {
-    dispatches: watch.tracking.dispatches,
-    noQuarantine: backlog?.availability === 'quarantine-not-in-plan' ? repositoryKey(backlog.repository) : null
-  }
-  return {
-    status: 'connected',
-    queue: inQueueOrder(rows).map((row) => queueRow(row, offers, now)),
-    ready: readyRows(rows),
-    notes,
-    unseenDepartures: unseenDeparturesOf(rows).length,
-    tests: testsSection(watch, backlog, notes, offers)
-  }
+  if (!current) return { status: 'connected', notes, repository: current === null ? 'none' : 'unknown' }
+  return { status: 'connected', notes, repository: repositoryView(input, current, notes) }
 }
 
-export function presentStatusBar({ watch }: PresenterInput): StatusBarModel {
-  if (!watch.connected) return { text: 'Not connected', tone: 'neutral', tooltip: 'Mergify: open the panel to connect' }
-  const rows = Object.values(watch.tracking.pullRequests)
-  const [departed, ...others] = unseenDeparturesOf(rows)
-  if (departed) {
-    const subject = others.length === 0 ? `#${departed.ref.number}` : `${others.length + 1}`
-    return { text: `${subject} left the queue`, tone: 'danger', tooltip: TOOLTIP_REFRESH }
+/** Names the repositories unless all of them are the focused one, so that it is clear where to look. */
+function departuresText(departed: readonly LeftRow[], current: CurrentRepository): string {
+  const names = departed.every(({ ref }) => isOf(ref.repository, current)) ? [] : [...new Set(departed.map(({ ref }) => ref.repository.name))]
+  const [first, ...others] = departed
+  if (first && others.length === 0) {
+    const said = `#${first.ref.number} left the queue`
+    return cut(names.join(), STATUS_TEXT_LIMIT - said.length) + said
   }
-  const queued = inQueueOrder(rows).filter(({ standing }) => standing.kind === 'queued')
+  const said = `${departed.length} left the queue`
+  return cut(names.length === 0 ? said : `${said}: ${names.join(', ')}`, STATUS_TEXT_LIMIT)
+}
+
+function queueText(watch: WatchState, current: CurrentRepository): string {
+  const queued = inQueueOrder(rowsOf(watch, current)).filter(({ standing }) => standing.kind === 'queued')
   const [head] = queued
-  const headText = head ? ` · #${head.ref.number} ${ordinal(positionOf(head))}` : ''
-  return { text: `Queue ${queued.length}${headText}`, tone: 'neutral', tooltip: TOOLTIP_REFRESH }
+  if (head) return `Queue ${queued.length} · #${head.ref.number} ${ordinal(positionOf(head))}`
+  const status = statusOf(watch, current)
+  if (current === null || status === 'no-queue') return 'No queue'
+  return status === 'ok' ? 'Queue 0' : 'Mergify'
+}
+
+export function presentStatusBar({ watch, current }: PresenterInput): StatusBarModel {
+  if (!watch.connected) return { text: 'Not connected', tone: 'neutral', tooltip: 'Mergify: open the panel to connect' }
+  const departed = Object.values(watch.tracking.pullRequests).filter(hasLeft).filter(isUnseen)
+  if (departed.length > 0) return { text: departuresText(departed, current), tone: 'danger', tooltip: TOOLTIP_REFRESH }
+  return { text: queueText(watch, current), tone: 'neutral', tooltip: TOOLTIP_REFRESH }
 }
 
 export function presentNotice(notice: Notice): { title: string; body?: string } {

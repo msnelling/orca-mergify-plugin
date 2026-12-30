@@ -6,10 +6,12 @@ import { EMPTY_TRACKING, type LocalProject, type LocalWorkspace, type LocatedPul
 import { createQueueWatch } from './watch-queue.ts'
 
 export const repo = { owner: 'acme', name: 'api' }
+export const webRepo = { owner: 'acme', name: 'web' }
 export const ref409 = { repository: repo, number: 409 }
 export const ref412 = { repository: repo, number: 412 }
 export const ref418 = { repository: repo, number: 418 }
 export const project: LocalProject = { id: 'p-api', path: '/work/api' }
+export const webProject: LocalProject = { id: 'p-web', path: '/work/web' }
 
 function workspace(number: number, path: string, branch: string): LocalWorkspace {
   return { id: `identity:ws-${number}`, projectId: project.id, path, branch }

@@ -12,6 +12,7 @@ import { createStatusBar } from './adapters/orca/status-bar.ts'
 import { createTrackingStore } from './adapters/orca/tracking-store.ts'
 import { createWorkspaces } from './adapters/orca/workspaces.ts'
 import { createConnection } from './application/connection.ts'
+import { createCurrentRepository } from './application/current-repository.ts'
 import { createFixDispatcher } from './application/dispatch-fix.ts'
 import { type Clock, ok, type Result, refuse } from './application/ports.ts'
 import { createQueueActions } from './application/queue-pull-request.ts'
@@ -54,6 +55,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
       await connection.dropRejectedToken()
     }
   })
+  const current = createCurrentRepository({ workspaces, locator: cli, isConnected: () => watch.state().connected })
   const actions = createQueueActions({ credentials, mergeQueue: mergify, workspaces, store, clock, refresh: (repository) => refresh({ repository }) })
   const backlog = createTestBacklog({ testHealth: mergify, store, refresh: (repository) => refresh({ repository }) })
   const connection = createConnection({
@@ -94,7 +96,14 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   }
 
   function refresh(options?: Parameters<QueueWatch['refresh']>[0]): Promise<void> {
-    return thenReschedule(() => watch.refresh(options))
+    return thenReschedule(async () => {
+      try {
+        await watch.refresh(options)
+      } finally {
+        // The focused repository may have been refused before, and a full refresh forgets what was located.
+        await current.follow()
+      }
+    })
   }
 
   /** The name only: an error's message may hold the token. */
@@ -117,7 +126,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   }
 
   function view(): PresenterInput {
-    return { watch: watch.state(), backlog: backlog.current(), now: clock.now() }
+    return { watch: watch.state(), current: current.held(), backlog: backlog.current(), now: clock.now() }
   }
 
   function publish(): void {
@@ -158,8 +167,9 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
 
   orca.panels.handle('state.get', async () => {
     await restored
-    // The panel asks when it is shown, so what this answers is seen.
-    await logged(watch.markSeen())
+    // The panel asks when it is shown, so what this answers is seen: the departures of one repository.
+    const shown = current.held()
+    if (shown) await logged(watch.markSeen(shown))
     return present(view())
   })
   orca.panels.handle('connection.useCli', answer(() => connection.connectWithCli()))
@@ -203,7 +213,12 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     if (!result.ok) await notifier.notify({ kind: 'disconnect-refused', refusal: result.refusal })
   })
 
-  const subscriptions = [watch.subscribe(publish), workspaces.subscribe(() => void logged(refresh({ full: true })))]
+  const subscriptions = [
+    watch.subscribe(publish),
+    current.subscribe(publish),
+    workspaces.subscribe(() => void logged(refresh({ full: true }))),
+    workspaces.subscribeFocus(() => void logged(restored.then(current.follow)))
+  ]
   stop = () => {
     stopped = true
     cancelTimer()

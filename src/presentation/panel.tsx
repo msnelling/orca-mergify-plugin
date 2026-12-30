@@ -14,14 +14,13 @@ import {
   plugin,
   Row,
   read,
-  Select,
   Skeleton,
   Stack,
   set,
   shell,
   Text
 } from 'orca'
-import type { ActionResult, CheckRow, FixRequest, FixState, QueueRow, ReadyRow, Snapshot, TestRow, TestsSection } from './protocol.ts'
+import type { ActionResult, CheckRow, FixRequest, FixState, QueueRow, ReadyRow, RepositoryView, Snapshot, TestRow, TestsSection } from './protocol.ts'
 
 type Connected = Extract<Snapshot, { status: 'connected' }>
 
@@ -37,12 +36,17 @@ const tokenDraft = atom('')
 /** Why the last action was refused. */
 const notice = atom<string | null>(null)
 
-/** What a press left behind belongs to the connection it was made on, so it goes when that changes. */
+/** The name of the repository on show, if one is. */
+function shownRepository(state: Snapshot | null): string | null {
+  return state?.status === 'connected' && typeof state.repository === 'object' ? state.repository.name : null
+}
+
+/** What a press left behind belongs to the connection and the repository it was made on, so it goes when either changes. */
 function show(next: Snapshot): void {
-  if (next.status !== read(snapshot)?.status) {
-    set(notice, null)
-    set(tokenDraft, '')
-  }
+  const previous = read(snapshot)
+  const connectionChanged = next.status !== previous?.status
+  if (connectionChanged) set(tokenDraft, '')
+  if (connectionChanged || shownRepository(next) !== shownRepository(previous)) set(notice, null)
   set(snapshot, next)
 }
 
@@ -84,7 +88,7 @@ const saveToken = (token: string) => connect((options) => plugin.request('connec
 const queuePullRequest = (pullRequest: string) => act((options) => plugin.request('queue.add', { pullRequest }, options))
 const dequeuePullRequest = (pullRequest: string) => act((options) => plugin.request('queue.remove', { pullRequest }, options))
 const dismissDeparture = (pullRequest: string) => act((options) => plugin.request('departure.dismiss', { pullRequest }, options))
-const selectBacklog = (repository: string) => act((options) => plugin.request('backlog.select', { repository }, options))
+const showTests = (repository: string) => act((options) => plugin.request('backlog.select', { repository }, options))
 const quarantine = ({ repository, testName }: TestRow) => act((options) => plugin.request('test.quarantine', { repository, testName }, options))
 const dispatchFix = (request: FixRequest) => act((options) => plugin.request('fix.dispatch', request, options))
 const openWorkspace = (workspaceId: string) => act((options) => plugin.request('fix.open', { workspaceId }, options))
@@ -103,7 +107,7 @@ async function openPullRequest(url: string): Promise<void> {
 
 /** The worker takes `state.get` to mean the person has seen what it answers. */
 function isSeenNow(next: Snapshot, ctx: PanelContext): boolean {
-  return next.status === 'connected' && next.unseenDepartures > 0 && read(ctx.visible)
+  return next.status === 'connected' && typeof next.repository === 'object' && next.repository.unseenDepartures > 0 && read(ctx.visible)
 }
 
 export function setup(ctx: PanelContext): void {
@@ -116,8 +120,12 @@ export function setup(ctx: PanelContext): void {
   void load()
 }
 
+function Placeholder(): OrcaNode {
+  return <Skeleton lines={3} label="Loading" />
+}
+
 function Loading(): OrcaNode {
-  if (!read(loadFailed)) return <Skeleton lines={3} label="Loading" />
+  if (!read(loadFailed)) return <Placeholder />
   return (
     <Stack>
       <Callout tone="danger">{WORKER_UNREACHABLE}</Callout>
@@ -134,7 +142,17 @@ function Notice(): OrcaNode {
 /** What the worker has to say, without what the notice of the last press says already. */
 function Notes({ notes }: { notes: string[] }): OrcaNode {
   const said = read(notice)
-  return notes.filter((note) => note !== said).map((note) => <Callout tone="warning">{note}</Callout>)
+  const untold = notes.filter((note) => note !== said)
+  if (untold.length === 0) return null
+  return (
+    <Callout tone="warning">
+      <Stack gap="xs">
+        {untold.map((note) => (
+          <Text>{note}</Text>
+        ))}
+      </Stack>
+    </Callout>
+  )
 }
 
 function NotConnected({ notes }: { notes: string[] }): OrcaNode {
@@ -291,21 +309,13 @@ function ReadySection({ rows }: { rows: ReadyRow[] }): OrcaNode {
   )
 }
 
-function Backlog({ section }: { section: TestsSection }): OrcaNode {
-  const { repositories, selected, note, rows } = section
-  if (repositories.length === 0) return null
+function TestsArea({ repository, section }: { repository: string; section: TestsSection }): OrcaNode {
+  const { offersLoad, note, rows } = section
   return (
     <Stack>
-      <Heading level={2}>Flaky and broken tests</Heading>
-      <Select
-        label="Repository"
-        labelHidden
-        placeholder="Choose a repository"
-        value={selected ?? undefined}
-        options={repositories.map((repository) => ({ value: repository, label: repository }))}
-        onChange={selectBacklog}
-      />
+      {!offersLoad && <Heading level={2}>Flaky and broken tests</Heading>}
       {note !== null && <Text muted>{note}</Text>}
+      {offersLoad && <Button onPress={() => showTests(repository)}>Show flaky and broken tests</Button>}
       {rows.length > 0 && (
         <List>
           {rows.map((row) => (
@@ -317,16 +327,41 @@ function Backlog({ section }: { section: TestsSection }): OrcaNode {
   )
 }
 
-function Overview({ state }: { state: Connected }): OrcaNode {
-  const { queue, ready, notes, tests } = state
+function QueuePlaceholder({ kind }: { kind: RepositoryView['placeholder'] }): OrcaNode {
+  switch (kind) {
+    case 'loading':
+      return <Placeholder />
+    case 'nothing':
+      return <EmptyState title="Nothing queued or ready" />
+    case 'no-queue':
+      return <EmptyState title="No Mergify queue" />
+    case null:
+      return null
+  }
+}
+
+function Repository({ view }: { view: RepositoryView }): OrcaNode {
+  const { name, queue, ready, placeholder, tests } = view
   return (
     <Stack gap="lg">
-      <Notice />
-      <Notes notes={notes} />
-      {queue.length === 0 && ready.length === 0 && <EmptyState title="No pull requests in local workspaces" />}
       <QueueSection rows={queue} />
       <ReadySection rows={ready} />
-      <Backlog section={tests} />
+      <QueuePlaceholder kind={placeholder} />
+      {tests && <TestsArea repository={name} section={tests} />}
+    </Stack>
+  )
+}
+
+function Overview({ state }: { state: Connected }): OrcaNode {
+  const { notes, repository } = state
+  return (
+    <Stack gap="lg">
+      {typeof repository === 'object' && <Heading level={1}>{repository.name}</Heading>}
+      <Notice />
+      <Notes notes={notes} />
+      {repository === 'unknown' && notes.length === 0 && <Placeholder />}
+      {repository === 'none' && <EmptyState title="No local GitHub repository in focus" />}
+      {typeof repository === 'object' && <Repository view={repository} />}
     </Stack>
   )
 }

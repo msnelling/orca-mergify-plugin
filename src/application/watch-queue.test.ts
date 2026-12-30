@@ -23,6 +23,8 @@ import {
   stored412LeftAnd415Queued,
   stored412Queued,
   stored418Ready,
+  webProject,
+  webRepo,
   ws409,
   ws412,
   ws418,
@@ -513,19 +515,21 @@ test('a dispatch lasts while its workspace is listed', async () => {
   assert.deepEqual(h.store.current().dispatches, [dispatch])
 })
 
-test('markSeen marks every left row seen, saves, and tells subscribers; it reads nothing remote', async () => {
+test('markSeen marks the left rows of the repository seen, saves, and tells subscribers; it reads nothing remote', async () => {
   const h = harness({ tracking: stored409Left })
   await h.watch.restore()
   let heard = 0
   h.watch.subscribe(() => {
     heard += 1
   })
-  await h.watch.markSeen()
+  await h.watch.markSeen(webRepo)
+  assert.deepEqual([h.store.current(), heard], [stored409Left, 0]) // that departure was not on screen
+  await h.watch.markSeen(repo)
   const standing = h.store.current().pullRequests['acme/api#409']?.standing
   assert.equal(standing?.kind === 'left' && standing.seen, true)
   assert.equal(heard, 1)
   assert.equal(h.mergeQueue.calls.length, 0)
-  await h.watch.markSeen()
+  await h.watch.markSeen(repo)
   assert.equal(heard, 1) // nothing changed, nothing told
 })
 
@@ -620,7 +624,7 @@ test('a seen mark made while a refresh runs survives it, on a row that still tak
   const read = held(h)
   const refresh = h.watch.refresh()
   await read.started
-  await h.watch.markSeen()
+  await h.watch.markSeen(repo)
   read.release(emptyQueue)
   await refresh
   const row = h.store.current().pullRequests['acme/api#409']
@@ -739,7 +743,7 @@ test('a change that returns the state it was given writes nothing and tells nobo
     heard += 1
   })
   const before = h.store.current()
-  await h.watch.markSeen()
+  await h.watch.markSeen(repo)
   assert.equal(h.store.current(), before) // the same object: the store was not written
   assert.equal(heard, 0)
 })
@@ -815,6 +819,24 @@ test('a repository left unread keeps its problem on show', async () => {
   await h.watch.refresh()
   assert.equal(queueReads(h), 1)
   assert.deepEqual(h.watch.state().problems.map((p) => p.code), ['unavailable'])
+})
+
+test('a problem names the repository it is about, one of gh or of the whole run none, and a shared code is kept for each', async () => {
+  const h = harness({ tracking: stored409Queued, departures: ok([leave409]), failedTests: refuse('configuration-invalid'), projects: [project, webProject], workspaces: [ws409, wsGhFails] })
+  h.locator.repository = async (path) => ok({ repository: path === webProject.path ? webRepo : repo, defaultBranch: 'main' })
+  h.mergeQueue.read = async (repository) => (repository.name === webRepo.name ? refuse('configuration-invalid') : emptyQueue)
+  await h.watch.refresh()
+  assert.deepEqual(h.watch.state().problems, [
+    { code: 'cli-not-logged-in', detail: null },
+    { code: 'configuration-invalid', detail: null, repository: webRepo },
+    { code: 'configuration-invalid', detail: null, repository: repo }
+  ])
+})
+
+test('a token that fails while a repository is read is a problem of no repository in particular', async () => {
+  const h = harness({ read: refuse('secrets-unavailable') })
+  await h.watch.refresh()
+  assert.deepEqual(h.watch.state().problems, [{ code: 'secrets-unavailable', detail: null }])
 })
 
 test('a refused departures read backs the repository off too', async () => {

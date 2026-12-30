@@ -5,10 +5,9 @@ import type { TestVerdict } from '../domain/test-health.ts'
 import { fakeStore, fakeTestHealth } from './fakes.ts'
 import { EMPTY_TRACKING, ok, refuse, type TestHealth, type TrackingState } from './ports.ts'
 import { createTestBacklog } from './test-backlog.ts'
-import { dispatchLogin, flakyLogin, repo } from './watch-harness.ts'
+import { dispatchLogin, flakyLogin, repo, webRepo } from './watch-harness.ts'
 
 const brokenInvoice: TestVerdict = { testId: 't-invoice', name: 'test_invoice_totals', health: 'broken', impact: null, quarantined: false }
-const otherRepo = { owner: 'acme', name: 'web' }
 
 type Answer<M extends keyof TestHealth> = Awaited<ReturnType<TestHealth[M]>>
 
@@ -123,10 +122,10 @@ test('an answer that arrives after another repository was selected is dropped', 
     return ok({ tests: [], truncated: false })
   }
   const first = m.backlog.select(repo)
-  await m.backlog.select(otherRepo)
+  await m.backlog.select(webRepo)
   release()
   await first
-  assert.deepEqual(m.backlog.current()?.repository, otherRepo)
+  assert.deepEqual(m.backlog.current()?.repository, webRepo)
 })
 
 test('reset forgets the selection', async () => {
