@@ -1,5 +1,5 @@
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
-import type { ChecksTally, DepartureEvent, PullRequestRef, PullRequestState, QueueMerge, QueuePause, QueuePlace, QueueReadiness, QueueStanding, RepositoryRef } from '../domain/queue.ts'
+import type { ChecksTally, DepartureEvent, PullRequestRef, PullRequestState, QueueMerge, QueuePause, FormingBatch, QueueBatch, QueuePlace, QueueReadiness, QueueStanding, RepositoryRef } from '../domain/queue.ts'
 import type { FailureSample, TestVerdict } from '../domain/test-health.ts'
 
 export type RefusalCode =
@@ -22,7 +22,7 @@ export function refuse(code: RefusalCode, detail: string | null = null, retryAft
 }
 
 /** The whole queue in order; `pause` is null unless it is paused. */
-export type QueueReading = { places: QueuePlace[]; pause: QueuePause | null }
+export type QueueReading = { places: QueuePlace[]; batches: QueueBatch[]; forming: FormingBatch[]; pause: QueuePause | null }
 /** `defaultBranch` is empty when gh reports none. */
 export type LocatedRepository = { repository: RepositoryRef; defaultBranch: string }
 /** What GitHub tells of a pull request besides its state; `base` is the branch it is to merge into. While not known, `title` is empty and the others are null. */

@@ -15,9 +15,9 @@ import type { BacklogView } from '../application/test-backlog.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import { pullRequestOf } from '../application/workspace-pull-request.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
-import { type PullRequestPhase, phaseOf, pullRequestKey, type QueueEntry, type QueueMerge, type QueuePlace as Place, type QueueStanding, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
+import { type PullRequestPhase, phaseOf, pullRequestKey, type QueueBatch, type QueueEntry, type QueueMerge, type QueuePlace as Place, type QueueStanding, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { offersCheckFix, offersFix, offersQuarantine, type RowContext, type TestVerdict } from '../domain/test-health.ts'
-import type { ActionResult, CheckRow, ConnectAttempt, ConnectFailure, FixState, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection, WatchedSummary } from './protocol.ts'
+import type { ActionResult, BatchRow, CheckRow, ConnectAttempt, ConnectFailure, FixState, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection, WatchedSummary } from './protocol.ts'
 
 export type PresenterInput = {
   watch: WatchState
@@ -207,10 +207,14 @@ function pullRequestRows(rows: readonly TrackedPullRequest[], focused: TrackedPu
     .sort(inOrder)
 }
 
-function placeInLine({ entry, title, url, author, batchId, failedChecks }: Place, repository: RepositoryRef, own: ReadonlySet<string>): QueuePlace {
-  const { number, position, checks, estimatedMergeAt } = entry
+function placeInLine({ entry, title, url, author }: Place, repository: RepositoryRef, own: ReadonlySet<string>): QueuePlace {
+  const { number, position, estimatedMergeAt } = entry
   const key = pullRequestKey({ repository, number })
-  return { key, number, title, url, author, isOwn: own.has(key), position, batch: batchId, checks: checks && { ...checks, failed: failedChecks }, estimatedMergeAt }
+  return { key, number, title, url, author, isOwn: own.has(key), position, estimatedMergeAt }
+}
+
+function batchRow({ stage, checks, pullRequests, parts }: QueueBatch, repository: RepositoryRef): BatchRow {
+  return { stage, checks, pullRequests: pullRequests.map((number) => pullRequestKey({ repository, number })), parts: parts.map((part) => batchRow(part, repository)) }
 }
 
 function problemNote(problem: Refusal): string {
@@ -282,11 +286,13 @@ function isUnseen({ standing }: LeftRow): boolean {
 }
 
 /** The queue as it was last read; empty while it has not been. */
-function queueOf(watch: WatchState, repository: RepositoryRef): Pick<RepositoryView, 'line' | 'pause'> {
+function queueOf(watch: WatchState, repository: RepositoryRef): Pick<RepositoryView, 'line' | 'batches' | 'forming' | 'pause'> {
   const queue = watchedOf(watch, repository)?.queue ?? null
   const own = new Set(Object.keys(watch.tracking.pullRequests))
   return {
     line: (queue?.places ?? []).map((place) => placeInLine(place, repository, own)),
+    batches: (queue?.batches ?? []).map((batch) => batchRow(batch, repository)),
+    forming: (queue?.forming ?? []).map((batch) => ({ ...batch, pullRequests: batch.pullRequests.map((number) => pullRequestKey({ repository, number })) })),
     pause: queue?.pause ? { reason: reasonOf(queue.pause.reason) } : null
   }
 }

@@ -16,7 +16,9 @@ Quarantine and fix agents only ever run when you press for them.
 
 The panel and the status bar follow the focused workspace and show its GitHub repository: the pull
 request of that workspace, the whole merge queue, your other pull requests and what was merged last,
-with the flaky and broken tests in a tab of their own. Below it stand the queues of other
+with the flaky and broken tests in a tab of their own. Pull requests that are tested together stand
+under a heading that says what their batch is doing, with the groups it is split into while Mergify
+looks for the one that failed. Below it stand the queues of other
 repositories that have something in them. With no repository in focus, the panel shows the queue and your
 pull requests of every repository with one. The other repositories are watched and notified of too. When a pull
 request of one of them leaves the queue, the status bar names the repository, such as

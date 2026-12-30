@@ -5,11 +5,15 @@ export type ChecksProgress = { passed: number; total: number }
 /** What has become of the checks GitHub has for a pull request; skipped and neutral ones count as passed. */
 export type ChecksTally = { passed: number; failed: number; running: number }
 export type QueueEntry = { number: number; position: number; checks: ChecksProgress | null; estimatedMergeAt: number | null }
-/**
- * A place in the queue, whoever's pull request it is. Pull requests that are tested together share a batch;
- * `failedChecks` counts those of it that have failed, and is 0 without one.
- */
-export type QueuePlace = { entry: QueueEntry; title: string; url: string; author: string; batchId: string | null; failedChecks: number }
+/** A place in the queue, whoever's pull request it is. */
+export type QueuePlace = { entry: QueueEntry; title: string; url: string; author: string }
+/** What a batch is doing, or waits for; 'unknown' for what Mergify may add. A batch that failed is split to find the pull request at fault. */
+export type BatchStage =
+  | 'preparing' | 'testing' | 'splitting' | 'passed' | 'failed' | 'merged' | 'behind' | 'needs-later' | 'retesting' | 'scheduled' | 'needs-slot' | 'frozen' | 'unknown'
+/** `pullRequests` are their numbers. The `parts` are what a batch was split into, each tested by itself. */
+export type QueueBatch = { stage: BatchStage; checks: ChecksProgress & { failed: number }; pullRequests: number[]; parts: QueueBatch[] }
+/** A batch that still takes in pull requests: it starts with `target` of them, or at `startsBy` with those it has. */
+export type FormingBatch = { pullRequests: number[]; target: number; startsBy: number | null }
 export type QueuePause = { reason: string | null }
 /** A pull request that the queue has merged. */
 export type QueueMerge = { number: number; title: string; url: string; author: string; at: number }

@@ -11,9 +11,9 @@ import {
   type TestHealth,
   type TokenVerifier
 } from '../application/ports.ts'
-import type { DepartureEvent, PullRequestRef, QueueMerge, QueuePlace, RepositoryRef } from '../domain/queue.ts'
+import type { BatchStage, DepartureEvent, PullRequestRef, QueueBatch, QueueMerge, QueuePlace, RepositoryRef } from '../domain/queue.ts'
 import { type FailureSample, type Health, type Impact, mergeVerdicts, type TestVerdict } from '../domain/test-health.ts'
-import { arrayOf, isBoolean, isHealth, isImpact, isNumber, isObject, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
+import { arrayOf, type Guard, isBoolean, isHealth, isImpact, isNumber, isObject, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
 
 export type FetchLike = (
   url: string,
@@ -72,12 +72,14 @@ const deniesAccess = (reply: Reply) => reply.status === 401 || reply.status === 
 type WireAuthor = { login: string }
 type WireQueued = { number: number; title?: string; url?: string; author?: WireAuthor | null; estimated_merge_at?: string | null }
 type WireBatch = {
-  id?: string
+  status?: { code: string }
+  sub_batches?: WireBatch[] | null
   estimated_merge_at: string | null
   checks_summary: { passed: number; total: number; failed?: number }
   pull_requests: WireQueued[]
 }
-type WireStatus = { batches: WireBatch[]; waiting_pull_requests: WireQueued[]; pause?: { paused: boolean; reason?: string | null } | null }
+type WireForming = { pull_request_numbers: number[]; target_size: number; batch_max_start_at?: string | null }
+type WireStatus = { batches: WireBatch[]; forming_batches?: WireForming[]; waiting_pull_requests: WireQueued[]; pause?: { paused: boolean; reason?: string | null } | null }
 /** One merge commit, which may hold a whole batch. */
 type WireMergeCommit = {
   merged_at: string
@@ -121,8 +123,10 @@ const isQueued = shape<WireQueued>({
   estimated_merge_at: optional(nullable(isTimestamp))
 })
 
-const isBatch = shape<WireBatch>({
-  id: optional(isString),
+const isBatch: Guard<WireBatch> = shape<WireBatch>({
+  status: optional(shape<{ code: string }>({ code: isString })),
+  // A split batch holds batches. Wrapped, as the guard is not there yet when this is read.
+  sub_batches: optional(nullable(arrayOf((value): value is WireBatch => isBatch(value)))),
   estimated_merge_at: nullable(isTimestamp),
   checks_summary: shape<WireBatch['checks_summary']>({ passed: isNumber, total: isNumber, failed: optional(isNumber) }),
   pull_requests: arrayOf(isQueued)
@@ -130,6 +134,9 @@ const isBatch = shape<WireBatch>({
 
 const isStatus = shape<WireStatus>({
   batches: arrayOf(isBatch),
+  forming_batches: optional(
+    arrayOf(shape<WireForming>({ pull_request_numbers: arrayOf(isNumber), target_size: isNumber, batch_max_start_at: optional(nullable(isTimestamp)) }))
+  ),
   waiting_pull_requests: arrayOf(isQueued),
   pause: optional(nullable(shape<NonNullable<WireStatus['pause']>>({ paused: isBoolean, reason: optional(nullable(isString)) })))
 })
@@ -215,8 +222,33 @@ const timeOf = (eta: string | null | undefined) => (eta ? Date.parse(eta) : null
 /** Where a pull request is on GitHub, for when Mergify does not say. */
 const pullRequestUrl = ({ owner, name }: RepositoryRef, number: number) => `https://github.com/${owner}/${name}/pull/${number}`
 
+const STAGE_BY_CODE = new Map<string, BatchStage>([
+  ['preparing', 'preparing'],
+  ['running', 'testing'],
+  ['bisecting', 'splitting'],
+  ['waiting_for_merge', 'passed'],
+  ['failed', 'failed'],
+  ['merged', 'merged'],
+  ['waiting_for_previous_batches', 'behind'],
+  ['waiting_for_later_batch', 'needs-later'],
+  ['waiting_for_requeue', 'retesting'],
+  ['waiting_schedule', 'scheduled'],
+  ['waiting_for_checks_slot', 'needs-slot'],
+  ['frozen', 'frozen']
+])
+
+function toBatch({ status, checks_summary, pull_requests, sub_batches }: WireBatch): QueueBatch {
+  const { passed, total, failed = 0 } = checks_summary
+  return {
+    stage: STAGE_BY_CODE.get(status?.code ?? '') ?? 'unknown',
+    checks: { passed, total, failed },
+    pullRequests: pull_requests.map(({ number }) => number),
+    parts: (sub_batches ?? []).map(toBatch)
+  }
+}
+
 /** Batched pull requests are ahead of waiting ones. */
-function toReading(repository: RepositoryRef, { batches, waiting_pull_requests, pause }: WireStatus): QueueReading {
+function toReading(repository: RepositoryRef, { batches, waiting_pull_requests, forming_batches = [], pause }: WireStatus): QueueReading {
   const listed: { pull: WireQueued; batch: WireBatch | null }[] = [
     ...batches.flatMap((batch) => batch.pull_requests.map((pull) => ({ pull, batch }))),
     ...waiting_pull_requests.map((pull) => ({ pull, batch: null }))
@@ -228,12 +260,11 @@ function toReading(repository: RepositoryRef, { batches, waiting_pull_requests, 
       entry: { number, position: index + 1, checks, estimatedMergeAt: timeOf(pull.estimated_merge_at ?? batch?.estimated_merge_at) },
       title,
       url,
-      author: author?.login ?? '',
-      batchId: batch?.id ?? null,
-      failedChecks: batch?.checks_summary.failed ?? 0
+      author: author?.login ?? ''
     }
   })
-  return { places, pause: pause?.paused ? { reason: pause.reason ?? null } : null }
+  const forming = forming_batches.map(({ pull_request_numbers, target_size, batch_max_start_at }) => ({ pullRequests: pull_request_numbers, target: target_size, startsBy: timeOf(batch_max_start_at) }))
+  return { places, batches: batches.map(toBatch), forming, pause: pause?.paused ? { reason: pause.reason ?? null } : null }
 }
 
 /** The journal also has what pull request rules merged past the queue. */

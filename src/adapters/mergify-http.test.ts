@@ -233,17 +233,47 @@ test('the reading lists batched then waiting pull requests in order, whoever the
   const c = client([['GET', STATUS, { status: 200, body: {
     batches: [{ id: 'b-1', estimated_merge_at: '2026-12-30T10:12:00Z', checks_summary: { passed: 45, total: 67, failed: 2 }, pull_requests: [wirePull(412, 'Evict stale cache entries', 'octo-dev'), { ...wirePull(420, 'Export to CSV', 'hubot'), estimated_merge_at: '2026-12-30T10:20:00Z' }] }],
     waiting_pull_requests: [wirePull(415, 'Bump deps', 'hubot')], pause: null } }]])
-  const batched = { batchId: 'b-1', failedChecks: 2 }
-  assert.deepEqual(await c.api.read(repo), ok({ pause: null, places: [
-    { ...batched, entry: { number: 412, position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:12:00Z') }, title: 'Evict stale cache entries', url: 'https://github.com/acme/api/pull/412', author: 'octo-dev' },
-    { ...batched, entry: { number: 420, position: 2, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:20:00Z') }, title: 'Export to CSV', url: 'https://github.com/acme/api/pull/420', author: 'hubot' },
-    { batchId: null, failedChecks: 0, entry: { number: 415, position: 3, checks: null, estimatedMergeAt: null }, title: 'Bump deps', url: 'https://github.com/acme/api/pull/415', author: 'hubot' }] }))
+  assert.deepEqual(await c.api.read(repo), ok({ pause: null, forming: [], batches: [{ stage: 'unknown', checks: { passed: 45, total: 67, failed: 2 }, pullRequests: [412, 420], parts: [] }], places: [
+    { entry: { number: 412, position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:12:00Z') }, title: 'Evict stale cache entries', url: 'https://github.com/acme/api/pull/412', author: 'octo-dev' },
+    { entry: { number: 420, position: 2, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:20:00Z') }, title: 'Export to CSV', url: 'https://github.com/acme/api/pull/420', author: 'hubot' },
+    { entry: { number: 415, position: 3, checks: null, estimatedMergeAt: null }, title: 'Bump deps', url: 'https://github.com/acme/api/pull/415', author: 'hubot' }] }))
 })
 
 test('a reading that names no title, address, author or batch is still understood', async () => {
   const c = client([['GET', STATUS, { status: 200, body: { batches: [{ estimated_merge_at: null, checks_summary: { passed: 1, total: 2 }, pull_requests: [{ number: 412 }] }], waiting_pull_requests: [] } }]])
-  assert.deepEqual(await c.api.read(repo), ok({ pause: null, places: [
-    { batchId: null, failedChecks: 0, entry: { number: 412, position: 1, checks: { passed: 1, total: 2 }, estimatedMergeAt: null }, title: '', url: 'https://github.com/acme/api/pull/412', author: '' }] }))
+  assert.deepEqual(await c.api.read(repo), ok({ pause: null, forming: [], batches: [{ stage: 'unknown', checks: { passed: 1, total: 2, failed: 0 }, pullRequests: [412], parts: [] }], places: [
+    { entry: { number: 412, position: 1, checks: { passed: 1, total: 2 }, estimatedMergeAt: null }, title: '', url: 'https://github.com/acme/api/pull/412', author: '' }] }))
+})
+
+const wireBatch = (code: string, numbers: number[], sub_batches: unknown = null) =>
+  ({ status: { code }, estimated_merge_at: null, checks_summary: { passed: 1, total: 4, failed: 0 }, pull_requests: numbers.map((number) => ({ number })), sub_batches })
+
+test('a batch says what it is doing, whatever Mergify may add', async () => {
+  const stages = [
+    ['preparing', 'preparing'], ['running', 'testing'], ['bisecting', 'splitting'], ['waiting_for_merge', 'passed'], ['failed', 'failed'], ['merged', 'merged'],
+    ['waiting_for_previous_batches', 'behind'], ['waiting_for_later_batch', 'needs-later'], ['waiting_for_requeue', 'retesting'], ['waiting_schedule', 'scheduled'],
+    ['waiting_for_checks_slot', 'needs-slot'], ['frozen', 'frozen'], ['something_new', 'unknown'], ['constructor', 'unknown']
+  ]
+  const answer = await client([['GET', STATUS, { status: 200, body: { batches: stages.map(([code], index) => wireBatch(code, [index])), waiting_pull_requests: [] } }]]).api.read(repo)
+  assert.deepEqual(answer.ok && answer.value.batches.map(({ stage }) => stage), stages.map(([, stage]) => stage))
+})
+
+test('a split batch holds its parts, whose pull requests keep one place in the queue', async () => {
+  const split = wireBatch('bisecting', [412, 413, 414], [wireBatch('running', [412]), wireBatch('bisecting', [413, 414], [wireBatch('running', [413]), wireBatch('preparing', [414])])])
+  const answer = await client([['GET', STATUS, { status: 200, body: { batches: [split], waiting_pull_requests: [] } }]]).api.read(repo)
+  assert.ok(answer.ok)
+  const checks = { passed: 1, total: 4, failed: 0 }
+  const part = (stage: string, pullRequests: number[], parts: unknown[] = []) => ({ stage, checks, pullRequests, parts })
+  assert.deepEqual(answer.value.batches, [part('splitting', [412, 413, 414], [part('testing', [412]), part('splitting', [413, 414], [part('testing', [413]), part('preparing', [414])])])])
+  assert.deepEqual(answer.value.places.map(({ entry }) => [entry.number, entry.position]), [[412, 1], [413, 2], [414, 3]])
+})
+
+test('a batch that is filling says who is in it, how many it takes and when it starts at the latest', async () => {
+  const forming_batches = [{ pull_request_numbers: [415, 416], target_size: 5, batch_max_start_at: '2026-12-30T10:05:00Z' }, { pull_request_numbers: [417], target_size: 2, batch_max_start_at: null }]
+  const answer = await client([['GET', STATUS, { status: 200, body: { ...emptyStatus, forming_batches, waiting_pull_requests: [415, 416, 417].map((number) => ({ number })) } }]]).api.read(repo)
+  assert.ok(answer.ok)
+  assert.deepEqual(answer.value.forming, [{ pullRequests: [415, 416], target: 5, startsBy: Date.parse('2026-12-30T10:05:00Z') }, { pullRequests: [417], target: 2, startsBy: null }])
+  assert.equal(answer.value.places.length, 3)
 })
 
 test('the reading says whether the queue is paused, and why', async () => {
@@ -253,7 +283,7 @@ test('the reading says whether the queue is paused, and why', async () => {
     [{ paused: false, reason: 'Release in progress' }, null]
   ]) {
     const answer = await client([['GET', STATUS, { status: 200, body: { ...emptyStatus, pause } }]]).api.read(repo)
-    assert.deepEqual(answer, ok({ places: [], pause: expected }))
+    assert.deepEqual(answer, ok({ places: [], batches: [], forming: [], pause: expected }))
   }
 })
 
@@ -287,7 +317,7 @@ test('a journal that is not the expected shape is unexpected-response', async ()
 })
 
 test('an empty queue reads cleanly', async () => {
-  assert.deepEqual(await client([['GET', STATUS, { status: 200, body: emptyStatus }]]).api.read(repo), ok({ places: [], pause: null }))
+  assert.deepEqual(await client([['GET', STATUS, { status: 200, body: emptyStatus }]]).api.read(repo), ok({ places: [], batches: [], forming: [], pause: null }))
 })
 
 test('a 404 on the status means no Mergify queue', async () => {

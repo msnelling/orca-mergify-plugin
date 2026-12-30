@@ -1,6 +1,6 @@
 // Snapshots for the panel's tests.
 import { DEFAULT_SETTINGS } from '../application/settings.ts'
-import type { ConnectAttempt, PullRequestRow, QueuePlace, RepositoryView, Snapshot, TestRow, WatchedSummary } from './protocol.ts'
+import type { BatchRow, ConnectAttempt, PullRequestRow, QueuePlace, RepositoryView, Snapshot, TestRow, WatchedSummary } from './protocol.ts'
 
 export const NOW = 1_798_625_520_000
 const MINUTE = 60_000
@@ -14,7 +14,7 @@ export function connecting(attempt: ConnectAttempt): Snapshot {
 }
 
 export function watched(name: string, over: Partial<WatchedSummary> = {}): WatchedSummary {
-  return { name, line: [], pause: null, pullRequests: [], ...over }
+  return { name, line: [], batches: [], forming: [], pause: null, pullRequests: [], ...over }
 }
 
 /** The connected snapshot that shows this repository. */
@@ -33,7 +33,11 @@ export function own(number: number, title: string, over: Partial<PullRequestRow>
 }
 
 export function place(position: number, number: number, title: string, over: Partial<QueuePlace> = {}): QueuePlace {
-  return { key: `acme/api#${number}`, number, title, url: urlOf(number), author: 'mona', isOwn: false, position, batch: null, checks: null, estimatedMergeAt: null, ...over }
+  return { key: `acme/api#${number}`, number, title, url: urlOf(number), author: 'mona', isOwn: false, position, estimatedMergeAt: null, ...over }
+}
+
+export function batch(numbers: number[], over: Partial<BatchRow> = {}): BatchRow {
+  return { stage: 'testing', checks: { passed: 0, total: 0, failed: 0 }, pullRequests: numbers.map((number) => `acme/api#${number}`), parts: [], ...over }
 }
 
 export const test1: TestRow = {
@@ -61,6 +65,8 @@ export const emptyView: RepositoryView = {
   defaultBranch: 'main',
   pullRequests: [],
   line: [],
+  batches: [],
+  forming: [],
   pause: null,
   merged: [],
   placeholder: null,
@@ -90,11 +96,12 @@ export const queuedView: RepositoryView = {
     own(418, 'Drop the unused queue settings')
   ],
   line: [
-    place(1, 412, 'Evict cache entries by age', { isOwn: true, author: 'octo-dev', batch: 'b-1', checks, estimatedMergeAt: NOW + 12 * MINUTE }),
-    place(2, 414, 'Show who invited a member', { batch: 'b-1', checks, estimatedMergeAt: NOW + 12 * MINUTE }),
-    place(3, 416, 'Move the billing jobs to a worker', { author: 'hubot', batch: 'b-2', checks: { passed: 3, total: 67, failed: 1 }, estimatedMergeAt: NOW + 31 * MINUTE }),
+    place(1, 412, 'Evict cache entries by age', { isOwn: true, author: 'octo-dev', estimatedMergeAt: NOW + 12 * MINUTE }),
+    place(2, 414, 'Show who invited a member', { estimatedMergeAt: NOW + 12 * MINUTE }),
+    place(3, 416, 'Move the billing jobs to a worker', { author: 'hubot', estimatedMergeAt: NOW + 31 * MINUTE }),
     place(4, 415, 'Export reports as CSV', { isOwn: true, author: 'octo-dev' })
-  ]
+  ],
+  batches: [batch([412, 414], { checks }), batch([416], { checks: { passed: 3, total: 67, failed: 1 } })]
 }
 
 export const left409 = own(409, 'Time out slow logins', {
@@ -115,7 +122,27 @@ export const noQueue = connectedTo({ ...emptyView, name: 'acme/docs', pullReques
 /** None in focus: what is going on in all of them. */
 export const noRepository: Snapshot = {
   status: 'connected', notes: [], login: 'octo-dev',
-  watching: [watched('acme/api', { line: queuedView.line, pullRequests: [left409, ...queuedView.pullRequests].map((row) => ({ ...row, isFocused: false })) }), watched('acme/web')],
+  watching: [watched('acme/api', { line: queuedView.line, batches: queuedView.batches, pullRequests: [left409, ...queuedView.pullRequests].map((row) => ({ ...row, isFocused: false })) }), watched('acme/web')],
   settings: DEFAULT_SETTINGS, repository: 'none'
 }
 export const scanning: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: [], settings: DEFAULT_SETTINGS, repository: 'unknown' }
+
+/** One batch split in two after it failed, one that is held, one that is filling, and one pull request by itself. */
+const busy: [number, string, string][] = [
+  [431, 'Sort the audit log', 'mona'], [432, 'Rename the export job', 'hubot'], [433, 'Cache the avatars', 'octo-dev'],
+  [434, 'Drop a stale index', 'mona'], [435, 'Log slow queries', 'hubot'], [436, 'Tidy the settings page', 'mona'], [437, 'Bump the linter', 'hubot']
+]
+export const splitView: RepositoryView = {
+  ...emptyView,
+  line: busy.map(([number, title, author], index) => place(index + 1, number, title, { author, isOwn: author === 'octo-dev' })),
+  batches: [
+    batch([431, 432, 433], {
+      stage: 'splitting',
+      checks: { passed: 60, total: 67, failed: 2 },
+      parts: [batch([431], { stage: 'passed', checks: { passed: 67, total: 67, failed: 0 } }), batch([432, 433], { checks: { passed: 20, total: 67, failed: 0 } })]
+    }),
+    batch([434], { stage: 'behind' })
+  ],
+  forming: [{ pullRequests: ['acme/api#435', 'acme/api#436'], target: 5, startsBy: NOW + 4 * MINUTE }]
+}
+export const split = connectedTo(splitView)

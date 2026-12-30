@@ -106,8 +106,12 @@ section + section, .block + section, .toolbar + .note { border-top: 1px solid va
 ul:has(> .batch) + ul, ul:has(> .batch) + .row { border-top: 1px solid var(--line); }
 .batch + .batch { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
 /* Pull requests of one batch hang on one line. */
-.batch li + li > .row::before { content: ''; position: absolute; left: 18.5px; top: -10px; width: 1px; height: 20px; background: var(--line); }
+.mates > li + li > .row::before { content: ''; position: absolute; left: 18.5px; top: -10px; width: 1px; height: 20px; background: var(--line); }
 .batch .row { position: relative; }
+.stage { display: flex; gap: 8px; padding: 8px 12px 0; color: var(--quiet); font-size: 11px; font-weight: 500; }
+.stage .fact { font-size: 11px; }
+/* The parts of a split batch stand in from it, on a line of their own. */
+.parts { margin: 4px 0 8px 18px; border-left: 1px solid var(--line); }
 .own .open { font-weight: 550; }
 .own .fact:not(.time) { color: var(--orca-foreground); }
 .progress { display: flex; align-items: center; gap: 10px; padding: 0 12px 9px 34px; }

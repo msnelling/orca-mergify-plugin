@@ -130,16 +130,34 @@ test('the others that are not queued have rows of their own; those that are stan
 
 test('the whole queue is shown in order, whoever is in it, by batch with the progress of its checks', () => {
   const { text, markup } = draw(fixtures.queued)
-  assert.match(text, /Merge queue \| into main \| #412 \| Evict cache entries by age \| You \| ~12m \| #414 \| Show who invited a member \| mona \| ~12m \| 45 of 67 checks \| #416 .* hubot \| ~31m \| 3 of 67 checks \| #415 \| Export reports as CSV \| You/)
+  assert.match(text, /Merge queue \| into main \| Batch of 2, testing \| #412 \| Evict cache entries by age \| You \| ~12m \| #414 \| Show who invited a member \| mona \| ~12m \| 45 of 67 checks \| #416 .* hubot \| ~31m \| 3 of 67 checks \| #415 \| Export reports as CSV \| You/)
   assert.equal(count(markup, 'class="batch"'), 3)
   assert.ok(markup.includes('--share:0.672'))
   assert.equal(count(markup, 'class="fill bad"'), 1)
 })
 
 test('checks that have not started, and an estimate that has passed, do not mislead', () => {
-  const one = (total: number) => drawView({ ...fixtures.emptyView, line: [fixtures.place(1, 414, 'x', { batch: 'b', checks: { passed: 0, total, failed: 0 }, estimatedMergeAt: now - 1 })] })
-  assert.ok(one(0).text.includes('Starting checks') && one(0).markup.includes('--share:0.000'))
+  const one = (total: number) => drawView({ ...fixtures.emptyView, line: [fixtures.place(1, 414, 'x', { estimatedMergeAt: now - 1 })], batches: [fixtures.batch([414], { checks: { passed: 0, total, failed: 0 } })] })
+  assert.ok(one(0).text.includes('Starting checks') && one(5).markup.includes('--share:0.000'))
   assert.ok(one(5).text.includes('~1m'))
+})
+
+test('a split batch shows its groups, each with its own state; the checks it failed are over', () => {
+  const { text, markup } = draw(fixtures.split)
+  assert.match(text, /Batch of 3, finding the failure \| Passed, waiting to merge \| #431 .* 67 of 67 checks \| Group of 2, testing \| #432 .* #433 .* 20 of 67 checks \| Waiting for the batch ahead \| #434/)
+  assert.ok(!text.includes('60 of 67') && !markup.includes('fill bad'))
+  for (const { title } of fixtures.splitView.line) assert.equal(count(text, title), 1)
+})
+
+test('a batch that is filling says how full it is and when it starts; who waits alone has no heading', () => {
+  assert.match(draw(fixtures.split).text, /Batch filling, 2 of 5 \| starts within ~4m \| #435 .* #436 .* #437 \| Bump the linter \| hubot$/)
+  const late = { ...fixtures.splitView, forming: fixtures.splitView.forming.map((batch) => ({ ...batch, startsBy: now - 1 })) }
+  assert.ok(!drawView(late).text.includes('starts within'))
+})
+
+test('a batch in a state this panel does not know only says its size', () => {
+  const stateOf = (numbers: number[]) => drawView({ ...fixtures.splitView, forming: [], batches: [fixtures.batch(numbers, { stage: 'unknown' })] }).text
+  assert.ok(stateOf([431, 432]).includes('Batch of 2 | #431') && stateOf([431]).includes('into main | #431'))
 })
 
 test('an empty queue says so once; one not read yet claims nothing; a paused one says why', () => {
@@ -258,7 +276,7 @@ test('without a queue it says so calmly and what is still watched', () => {
 test('with no repository in focus it shows how things stand in each, with what can be queued there', () => {
   const { text, buttons } = draw(fixtures.noRepository)
   // In the detail its own view has, then those of the user that are not in the queue; each is there once.
-  assert.match(text, /^Mergify \| api \| 4 in queue \| #412 \| Evict cache entries by age \| You \| ~12m \| #414 .* 45 of 67 checks \| #416 .* 3 of 67 checks \| #415 .* You \| #409 \| Time out slow logins \| Left queue \| #418 \| Drop the unused queue settings \| Queue \| web \| Queue empty \| No pull requests of yours$/)
+  assert.match(text, /^Mergify \| api \| 4 in queue \| Batch of 2, testing \| #412 \| Evict cache entries by age \| You \| ~12m \| #414 .* 45 of 67 checks \| #416 .* 3 of 67 checks \| #415 .* You \| #409 \| Time out slow logins \| Left queue \| #418 \| Drop the unused queue settings \| Queue \| web \| Queue empty \| No pull requests of yours$/)
   assert.equal(count(text, 'Evict cache entries by age'), 1)
   assert.ok(buttons.some(({ label }) => label === 'Take #412 out of the merge queue'))
   assert.ok(buttons.some(({ label, press }) => label === 'Queue' && 'subject' in press && press.subject === 'acme/api#418'))
@@ -266,7 +284,7 @@ test('with no repository in focus it shows how things stand in each, with what c
 })
 
 test('below the repository on show, others with something in their queue are shown in detail; empty ones are not', () => {
-  const web = fixtures.watched('acme/web', { pause: { reason: 'Release freeze' }, line: [{ ...fixtures.place(1, 77, 'Redraw the header'), key: 'acme/web#77', batch: 'b-9', checks: { passed: 1, total: 4, failed: 0 } }] })
+  const web = fixtures.watched('acme/web', { pause: { reason: 'Release freeze' }, line: [{ ...fixtures.place(1, 77, 'Redraw the header'), key: 'acme/web#77' }], batches: [fixtures.batch([], { pullRequests: ['acme/web#77'], checks: { passed: 1, total: 4, failed: 0 } })] })
   const snapshot = fixtures.connectedTo(fixtures.readyView, [web, fixtures.watched('acme/ops')])
   assert.match(draw(snapshot).text, /1d ago \| web \| Paused \| 1 in queue \| Release freeze \| #77 \| Redraw the header \| mona \| 1 of 4 checks$/)
   assert.ok(!draw(snapshot, { tab: 'tests' }).text.includes('Redraw the header'))

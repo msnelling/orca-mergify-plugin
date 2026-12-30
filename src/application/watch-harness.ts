@@ -48,8 +48,8 @@ export const merge405: QueueMerge = { number: 405, title: 'Change 405', url: 'ht
 
 /** A reading of a queue that holds these, each waiting by itself. */
 export function readingOf(...entries: QueueEntry[]): QueueReading {
-  const places = entries.map((entry) => ({ entry, title: `Change ${entry.number}`, url: `https://github.com/acme/api/pull/${entry.number}`, author: 'octo-dev', batchId: null, failedChecks: 0 }))
-  return { places, pause: null }
+  const places = entries.map((entry) => ({ entry, title: `Change ${entry.number}`, url: `https://github.com/acme/api/pull/${entry.number}`, author: 'octo-dev' }))
+  return { places, batches: [], forming: [], pause: null }
 }
 
 export const leave409: DepartureEvent = { number: 409, at: 1_699_999_990_000, merged: false, checksFailed: true, reason: 'checks failed', batchId: 'b-1', failedChecks: ['ci / test'] }

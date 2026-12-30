@@ -279,26 +279,35 @@ test('a queue is only said to be empty once it has been read, whatever pull requ
   for (const status of ['inaccessible', 'failing'] as const) assert.equal(shown(state({ repositories: [repoStatus('acme/api', status)] })).placeholder, 'loading')
 })
 
-const inLine = { entry: { number: 412, position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: now + 60_000 }, title: 'Evict stale cache entries', url: 'https://github.com/acme/api/pull/412', author: 'octo-dev', batchId: 'b-1', failedChecks: 2 }
-const waitingInLine = { entry: { number: 700, position: 2, checks: null, estimatedMergeAt: null }, title: 'Export to CSV', url: 'https://github.com/acme/api/pull/700', author: 'hubot', batchId: null, failedChecks: 0 }
+const inLine = { entry: { number: 412, position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: now + 60_000 }, title: 'Evict stale cache entries', url: 'https://github.com/acme/api/pull/412', author: 'octo-dev' }
+const waitingInLine = { entry: { number: 700, position: 2, checks: null, estimatedMergeAt: null }, title: 'Export to CSV', url: 'https://github.com/acme/api/pull/700', author: 'hubot' }
 
 test('the line holds the whole queue in order, and tells which places are of the user', () => {
-  const repositories = [repoStatus('acme/api', 'ok', { places: [inLine, waitingInLine], pause: null })]
+  const repositories = [repoStatus('acme/api', 'ok', { places: [inLine, waitingInLine], batches: [], forming: [], pause: null })]
   const { line, pause, placeholder } = shown(state({ rows: [queued(412, 1, null, null)], repositories }))
   assert.deepEqual([pause, placeholder], [null, null])
   assert.deepEqual(line, [
-    { key: 'acme/api#412', number: 412, title: 'Evict stale cache entries', url: 'https://github.com/acme/api/pull/412', author: 'octo-dev', isOwn: true, position: 1, batch: 'b-1', checks: { passed: 45, total: 67, failed: 2 }, estimatedMergeAt: now + 60_000 },
-    { key: 'acme/api#700', number: 700, title: 'Export to CSV', url: 'https://github.com/acme/api/pull/700', author: 'hubot', isOwn: false, position: 2, batch: null, checks: null, estimatedMergeAt: null }
+    { key: 'acme/api#412', number: 412, title: 'Evict stale cache entries', url: 'https://github.com/acme/api/pull/412', author: 'octo-dev', isOwn: true, position: 1, estimatedMergeAt: now + 60_000 },
+    { key: 'acme/api#700', number: 700, title: 'Export to CSV', url: 'https://github.com/acme/api/pull/700', author: 'hubot', isOwn: false, position: 2, estimatedMergeAt: null }
   ])
 })
 
+test('batches name their pull requests by key, down to the parts of a split one', () => {
+  const checks = { passed: 1, total: 4, failed: 0 }
+  const part = { stage: 'testing' as const, checks, pullRequests: [412], parts: [] }
+  const reading = { places: [inLine, waitingInLine], batches: [{ ...part, stage: 'splitting' as const, parts: [part] }], forming: [{ pullRequests: [700], target: 5, startsBy: now }], pause: null }
+  const { batches, forming } = shown(state({ repositories: [repoStatus('acme/api', 'ok', reading)] }))
+  const row = { ...part, pullRequests: ['acme/api#412'] }
+  assert.deepEqual([batches, forming], [[{ ...row, stage: 'splitting', parts: [row] }], [{ pullRequests: ['acme/api#700'], target: 5, startsBy: now }]])
+})
+
 test('a queue that cannot be read for now is shown as last read, with the note that says so', () => {
-  const watch = state({ repositories: [repoStatus('acme/api', 'failing', { places: [inLine], pause: null })] })
+  const watch = state({ repositories: [repoStatus('acme/api', 'failing', { places: [inLine], batches: [], forming: [], pause: null })] })
   assert.deepEqual([shown(watch).line.length, shown(watch).placeholder, snapshotOf(watch).notes], [1, null, ['Mergify is not answering; retrying.']])
 })
 
 test('a paused queue says why, on one line, when there is a reason', () => {
-  const pauseFor = (reason: string | null) => shown(state({ repositories: [repoStatus('acme/api', 'ok', { places: [], pause: { reason } })] })).pause
+  const pauseFor = (reason: string | null) => shown(state({ repositories: [repoStatus('acme/api', 'ok', { places: [], batches: [], forming: [], pause: { reason } })] })).pause
   assert.deepEqual([pauseFor('Release `1.2`\nin progress'), pauseFor(null), pauseFor(' ')], [{ reason: 'Release 1.2 in progress' }, { reason: null }, { reason: null }])
 })
 

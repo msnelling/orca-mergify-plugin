@@ -1,19 +1,17 @@
 // The merge queue of one repository, laid out as Orca's own pull request sidebar is.
-import type { CheckRow, ChecksTally, FixRequest, FixState, MergedRow, PullRequestRow, QueuePlace, RepositoryView, TestRow, TestsSection, WatchedSummary } from '../protocol.ts'
+import type { CheckRow, ChecksTally, FixRequest, FixState, MergedRow, PullRequestRow, RepositoryView, TestRow, TestsSection, WatchedSummary } from '../protocol.ts'
 import { type Html, html, type Part } from './html.ts'
 import { icon } from './icons.ts'
+import { queueLine, type Shown } from './line-view.ts'
 import { type PanelModel, type Press, TESTS } from './model.ts'
-import { ago, ahead, badge, busyLine, button, capitalised, iconButton, type Look, opener, ordinal, refusalAt, section, tab } from './parts.ts'
+import { ago, badge, busyLine, button, capitalised, iconButton, leaveQueue, type Look, opener, ordinal, refusalAt, section, tab } from './parts.ts'
 
 /** More tests than this are shown only when asked for. */
 const TESTS_AT_FIRST = 15
 
-type Shown = { model: PanelModel; now: number }
-
 // Actions
 
 const queue = (key: string): Press => ({ do: 'request', name: 'queue.add', input: { pullRequest: key }, subject: key })
-const leave = (key: string): Press => ({ do: 'request', name: 'queue.remove', input: { pullRequest: key }, subject: key })
 const dismiss = (key: string): Press => ({ do: 'request', name: 'departure.dismiss', input: { pullRequest: key }, subject: key })
 
 // What failed
@@ -92,7 +90,7 @@ function mainAction(model: PanelModel, { key, kind, readiness }: PullRequestRow,
     case 'left':
       return button(model, canFix ? 'secondary' : 'merge', 'Add back to merge queue', queue(key), 'Adding…')
     case 'queued':
-      return button(model, 'secondary', 'Leave merge queue', leave(key), 'Leaving…')
+      return button(model, 'secondary', 'Leave merge queue', leaveQueue(key), 'Leaving…')
     case 'draft':
     case 'requested':
       return null
@@ -141,48 +139,16 @@ function waitingToJoin({ model }: Shown, rows: readonly PullRequestRow[]): Part 
 
 // The line
 
-/** The focused pull request has a card above, which takes its presses and their refusals. */
-function placeRow({ model, now }: Shown, place: QueuePlace, isFocused: boolean): Html {
-  const { key, number, title, url, author, isOwn, batch, checks, estimatedMergeAt } = place
-  const state = checks?.failed ? icon('circle-x', 'bad') : batch === null ? icon('clock', 'faint') : icon('loader-circle', 'turning warn')
-  return html`<li class="${isOwn ? 'own' : ''}" id="line ${key}"><div class="row">${state}
-    ${opener(model, key, url, html`<i>#${number}</i> ${title}`)}
-    ${(isOwn || author !== '') && html`<span class="fact">${isOwn ? 'You' : author}</span>`}${estimatedMergeAt !== null && html`<span class="fact time" title="Expected to merge">${ahead(estimatedMergeAt, now)}</span>`}
-    ${isOwn && !isFocused && iconButton(model, 'x', `Take #${number} out of the merge queue`, leave(key))}</div>${!isFocused && refusalAt(model, key)}</li>`
-}
-
-/** Pull requests that are tested together, under the progress of their checks. */
-function batch(shown: Shown, places: readonly QueuePlace[], focused: string | null): Html {
-  const checks = places[0]?.checks
-  const share = checks?.total ? Math.min(1, checks.passed / checks.total) : 0
-  return html`<li class="batch"><ul>${places.map((place) => placeRow(shown, place, place.key === focused))}</ul>
-    ${checks && html`<div class="progress"><span class="bar"><span class="${checks.failed > 0 ? 'fill bad' : 'fill'}" style="--share:${share.toFixed(3)}"></span></span><span class="fact">${checks.total > 0 ? `${checks.passed} of ${checks.total} checks` : 'Starting checks'}</span></div>`}</li>`
-}
-
-/** Neighbours of one batch together; one that still waits is alone. */
-function inBatches(line: readonly QueuePlace[]): QueuePlace[][] {
-  const batches: QueuePlace[][] = []
-  for (const place of line) {
-    const last = batches.at(-1)
-    if (last && place.batch !== null && last[0]?.batch === place.batch) last.push(place)
-    else batches.push([place])
-  }
-  return batches
-}
-
-function batches(shown: Shown, line: readonly QueuePlace[], focused: string | null): Html {
-  return html`<ul>${inBatches(line).map((places) => batch(shown, places, focused))}</ul>`
-}
-
 function pauseNote(pause: RepositoryView['pause']): Part {
   return pause !== null && pause.reason !== null && html`<p class="note">${icon('pause')}<span>${pause.reason}</span></p>`
 }
 
 /** The queue of a repository that is not on show, in the same detail; `rest` is what stands below it. */
-function otherQueue(shown: Shown, { name, line, pause }: WatchedSummary, rest: Part): Html {
+function otherQueue(shown: Shown, summary: WatchedSummary, rest: Part): Html {
+  const { name, line, pause } = summary
   const length = line.length === 0 ? 'Queue empty' : `${line.length} in queue`
   const aside = html`${pause !== null && badge('warn', 'Paused')}<span class="fact">${length}</span>`
-  return section(`repository ${name}`, 'list-ordered', name.slice(name.indexOf('/') + 1), null, aside, html`${pauseNote(pause)}${line.length > 0 && batches(shown, line, null)}${rest}`)
+  return section(`repository ${name}`, 'list-ordered', name.slice(name.indexOf('/') + 1), null, aside, html`${pauseNote(pause)}${line.length > 0 && queueLine(shown, summary, null)}${rest}`)
 }
 
 /** Below the repository on show: the others that have something in their queue. */
@@ -203,13 +169,14 @@ export function overview(model: PanelModel, watching: readonly WatchedSummary[],
 }
 
 /** `isUnread`: the queue could not be read, and a note says why. */
-function lineSection(shown: Shown, { line, pause, defaultBranch, placeholder }: RepositoryView, focused: string | null, isUnread: boolean): Html {
+function lineSection(shown: Shown, view: RepositoryView, focused: string | null, isUnread: boolean): Html {
+  const { line, pause, defaultBranch, placeholder } = view
   const into = pause ? badge('warn', 'Paused') : defaultBranch !== '' && html`<span class="fact">into ${defaultBranch}</span>`
   const content = (): Part => {
     if (isUnread) return html`<p class="row"><span class="quiet">The queue could not be read</span></p>`
     if (placeholder === 'loading') return busyLine('Reading the queue')
     if (line.length === 0) return html`<p class="row">${icon('circle-check', 'good')}<span class="grow quiet">Nothing is waiting to merge</span></p>`
-    return batches(shown, line, focused)
+    return queueLine(shown, view, focused)
   }
   return section('line', 'list-ordered', 'Merge queue', null, into, html`${pauseNote(pause)}${content()}`)
 }

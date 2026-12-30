@@ -37,6 +37,8 @@ export function tab(model: PanelModel, name: Tab, label: string, count: number |
   return html`<button type="button" class="tab"${model.tab === name && html` aria-current="true"`} ${pressable(model, { do: 'show-tab', tab: name })}>${label}${count !== null && html` <span class="number">${count}</span>`}</button>`
 }
 
+export const leaveQueue = (key: string): Press => ({ do: 'request', name: 'queue.remove', input: { pullRequest: key }, subject: key })
+
 export function badge(tone: 'good' | 'bad' | 'warn' | 'plain', text: string): Html {
   return html`<span class="badge ${tone}">${text}</span>`
 }

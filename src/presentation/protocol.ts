@@ -1,4 +1,5 @@
 // The panel <-> worker contract, declared once: the panel's page and worker.ts both read it.
+import type { BatchStage } from '../domain/queue.ts'
 import type { PluginSettings } from '../application/settings.ts'
 
 export type ActionResult = { ok: true } | { ok: false; message: string }
@@ -44,7 +45,7 @@ export type PullRequestRow = {
   tests: TestRow[]
   failedChecks: CheckRow[]
 }
-/** A place in the merge queue, whoever's pull request it is. Pull requests that are tested together share a `batch`; those still waiting have none. */
+/** A place in the merge queue, whoever's pull request it is. */
 export type QueuePlace = {
   key: string
   number: number
@@ -53,10 +54,12 @@ export type QueuePlace = {
   author: string
   isOwn: boolean
   position: number
-  batch: string | null
-  checks: { passed: number; total: number; failed: number } | null
   estimatedMergeAt: number | null
 }
+/** `pullRequests` are keys of the `line`. `parts` are what a failed batch was split into, to find the pull request at fault. */
+export type BatchRow = { stage: BatchStage; checks: { passed: number; total: number; failed: number }; pullRequests: string[]; parts: BatchRow[] }
+/** A batch that still takes in pull requests, which are waiting in the `line`: it starts with `target` of them, or at `startsBy` (epoch milliseconds). */
+export type FormingRow = { pullRequests: string[]; target: number; startsBy: number | null }
 /** A pull request the queue has merged; `at` is in epoch milliseconds. */
 export type MergedRow = { number: number; title: string; url: string; author: string; at: number }
 /** Empty until the tests have been loaded: they never are without being asked for. */
@@ -72,6 +75,8 @@ export type RepositoryView = {
   defaultBranch: string
   pullRequests: PullRequestRow[]
   line: QueuePlace[]
+  batches: BatchRow[]
+  forming: FormingRow[]
   pause: { reason: string | null } | null
   merged: MergedRow[]
   placeholder: 'loading' | 'no-queue' | null
@@ -79,7 +84,7 @@ export type RepositoryView = {
   unseenDepartures: number
 }
 /** A repository that is watched but not on show: its queue, as in `RepositoryView`, and the user's own pull requests, queued or not. */
-export type WatchedSummary = Pick<RepositoryView, 'name' | 'line' | 'pause' | 'pullRequests'>
+export type WatchedSummary = Pick<RepositoryView, 'name' | 'line' | 'batches' | 'forming' | 'pause' | 'pullRequests'>
 /** Why a connection stopped: what happened, and what to do about it, where backquotes mark a command. */
 export type ConnectFailure = { title: string; remedy: string; canRetry: boolean }
 /** Getting hold of a token, then asking Mergify whose it is; under way until there is a `failure`. */
