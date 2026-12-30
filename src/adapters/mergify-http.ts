@@ -5,9 +5,11 @@ import {
   type RefusalCode,
   refuse,
   type Result,
+  type TestHealth,
   type TokenVerifier
 } from '../application/ports.ts'
 import type { DepartureEvent, PullRequestRef, QueueEntry, RepositoryRef } from '../domain/queue.ts'
+import { type FailureSample, type Health, type Impact, mergeVerdicts, type TestVerdict } from '../domain/test-health.ts'
 
 export type FetchLike = (
   url: string,
@@ -19,6 +21,14 @@ const API_VERSION = '2026-12-14'
 const TIMEOUT_MS = 20_000
 const DETAIL_LIMIT = 200
 const LOG_PAGE_LIMIT = 5
+const BACKLOG_PAGE_LIMIT = 2
+/** Far past what a batch's tests can fill: it only ends a chain of next links that would not end. */
+const VERDICT_PAGE_LIMIT = 20
+const FAILED_TEST_LIMIT = 50
+/** On `/ci/` paths a 404 that names no cause means the repository sends Test Engine nothing. */
+const TEST_ENGINE = { notFound: 'test-engine-not-set-up' } as const
+const HEALTHS: readonly unknown[] = ['healthy', 'flaky', 'broken', 'dormant'] satisfies Health[]
+const IMPACTS: readonly unknown[] = [null, 'low', 'medium', 'high'] satisfies (Impact | null)[]
 
 const REFUSAL_BY_ERROR_CODE = new Map<unknown, RefusalCode>([
   ['PULL_REQUEST_ALREADY_QUEUED', 'already-queued'],
@@ -73,6 +83,18 @@ type WireLeaveEvent = {
   }
 }
 type WireLogs = { events: WireLeaveEvent[] }
+/** One row per test, pipeline and job. */
+type WireTest = {
+  test_id: string
+  test_name: string
+  state: string | null
+  health_status: Health
+  failed_executions_impact: Impact | null
+}
+type WireSearch = { tests: WireTest[] }
+type WireFailureFirst = { failed_jobs: { failing_tests: string[] }[] }
+type WireFailure = { exception_type: string; exception_message: string; failure_count: number }
+type WireFailures = { failures: WireFailure[] }
 
 const isArrayOf = <T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] =>
   Array.isArray(value) && value.every(isItem)
@@ -112,6 +134,55 @@ const isLeaveEvent = (value: unknown): value is WireLeaveEvent =>
   isArrayOf(value.metadata.unsuccessful_checks, isCheck)
 
 const isLogs = (value: unknown): value is WireLogs => isRecord(value) && isArrayOf(value.events, isLeaveEvent)
+
+const isString = (value: unknown): value is string => typeof value === 'string'
+
+const isTest = (value: unknown): value is WireTest =>
+  isRecord(value) &&
+  isString(value.test_id) &&
+  isString(value.test_name) &&
+  (value.state === null || isString(value.state)) &&
+  HEALTHS.includes(value.health_status) &&
+  IMPACTS.includes(value.failed_executions_impact)
+
+const isSearch = (value: unknown): value is WireSearch => isRecord(value) && isArrayOf(value.tests, isTest)
+
+const isFailedJob = (value: unknown): value is WireFailureFirst['failed_jobs'][number] =>
+  isRecord(value) && isArrayOf(value.failing_tests, isString)
+
+const isFailureFirst = (value: unknown): value is WireFailureFirst =>
+  isRecord(value) && isArrayOf(value.failed_jobs, isFailedJob)
+
+const isFailure = (value: unknown): value is WireFailure =>
+  isRecord(value) &&
+  isString(value.exception_type) &&
+  isString(value.exception_message) &&
+  typeof value.failure_count === 'number'
+
+const isFailures = (value: unknown): value is WireFailures => isRecord(value) && isArrayOf(value.failures, isFailure)
+
+const toVerdicts = (pages: readonly WireSearch[]): TestVerdict[] =>
+  mergeVerdicts(
+    pages.flatMap(({ tests }) =>
+      tests.map((row) => ({
+        testId: row.test_id,
+        name: row.test_name,
+        health: row.health_status,
+        impact: row.failed_executions_impact,
+        quarantined: row.state === 'quarantined'
+      }))
+    )
+  )
+
+const toFailedTests = ({ failed_jobs }: WireFailureFirst) =>
+  [...new Set(failed_jobs.flatMap((job) => job.failing_tests))].slice(0, FAILED_TEST_LIMIT)
+
+const toFailureSamples = ({ failures }: WireFailures): FailureSample[] =>
+  failures.map((failure) => ({
+    exceptionType: failure.exception_type,
+    message: failure.exception_message,
+    count: failure.failure_count
+  }))
 
 const timeOf = (eta: WireEta) => (eta ? Date.parse(eta) : null)
 
@@ -212,13 +283,15 @@ function refusalFor(reply: Reply, token: string, notFound?: RefusalCode) {
 
 const repositoryPath = ({ owner, name }: RepositoryRef) =>
   `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
+const testEnginePath = ({ owner, name }: RepositoryRef) =>
+  `/ci/${encodeURIComponent(owner)}/repositories/${encodeURIComponent(name)}`
 const pullRequestPath = ({ repository, number }: PullRequestRef) =>
   `${repositoryPath(repository)}/merge-queue/pull/${number}`
 
 export function createMergifyClient(deps: {
   fetch: FetchLike
   token: () => Promise<string | null>
-}): MergeQueue & TokenVerifier {
+}): MergeQueue & TestHealth & TokenVerifier {
   /** Null when no answer came back. The error is dropped, because its message may repeat the token. */
   async function send(token: string, method: string, path: string, { query = {}, body }: RequestOptions = {}): Promise<Reply | null> {
     const headers: Record<string, string> = {
@@ -277,34 +350,82 @@ export function createMergifyClient(deps: {
     return answer.ok ? ok(undefined) : answer
   }
 
-  async function read(repository: RepositoryRef): Promise<Result<QueueReading>> {
-    const answer = await request('GET', `${repositoryPath(repository)}/merge-queue/status`, {
-      notFound: 'no-merge-queue'
-    })
+  /** One GET whose body must have the expected shape. */
+  async function get<Wire, T>(
+    path: string,
+    isWire: (json: unknown) => json is Wire,
+    toValue: (wire: Wire) => T,
+    options: EndpointOptions
+  ): Promise<Result<T>> {
+    const answer = await request('GET', path, options)
     if (!answer.ok) return answer
     const { json } = answer.value
-    return isStatus(json) ? ok(toReading(json)) : refuse('unexpected-response')
+    return isWire(json) ? ok(toValue(json)) : refuse('unexpected-response')
   }
 
-  async function departuresSince(repository: RepositoryRef, since: number): Promise<Result<DepartureEvent[]>> {
-    const departures: DepartureEvent[] = []
-    let path: string | null = `${repositoryPath(repository)}/logs`
+  const read = (repository: RepositoryRef) =>
+    get(`${repositoryPath(repository)}/merge-queue/status`, isStatus, toReading, { notFound: 'no-merge-queue' })
+
+  /** Follows next links for at most `limit` pages. `truncated` says that there were more. */
+  async function readPages<Wire>(
+    firstPath: string,
+    isPage: (json: unknown) => json is Wire,
+    { limit, query: firstQuery, notFound }: EndpointOptions & { limit: number }
+  ): Promise<Result<{ pages: Wire[]; truncated: boolean }>> {
+    const pages: Wire[] = []
+    let path: string | null = firstPath
     // The next-page link carries its own query, so only the first request is given one.
-    let query: RequestOptions['query'] = {
-      event_type: 'action.queue.leave',
-      received_from: new Date(since).toISOString(),
-      per_page: '100'
-    }
-    for (let page = 0; path !== null && page < LOG_PAGE_LIMIT; page++) {
-      const answer: Result<Reply> = await request('GET', path, { query })
+    let query = firstQuery
+    while (path !== null && pages.length < limit) {
+      const answer: Result<Reply> = await request('GET', path, { query, notFound })
       if (!answer.ok) return answer
       const { json, link } = answer.value
-      if (!isLogs(json)) return refuse('unexpected-response')
-      departures.push(...toDepartures(json))
+      if (!isPage(json)) return refuse('unexpected-response')
+      pages.push(json)
       path = nextPagePath(link)
       query = undefined
     }
-    return ok(departures)
+    return ok({ pages, truncated: path !== null })
+  }
+
+  async function departuresSince(repository: RepositoryRef, since: number): Promise<Result<DepartureEvent[]>> {
+    const answer = await readPages(`${repositoryPath(repository)}/logs`, isLogs, {
+      limit: LOG_PAGE_LIMIT,
+      query: { event_type: 'action.queue.leave', received_from: new Date(since).toISOString(), per_page: '100' }
+    })
+    return answer.ok ? ok(answer.value.pages.flatMap(toDepartures)) : answer
+  }
+
+  const searchTests = (repository: RepositoryRef, filter: Record<string, readonly string[]>, limit: number) =>
+    readPages(`${testEnginePath(repository)}/search/tests`, isSearch, {
+      ...TEST_ENGINE,
+      limit,
+      query: { ...filter, per_page: '100' }
+    })
+
+  async function backlog(repository: RepositoryRef): Promise<Result<{ tests: TestVerdict[]; truncated: boolean }>> {
+    const answer = await searchTests(repository, { health_status: ['flaky', 'broken'] }, BACKLOG_PAGE_LIMIT)
+    if (!answer.ok) return answer
+    const { pages, truncated } = answer.value
+    return ok({ tests: toVerdicts(pages), truncated })
+  }
+
+  /** All or nothing: a test missing from a partial answer would pass for healthy. */
+  async function verdicts(repository: RepositoryRef, testNames: readonly string[]): Promise<Result<TestVerdict[]>> {
+    // With no name to filter on, Mergify would answer every test of the repository.
+    if (testNames.length === 0) return ok([])
+    const answer = await searchTests(repository, { test_name: testNames }, VERDICT_PAGE_LIMIT)
+    if (!answer.ok) return answer
+    const { pages, truncated } = answer.value
+    return truncated ? refuse('unexpected-response') : ok(toVerdicts(pages))
+  }
+
+  async function quarantine(repository: RepositoryRef, testName: string, reason: string): Promise<Result<void>> {
+    const answer = await request('POST', `${testEnginePath(repository)}/test-states`, {
+      ...TEST_ENGINE,
+      body: { state: 'quarantined', test_name: testName, reason, unquarantine_when_healthy: true }
+    })
+    return answer.ok ? ok(undefined) : answer
   }
 
   return {
@@ -316,6 +437,23 @@ export function createMergifyClient(deps: {
     read,
     departuresSince,
     queue: (pullRequest) => command(pullRequest, 'queue'),
-    dequeue: (pullRequest) => command(pullRequest, 'dequeue')
+    dequeue: (pullRequest) => command(pullRequest, 'dequeue'),
+    backlog,
+    verdicts,
+    failedTests: (repository, batchId) =>
+      get(
+        `${testEnginePath(repository)}/test-selection/batches/${encodeURIComponent(batchId)}/failure-first`,
+        isFailureFirst,
+        toFailedTests,
+        TEST_ENGINE
+      ),
+    failures: (repository, testId) =>
+      get(
+        `${testEnginePath(repository)}/tests/${encodeURIComponent(testId)}/failures`,
+        isFailures,
+        toFailureSamples,
+        TEST_ENGINE
+      ),
+    quarantine
   }
 }

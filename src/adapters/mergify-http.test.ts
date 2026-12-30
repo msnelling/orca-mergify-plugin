@@ -284,3 +284,152 @@ test('owner and repository names are path-encoded', async () => {
   await c.api.read({ owner: 'ac me', name: 'a/pi' })
   assert.equal(c.fetch.calls[0].url, 'https://api.mergify.com/v1/repos/ac%20me/a%2Fpi/merge-queue/status')
 })
+
+const SEARCH = '/ci/acme/repositories/api/search/tests'
+const TEST_STATES = '/ci/acme/repositories/api/test-states'
+const BATCH = '/ci/acme/repositories/api/test-selection/batches/b-1/failure-first'
+const FAILURES = '/ci/acme/repositories/api/tests/t-1/failures'
+
+const testRow = (test_id: string, over: Record<string, unknown> = {}) => ({
+  test_id,
+  test_name: 'test_login_timeout',
+  state: null,
+  health_status: 'flaky',
+  failed_executions_impact: 'low',
+  ...over
+})
+
+const testPage = (rows: unknown[], next?: string) => ({
+  status: 200,
+  body: { tests: rows },
+  headers: next === undefined ? undefined : { Link: `<${API}${SEARCH}?cursor=${next}>; rel="next"` }
+})
+
+const endlessTests = () => client([['GET', SEARCH, testPage([testRow('t-1')], '2')]])
+
+test('the backlog asks for flaky and broken tests and merges the rows of one test', async () => {
+  const c = client([['GET', SEARCH, { status: 200, body: { tests: [
+    { test_id: 't-1', test_name: 'test_login_timeout', state: null, health_status: 'flaky', failed_executions_impact: 'low' },
+    { test_id: 't-1', test_name: 'test_login_timeout', state: 'quarantined', health_status: 'flaky', failed_executions_impact: 'high' },
+    { test_id: 't-3', test_name: 'test_invoice_totals', state: 'skipped', health_status: 'broken', failed_executions_impact: null }] } }]])
+  assert.deepEqual(await c.api.backlog(repo), ok({ truncated: false, tests: [
+    { testId: 't-1', name: 'test_login_timeout', health: 'flaky', impact: 'high', quarantined: true },
+    { testId: 't-3', name: 'test_invoice_totals', health: 'broken', impact: null, quarantined: false }] }))
+  assert.equal(c.fetch.calls[0].url, 'https://api.mergify.com/v1/ci/acme/repositories/api/search/tests?health_status=flaky&health_status=broken&per_page=100')
+})
+
+test('the backlog stops after two pages and says it is truncated', async () => {
+  const c = endlessTests()
+  const r = await c.api.backlog(repo)
+  assert.equal(r.ok && r.value.truncated, true)
+  assert.equal(c.fetch.calls.length, 2)
+})
+
+test('verdicts ask by name, encoding awkward names', async () => {
+  const c = client([['GET', SEARCH, { status: 200, body: { tests: [] } }]])
+  await c.api.verdicts(repo, ['tests/auth/test_login.py::TestLogin::test_timeout[chrome 120]', 'a&b=c'])
+  assert.equal(c.fetch.calls[0].url, 'https://api.mergify.com/v1/ci/acme/repositories/api/search/tests?test_name=tests%2Fauth%2Ftest_login.py%3A%3ATestLogin%3A%3Atest_timeout%5Bchrome%20120%5D&test_name=a%26b%3Dc&per_page=100')
+})
+
+test('verdicts follow the next page and merge the rows of one test across pages', async () => {
+  const c = client([
+    ['GET', `${SEARCH}?cursor=2`, testPage([testRow('t-1', { health_status: 'broken' })])],
+    ['GET', SEARCH, testPage([testRow('t-1')], '2')]
+  ])
+  assert.deepEqual(
+    await c.api.verdicts(repo, ['test_login_timeout']),
+    ok([{ testId: 't-1', name: 'test_login_timeout', health: 'broken', impact: 'low', quarantined: false }])
+  )
+})
+
+test('verdicts that run past twenty pages are refused, never answered in part', async () => {
+  const c = endlessTests()
+  assert.deepEqual(await c.api.verdicts(repo, ['test_login_timeout']), refuse('unexpected-response'))
+  assert.equal(c.fetch.calls.length, 20)
+})
+
+test('verdicts for no names make no request', async () => {
+  const c = client([])
+  assert.deepEqual(await c.api.verdicts(repo, []), ok([]))
+  assert.equal(c.fetch.calls.length, 0)
+})
+
+test('a test row with a missing field, or a health or impact outside the known sets, is unexpected-response', async () => {
+  for (const row of [
+    testRow('t-1', { health_status: 'sleepy' }),
+    testRow('t-1', { failed_executions_impact: 'huge' }),
+    testRow('t-1', { test_name: 7 }),
+    testRow('t-1', { state: undefined })
+  ]) {
+    const c = client([['GET', SEARCH, testPage([row])]])
+    assert.deepEqual(await c.api.backlog(repo), refuse('unexpected-response'))
+  }
+})
+
+test('failed tests of a batch are flattened, de-duplicated and capped at 50', async () => {
+  const c = client([['GET', BATCH, { status: 200, body: { failed_jobs: [{ failing_tests: ['test_login_timeout', 'test_a'] }, { failing_tests: ['test_login_timeout', ...Array.from({ length: 60 }, (_, i) => `t${i}`)] }] } }]])
+  const r = await c.api.failedTests(repo, 'b-1')
+  assert.equal(r.ok && r.value.length, 50)
+  assert.deepEqual(r.ok && r.value.slice(0, 3), ['test_login_timeout', 'test_a', 't0'])
+})
+
+test('failure samples map type, message and count', async () => {
+  const c = client([['GET', FAILURES, { status: 200, body: { failures: [{ id: 'f-1', exception_type: 'TimeoutError', exception_message: 'login took 31s', failure_count: 14 }] } }]])
+  assert.deepEqual(await c.api.failures(repo, 't-1'), ok([{ exceptionType: 'TimeoutError', message: 'login took 31s', count: 14 }]))
+})
+
+test('batch and test ids are path-encoded', async () => {
+  const c = client([['GET', '/ci/', { status: 200, body: { failed_jobs: [], failures: [] } }]])
+  await c.api.failedTests(repo, 'b/1')
+  await c.api.failures(repo, 't?1')
+  assert.deepEqual(c.fetch.calls.map((x) => x.url), [
+    `${API}/ci/acme/repositories/api/test-selection/batches/b%2F1/failure-first`,
+    `${API}/ci/acme/repositories/api/tests/t%3F1/failures`
+  ])
+})
+
+test('a failed-tests or failure-samples body that is not the expected shape is unexpected-response', async () => {
+  for (const body of [{}, { failed_jobs: [{ failing_tests: [7] }] }])
+    assert.deepEqual(await client([['GET', BATCH, { status: 200, body }]]).api.failedTests(repo, 'b-1'), refuse('unexpected-response'))
+  for (const body of [{}, { failures: [{ exception_type: 'TimeoutError' }] }])
+    assert.deepEqual(await client([['GET', FAILURES, { status: 200, body }]]).api.failures(repo, 't-1'), refuse('unexpected-response'))
+})
+
+test('quarantine always sets auto-unquarantine and sends the reason', async () => {
+  const c = client([['POST', TEST_STATES, { status: 201, body: { id: 's-1' } }]])
+  assert.deepEqual(await c.api.quarantine(repo, 'test_login_timeout', 'Quarantined from the Mergify plugin for Orca.'), ok(undefined))
+  assert.deepEqual(JSON.parse(c.fetch.calls[0].body ?? ''), { state: 'quarantined', test_name: 'test_login_timeout', reason: 'Quarantined from the Mergify plugin for Orca.', unquarantine_when_healthy: true })
+  assert.equal(c.fetch.calls[0].headers['Content-Type'], 'application/json')
+})
+
+for (const [status, code, refusal] of [
+  [402, 'SUBSCRIPTION_FEATURE_REQUIRED', 'quarantine-not-in-plan'],
+  [403, 'REPOSITORY_WRITE_ROLE_REQUIRED', 'write-role-required'],
+  [409, 'TEST_STATE_OVERLAP', 'already-quarantined'],
+  [422, 'TEST_NAME_GOES_BY_TOO_MANY_TESTS', 'ambiguous-test-name']
+] as const)
+  test(`quarantine relays ${code}`, async () => {
+    const c = client([['POST', TEST_STATES, { status, body: { detail: 'No.', error_code: code } }]])
+    assert.deepEqual(await c.api.quarantine(repo, 'test_login_timeout', 'r'), refuse(refusal, 'No.'))
+  })
+
+test('the three empty states are told apart on a Test Engine read', async () => {
+  const one = (status: number, body: unknown) => client([['GET', SEARCH, { status, body }]]).api.backlog(repo)
+  assert.deepEqual(await one(402, { detail: 'Plan.', error_code: 'SUBSCRIPTION_FEATURE_REQUIRED' }), refuse('quarantine-not-in-plan', 'Plan.'))
+  assert.deepEqual(await one(404, { detail: 'Not found' }), refuse('test-engine-not-set-up', 'Not found'))
+  assert.deepEqual(await one(422, { detail: 'Branch.', error_code: 'TEST_BRANCH_NOT_TRACKED' }), refuse('branch-not-tracked', 'Branch.'))
+})
+
+test('a 404 with no error_code means Test Engine is not set up, on every Test Engine endpoint', async () => {
+  const c = client([
+    ['GET', '/ci/', { status: 404, body: { detail: 'Not found' } }],
+    ['POST', '/ci/', { status: 404, body: { detail: 'Not found' } }]
+  ])
+  for (const answer of [
+    await c.api.verdicts(repo, ['test_login_timeout']),
+    await c.api.failedTests(repo, 'b-1'),
+    await c.api.failures(repo, 't-1'),
+    await c.api.quarantine(repo, 'test_login_timeout', 'r')
+  ])
+    assert.deepEqual(answer, refuse('test-engine-not-set-up', 'Not found'))
+})
