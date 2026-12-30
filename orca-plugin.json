@@ -15,7 +15,7 @@
       {
         "id": "mergify",
         "title": "Mergify",
-        "icon": "branch",
+        "icon": "layers",
         "entry": "src/presentation/panel.tsx",
         "ui": "components"
       }
@@ -32,7 +32,7 @@
       { "id": "disconnect", "title": "Mergify: Disconnect" }
     ],
     "statusBarItems": [
-      { "id": "queue", "text": "Mergify", "icon": "branch", "tooltip": "Mergify: press to refresh", "command": "refresh" }
+      { "id": "queue", "text": "Mergify", "icon": "layers", "tooltip": "Mergify: press to refresh", "command": "refresh" }
     ],
     "events": [{ "on": "workspace.created" }, { "on": "workspace.removed" }, { "on": "workspace.changed" }]
   },

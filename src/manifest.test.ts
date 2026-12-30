@@ -30,7 +30,7 @@ test('declares poll intervals and the fixing agent as settings, with the default
     [AGENT_KEY, 'string', DEFAULT_AGENT, undefined, undefined]
   ]))
 test('the panel entry is the presentation panel, with its check file beside it', () => {
-  assert.deepEqual(m.contributes.panels, [{ id: 'mergify', title: 'Mergify', icon: 'branch', entry: 'src/presentation/panel.tsx', ui: 'components' }])
+  assert.deepEqual(m.contributes.panels, [{ id: 'mergify', title: 'Mergify', icon: 'layers', entry: 'src/presentation/panel.tsx', ui: 'components' }])
   assert.ok(existsSync(join(process.cwd(), 'src/presentation/panel.check.ts')))
 })
 test('four commands, and one status bar item whose press refreshes', () => {
@@ -40,5 +40,5 @@ test('four commands, and one status bar item whose press refreshes', () => {
     { id: 'refresh', title: 'Mergify: Refresh' },
     { id: 'disconnect', title: 'Mergify: Disconnect' }
   ])
-  assert.deepEqual(m.contributes.statusBarItems, [{ id: 'queue', text: 'Mergify', icon: 'branch', tooltip: 'Mergify: press to refresh', command: 'refresh' }])
+  assert.deepEqual(m.contributes.statusBarItems, [{ id: 'queue', text: 'Mergify', icon: 'layers', tooltip: 'Mergify: press to refresh', command: 'refresh' }])
 })
