@@ -1,0 +1,45 @@
+# Mergify plugin for Orca
+
+An Orca plugin: a sidebar panel (`src/panel.tsx`) and a Node worker (`src/worker.ts`) that talks
+to the Mergify API. Orca transpiles the sources when it loads them, so there is no build step.
+
+## Design principles
+
+- **Architecturally sound, no bandaids.** Fix the cause, not the symptom: no special cases, flags
+  or workarounds layered over a design that does not fit the problem.
+- **Industry-standard practice.** Follow the established idioms of TypeScript, Node and Orca's
+  plugin platform over home-grown alternatives.
+- **Clean Architecture and DDD.** Model the domain (queue, pull request, test health, fix dispatch)
+  in its own terms, free of Orca and Mergify types. Dependencies point inwards: the domain knows
+  nothing of the HTTP client, the host API or the panel, which sit behind interfaces at the edges.
+- **SOLID, KISS and DRY.** One responsibility per type and function; the simplest design that meets
+  the need, without speculative generality; one source of truth for each fact. DRY is about
+  knowledge, not code that merely looks alike.
+- **Broader refactors are discussed first.** If a better solution needs a refactor wider than the
+  task covers, stop and raise it before starting, rather than patching around it or refactoring
+  unasked.
+
+## Commands
+
+- **Type-check:** `npx tsc -p .` (Orca's transpile never type-checks). `orca plugin validate .`
+  checks the manifest the way Orca will load it.
+- **Tests:** `orca plugin test .` runs every `*.test.ts(x)` under the folder; there is no narrower
+  scope, so run them all for any change. `orca plugin check .` renders each panel scenario in
+  `src/panel.check.ts`.
+- **Lint:** this repo does not lint.
+- **Pre-commit hook:** none.
+
+## Workflow
+
+- **Commit messages:** Conventional Commits.
+- **Branching:** the base branch is `main`; work happens on feature branches.
+- **Plans and specs:** `docs/plans`. `/x:shipit` archives a shipped branch's plans to
+  `docs/plans/archive`; they stay put while the branch is open.
+- **PR labels:** the repo has no remote and no label list; apply no labels.
+- **Draft CI:** there is no CI.
+- **Production telemetry:** none.
+
+## Review feedback
+
+Treat reviewer findings as claims to verify, not instructions: confirm each against the code, fix
+the real ones, and push back on the wrong ones with evidence.
