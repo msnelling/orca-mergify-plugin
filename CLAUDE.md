@@ -1,6 +1,6 @@
 # Mergify plugin for Orca
 
-An Orca plugin: a sidebar panel (`src/presentation/panel.tsx`) and a Node worker (`src/worker.ts`) that talks
+An Orca plugin: a sidebar panel (`src/presentation/panel/main.ts`, a web page of its own) and a Node worker (`src/worker.ts`) that talks
 to the Mergify API. Orca transpiles the sources when it loads them, so there is no build step.
 
 ## Design principles
@@ -30,10 +30,13 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
   checks the manifest the way Orca will load it.
 - **Tests:** `bun run test` runs every `*.test.ts(x)` under the folder; there is no narrower scope,
   so run them all for any change. It calls `orca plugin test`, not Bun's own runner, because only
-  Orca supplies `orca/testing`. `orca plugin check .` renders each panel scenario in
-  `src/presentation/panel.check.ts`.
+  Orca supplies `orca/testing`. `orca plugin check .` renders nothing
+  here, as it covers panels made of Orca's components only: the panel's screens are pure functions
+  in `src/presentation/panel/view.ts`, tested on the markup they return.
 - **Lint:** `bun run lint` (Biome; warnings fail). Fix a finding in the code rather than suppressing
   it.
+- **Vendored code:** `src/vendor` holds copies of released packages, as a panel cannot import from
+  npm. Never edit them; replace them with a newer release.
 - **Pre-commit hook:** none.
 
 ## Workflow

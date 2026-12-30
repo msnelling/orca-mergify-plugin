@@ -12,14 +12,14 @@
 Quarantine and fix agents only ever run when you press for them.
 
 The panel and the status bar follow the focused workspace and show its GitHub repository only: the
-queue, the pull requests ready to join it and, once you press **Show flaky and broken tests**, the
-tests. The other repositories are still watched and notified of. When a pull request of one of them
+queue, drawn as a line into the default branch, the pull requests ready to join it and, once you press
+**Show**, the flaky and broken tests. The other repositories are still watched and notified of. When a pull request of one of them
 leaves the queue, the status bar names the repository, such as `web#409 left the queue`, until you
 focus one of its workspaces with the panel open.
 
 ## Requirements
 
-- Orca `>=1.4.259`.
+- Orca `>=1.4.274`, the desktop app.
 - The [GitHub CLI](https://cli.github.com) (`gh`), logged in.
 - A personal Mergify token, or the `mergify` CLI logged in.
 - Local workspaces only: workspaces on SSH or paired hosts are not covered.
@@ -28,11 +28,13 @@ focus one of its workspaces with the panel open.
 
 The Mergify panel offers two ways:
 
-- **Use Mergify CLI login** takes the token from `mergify auth login`.
-- **Paste a token** and press Save.
+- **Connect with Mergify CLI** takes the token from `mergify auth login`.
+- **Paste a token** takes a personal token, which starts with `mut_`.
+
+The panel shows each step as it is reached and, if one fails, why and what to do about it.
 
 The token is kept in Orca's encrypted plugin secrets and is sent only to `api.mergify.com`. To remove
-it, run the `Mergify: Disconnect` command.
+it, press **Disconnect** in the panel or run the `Mergify: Disconnect` command.
 
 ## Layout
 
@@ -42,7 +44,8 @@ src/domain          queue, test health and fix dispatch rules
 src/application     use cases, written against ports
 src/adapters        the Mergify API and the local CLIs
 src/adapters/orca   the Orca host
-src/presentation    presenter and panel
+src/presentation    presenter, and the panel's page in panel/
+src/vendor          copies of released packages (idiomorph 0.9.0, 0BSD)
 src/worker.ts       composition root
 ```
 
@@ -58,6 +61,10 @@ bun run typecheck
 bun run lint
 bun run test
 orca plugin validate .
-orca plugin check .        # renders each panel scenario
 orca plugin dev watch .    # loads this folder into Orca and prints its logs and reloads; Ctrl-C unloads it
 ```
+
+## Trademark
+
+The icon is Mergify's, used to show what the plugin works with. The plugin is not made or endorsed by
+Mergify.
