@@ -139,3 +139,43 @@ test('reset forgets the selection', async () => {
   m.backlog.reset()
   assert.equal(m.backlog.current(), null)
 })
+
+/** An answer the test releases, once it has been asked for. */
+function held<T>(answer: T) {
+  let release = () => {}
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let asked = () => {}
+  const wasAsked = new Promise<void>((resolve) => {
+    asked = resolve
+  })
+  const ask = async () => {
+    asked()
+    await released
+    return answer
+  }
+  return { ask, wasAsked, release }
+}
+
+for (const method of ['select', 'quarantine'] as const) {
+  test(`a plan answer to a ${method} asked before a reset does not mark the repository`, async () => {
+    const m = make()
+    const late = held(refuse('quarantine-not-in-plan'))
+    if (method === 'select') m.testHealth.backlog = late.ask
+    else m.testHealth.quarantine = late.ask
+    const before = method === 'select' ? m.backlog.select(repo) : m.backlog.quarantine(repo, 'test_login_timeout')
+    await late.wasAsked
+    m.backlog.reset()
+    late.release()
+    await before
+    let asked = 0
+    m.testHealth.backlog = async () => {
+      asked += 1
+      return ok({ tests: [flakyLogin], truncated: false })
+    }
+    await m.backlog.select(repo)
+    assert.equal(asked, 1)
+    assert.deepEqual(m.backlog.current(), { repository: repo, availability: 'available', tests: [flakyLogin], truncated: false, problem: null })
+  })
+}
