@@ -3,9 +3,9 @@
   "id": "mergify",
   "name": "Mergify",
   "version": "0.1.0",
-  "description": "A sidebar panel and the worker that answers it.",
+  "description": "Queue pull requests, watch the merge queue and fix flaky tests with Mergify.",
   "engines": {
-    "orca": ">=1.4.246"
+    "orca": ">=1.4.259"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -19,11 +19,22 @@
         "entry": "src/panel.tsx",
         "ui": "components"
       }
-    ]
+    ],
+    "settings": [
+      { "key": "activePollSeconds", "title": "Poll interval while a pull request is queued (seconds)", "type": "integer", "default": 30, "minimum": 10, "maximum": 600 },
+      { "key": "idlePollSeconds", "title": "Poll interval otherwise (seconds)", "type": "integer", "default": 300, "minimum": 60, "maximum": 3600 },
+      { "key": "fixAgent", "title": "Agent that fixes tests", "type": "string", "default": "claude", "enum": ["claude", "codex", "gemini", "opencode", "cursor", "copilot"] }
+    ],
+    "events": [{ "on": "workspace.created" }, { "on": "workspace.removed" }, { "on": "workspace.changed" }]
   },
   "capabilities": [
-    {
-      "kind": "storage:own"
-    }
+    { "kind": "agent:launch" },
+    { "kind": "notifications:show" },
+    { "kind": "secrets:own" },
+    { "kind": "settings:own" },
+    { "kind": "storage:own" },
+    { "kind": "workspace:create" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" }
   ]
 }
