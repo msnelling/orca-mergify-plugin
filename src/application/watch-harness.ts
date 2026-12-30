@@ -33,6 +33,7 @@ function tracking(...rows: TrackedPullRequest[]): TrackingState {
 const left412 = row(412, 'fix/cache-eviction', { kind: 'left', at: 1_699_999_000_000, code: 'CHECKS_FAILED', reason: 'checks failed', batchId: null, failedChecks: ['ci'], seen: false })
 const queued415 = row(415, 'feat/export-csv', { kind: 'queued', entry: { number: 415, position: 1, ahead: 0, checks: null, estimatedMergeAt: null } })
 
+export const stored412 = tracking(row(412, 'fix/cache-eviction', { kind: 'not-queued' }))
 export const stored412Left = tracking(left412)
 export const stored412LeftAnd415Queued = tracking(left412, queued415)
 

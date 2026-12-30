@@ -2,7 +2,7 @@ import { assert, test } from 'orca/testing'
 
 import { repositoryKey } from '../domain/queue.ts'
 import { EMPTY_TRACKING } from './ports.ts'
-import { harness, stored412Left, stored412LeftAnd415Queued, ws412, ws418, wsGhFails, wsNotGitHub } from './watch-harness.ts'
+import { harness, stored412, stored412Left,stored412LeftAnd415Queued, ws412, ws418, wsGhFails, wsNotGitHub } from './watch-harness.ts'
 
 test('without a token a refresh is inert: no host, CLI or network call', async () => {
   const h = harness({ token: null })
@@ -77,6 +77,32 @@ test('a pull request whose workspace is gone is dropped unless its row is a left
   const h = harness({ tracking: stored412LeftAnd415Queued, workspaces: [] })
   await h.watch.refresh()
   assert.deepEqual(Object.keys(h.watch.state().tracking.pullRequests), ['acme/api#412'])
+})
+
+test('a pull request whose workspace moved to another branch is dropped, even when gh cannot answer for that branch', async () => {
+  for (const path of [ws412.path, wsGhFails.path]) {
+    const h = harness({ tracking: stored412, workspaces: [{ ...ws412, path, branch: 'fix/other' }] })
+    await h.watch.refresh()
+    assert.deepEqual(Object.keys(h.watch.state().tracking.pullRequests), [])
+  }
+})
+
+test('a pull request its workspace lookup no longer answers is dropped', async () => {
+  const none = harness({ tracking: stored412, workspaces: [ws412], pullRequests: { 'fix/cache-eviction': null } })
+  const notGitHub = harness({ tracking: stored412, workspaces: [{ ...ws412, path: wsNotGitHub.path }] })
+  for (const h of [none, notGitHub]) {
+    await h.watch.refresh()
+    assert.deepEqual(Object.keys(h.watch.state().tracking.pullRequests), [])
+  }
+})
+
+test('a refused lookup on an unchanged branch keeps the row', async () => {
+  const pullRequestRefused = harness({ tracking: stored412, workspaces: [{ ...ws412, path: wsGhFails.path }] })
+  const repositoryRefused = harness({ tracking: stored412, locatorRefusal: 'cli-missing' })
+  for (const h of [pullRequestRefused, repositoryRefused]) {
+    await h.watch.refresh()
+    assert.deepEqual(h.watch.state().tracking.pullRequests, stored412.pullRequests)
+  }
 })
 
 test('a full refresh forgets the locator cache; a plain one does not', async () => {
