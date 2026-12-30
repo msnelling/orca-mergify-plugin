@@ -1,0 +1,175 @@
+import { assert, test } from 'orca/testing'
+import { ok, refuse, type Result } from '../application/ports.ts'
+import { type ExecScript, fakeExec } from './fake-exec.ts'
+import { createLocalCli } from './local-cli.ts'
+import { type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
+
+const VIEW_412 = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,baseRefName,url', '--']
+const PR_412 = {
+  number: 412,
+  state: 'OPEN',
+  isDraft: false,
+  headRefName: 'fix/cache-eviction',
+  baseRefName: 'main',
+  url: 'https://github.com/acme/api/pull/412'
+}
+const REPO = { nameWithOwner: 'acme/api', defaultBranchRef: { name: 'main' } }
+
+const answered = (body: unknown): ExecResult => ({
+  exitCode: 0,
+  stdout: typeof body === 'string' ? body : JSON.stringify(body),
+  stderr: ''
+})
+const failed = (exitCode: number, stderr = ''): ExecResult => ({ exitCode, stdout: '', stderr })
+const prOk: ExecScript = (_file, args) => answered(args[0] === 'repo' ? REPO : PR_412)
+const throwing = (error: Error): ExecScript => () => {
+  throw error
+}
+
+function cli(script: ExecScript) {
+  const exec = fakeExec(script)
+  return { cli: createLocalCli({ execFile: exec }), exec }
+}
+
+function foundValue<T>(result: Result<T | null>): T {
+  assert.equal(result.ok, true)
+  return (result as { value: T }).value
+}
+
+test('repository identity and default branch come from one gh call in the workspace path', async () => {
+  const x = cli(() => answered(REPO))
+  assert.deepEqual(await x.cli.repository('/work/api'), ok({ repository: { owner: 'acme', name: 'api' }, defaultBranch: 'main' }))
+  assert.deepEqual(x.exec.calls, [
+    { file: 'gh', args: ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'], options: { cwd: '/work/api', timeoutMs: 15_000 } }
+  ])
+})
+
+test('an empty or absent default branch is an empty string', async () => {
+  for (const defaultBranchRef of [{ name: '' }, null]) {
+    const x = cli(() => answered({ nameWithOwner: 'acme/api', defaultBranchRef }))
+    assert.equal(foundValue(await x.cli.repository('/work/api')).defaultBranch, '')
+  }
+})
+
+test('a folder gh cannot resolve to a GitHub repository is null, not a refusal', async () => {
+  assert.deepEqual(await cli(() => failed(1, 'no git remotes found')).cli.repository('/work/notes'), ok(null))
+})
+
+test('a repository lookup is refused when gh is logged out, missing, too slow or cannot be run', async () => {
+  assert.deepEqual(await cli(() => failed(4)).cli.repository('/w'), refuse('cli-not-logged-in', 'gh'))
+  assert.deepEqual(await cli(throwing(new ProgramMissingError())).cli.repository('/w'), refuse('cli-missing', 'gh'))
+  assert.deepEqual(await cli(throwing(new ExecTimeoutError())).cli.repository('/w'), refuse('unavailable', 'gh'))
+  assert.deepEqual(await cli(throwing(new Error('the program could not be run'))).cli.repository('/w'), refuse('unknown', 'gh'))
+})
+
+test('repository output that is not the expected JSON is unexpected-response', async () => {
+  const outputs = ['', 'not json', 'null', '{"nameWithOwner":"acme"}', '{"nameWithOwner":"acme/api","defaultBranchRef":{}}']
+  for (const stdout of outputs)
+    assert.deepEqual(await cli(() => answered(stdout)).cli.repository('/w'), refuse('unexpected-response', 'gh'))
+})
+
+test('a pull request is resolved by branch with its state', async () => {
+  const x = cli(() => answered(PR_412))
+  assert.deepEqual(
+    await x.cli.pullRequest('/work/api-cache', 'fix/cache-eviction'),
+    ok({
+      number: 412,
+      state: 'open',
+      headBranch: 'fix/cache-eviction',
+      baseBranch: 'main',
+      url: 'https://github.com/acme/api/pull/412'
+    })
+  )
+  assert.deepEqual(x.exec.calls, [
+    { file: 'gh', args: [...VIEW_412, 'fix/cache-eviction'], options: { cwd: '/work/api-cache', timeoutMs: 15_000 } }
+  ])
+})
+
+for (const [state, isDraft, expected] of [['OPEN', true, 'draft'], ['MERGED', false, 'merged'], ['CLOSED', false, 'closed']] as const)
+  test(`gh state ${state}${isDraft ? ' draft' : ''} is ${expected}`, async () => {
+    const x = cli(() => answered({ ...PR_412, state, isDraft }))
+    assert.equal(foundValue(await x.cli.pullRequest('/work/api-cache', 'fix/cache-eviction')).state, expected)
+  })
+
+test('no pull request for the branch is null', async () => {
+  const x = cli(() => failed(1, 'no pull requests found for branch "fix/cache-eviction"'))
+  assert.deepEqual(await x.cli.pullRequest('/work/api-cache', 'fix/cache-eviction'), ok(null))
+})
+
+test('exit 4 is gh not logged in; a missing gh is cli-missing; a timeout is unavailable; other failures are unknown', async () => {
+  assert.deepEqual(await cli(() => failed(4, 'gh auth login')).cli.pullRequest('/w', 'b'), refuse('cli-not-logged-in', 'gh'))
+  assert.deepEqual(await cli(throwing(new ProgramMissingError())).cli.pullRequest('/w', 'b'), refuse('cli-missing', 'gh'))
+  assert.deepEqual(await cli(throwing(new ExecTimeoutError())).cli.pullRequest('/w', 'b'), refuse('unavailable', 'gh'))
+  assert.deepEqual(await cli(throwing(new Error('the program could not be run'))).cli.pullRequest('/w', 'b'), refuse('unknown', 'gh'))
+  assert.deepEqual(await cli(() => failed(1, 'HTTP 502')).cli.pullRequest('/w', 'b'), refuse('unknown', 'gh'))
+})
+
+test('output that is not the expected JSON is unexpected-response', async () => {
+  const outputs = ['', 'not json', '{"number":"412"}', JSON.stringify({ ...PR_412, state: 'LOCKED' })]
+  for (const stdout of outputs)
+    assert.deepEqual(await cli(() => answered(stdout)).cli.pullRequest('/w', 'b'), refuse('unexpected-response', 'gh'))
+})
+
+test('the branch always follows --, so one that looks like a flag cannot be read as an option', async () => {
+  const x = cli(() => failed(1, 'no pull requests found'))
+  await x.cli.pullRequest('/w', '--web')
+  assert.deepEqual(x.exec.calls[0].args, [...VIEW_412, '--web'])
+})
+
+test('answers are cached per path and branch', async () => {
+  const x = cli(prOk)
+  await x.cli.pullRequest('/w', 'b')
+  await x.cli.pullRequest('/w', 'b')
+  assert.equal(x.exec.calls.length, 1)
+  await x.cli.pullRequest('/w', 'c')
+  await x.cli.pullRequest('/x', 'b')
+  assert.equal(x.exec.calls.length, 3)
+})
+
+test('a null answer is cached too', async () => {
+  const x = cli((_file, args) => failed(1, args[0] === 'pr' ? 'no pull requests found' : 'no git remotes found'))
+  await x.cli.pullRequest('/w', 'b')
+  await x.cli.pullRequest('/w', 'b')
+  await x.cli.repository('/w')
+  await x.cli.repository('/w')
+  assert.equal(x.exec.calls.length, 2)
+})
+
+test('fresh and forget bypass the cache', async () => {
+  const x = cli(prOk)
+  await x.cli.pullRequest('/w', 'b')
+  await x.cli.pullRequest('/w', 'b', { fresh: true })
+  assert.equal(x.exec.calls.length, 2)
+  x.cli.forget()
+  await x.cli.pullRequest('/w', 'b')
+  await x.cli.repository('/w')
+  await x.cli.repository('/w')
+  assert.equal(x.exec.calls.length, 4)
+})
+
+test('a fresh answer replaces the cached one', async () => {
+  let state = 'OPEN'
+  const x = cli(() => answered({ ...PR_412, state }))
+  await x.cli.pullRequest('/w', 'b')
+  state = 'MERGED'
+  await x.cli.pullRequest('/w', 'b', { fresh: true })
+  assert.equal(foundValue(await x.cli.pullRequest('/w', 'b')).state, 'merged')
+})
+
+test('refusals are not cached', async () => {
+  const x = cli(() => failed(4))
+  await x.cli.pullRequest('/w', 'b')
+  await x.cli.pullRequest('/w', 'b')
+  await x.cli.repository('/w')
+  await x.cli.repository('/w')
+  assert.equal(x.exec.calls.length, 4)
+})
+
+test('an answer that arrives after forget is not cached', async () => {
+  const x = cli(prOk)
+  const underWay = x.cli.pullRequest('/w', 'b')
+  x.cli.forget()
+  await underWay
+  await x.cli.pullRequest('/w', 'b')
+  assert.equal(x.exec.calls.length, 2)
+})
