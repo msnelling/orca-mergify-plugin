@@ -14,7 +14,7 @@ export type Connection = {
   connectWithToken(token: string): Promise<Result<void>>
   connectWithCli(): Promise<Result<void>>
   disconnect(): Promise<Result<void>>
-  /** As `disconnect`, but not asked for by the user, so the reason stays on show. */
+  /** For when Mergify rejected the token: the reason stays on show, and the account is left even when the token cannot be deleted. */
   dropRejectedToken(): Promise<Result<void>>
 }
 
@@ -81,7 +81,8 @@ export function createConnection(deps: {
     },
     dropRejectedToken: async () => {
       const cleared = await credentials.clear()
-      if (cleared.ok) await leaveAccount()
+      // Even when it is still stored: the account is over, and a row left behind could still be asked about with it.
+      await leaveAccount()
       return cleared
     }
   }

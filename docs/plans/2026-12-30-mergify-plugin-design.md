@@ -227,7 +227,8 @@ Behaviour decided here:
 - **Token:** one personal Mergify user token (`mut_…`), which acts as its owner across every
   organisation they can reach. Organisation-scoped application keys are not supported in version 1.
   A 401 disconnects the plugin; a 403 or 404 on one repository marks only that repository
-  inaccessible.
+  inaccessible. Why a token was rejected is kept for the worker's session only: after a restart the
+  connect screen gives no reason, and a rejected token that could not be deleted is asked with again.
 - **Ready to queue:** open, non-draft pull requests of local workspaces that are not queued and
   have no queue request pending. The plugin does not pre-judge approval or CI; it relays Mergify's
   refusal code if Queue is pressed too early. Re-resolved on workspace events and on Refresh.

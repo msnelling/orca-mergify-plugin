@@ -159,6 +159,13 @@ test('dropping a token Mergify rejected does what a disconnect does, but keeps t
   assert.deepEqual([refreshes(), backlogResets(), forgotten()], [1, 1, 0])
 })
 
+test('a rejected token that cannot be deleted takes what was tracked with it all the same', async () => {
+  const { connection, store, refreshes, backlogResets, forgotten } = make({ token: 'mut_test_0000', tracking: tracked, clear: async () => refuse('secrets-unavailable') })
+  assert.deepEqual(await connection.dropRejectedToken(), refuse('secrets-unavailable'))
+  assert.deepEqual(store.current(), EMPTY_TRACKING)
+  assert.deepEqual([refreshes(), backlogResets(), forgotten()], [1, 1, 0])
+})
+
 test('the reason of an earlier rejection is forgotten once the user has connected or disconnected, not when either is refused', async () => {
   const done = make({ token: 'mut_test_0000' })
   await done.connection.disconnect()

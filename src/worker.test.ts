@@ -351,6 +351,15 @@ test('Mergify rejecting the stored token disconnects, says why in the panel and 
   await b.worker.deactivate()
 })
 
+test('once Mergify has rejected the token no command asks with it, even when it could not be deleted', async () => {
+  const b = await boot({ storage: { tracking: stored409Left }, statusAnswers: 401, userAnswers: 401, focused: 'identity:ws-409', results: { 'secrets.delete': unavailable } })
+  await b.settle()
+  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: ['Mergify rejected the token.'] })
+  await b.worker.command('queue')
+  assert.ok(!b.fetch.calls.some((c) => c.method === 'POST'))
+  await b.worker.deactivate()
+})
+
 test('a token rejected while the user is connecting is answered in the panel, not by notification', async () => {
   const b = await boot({ secrets: {}, userAnswers: 401 })
   assert.deepEqual(await b.worker.request('connection.saveToken', { token: TOKEN }), refused('credential-rejected'))
