@@ -155,7 +155,7 @@ test('a workspace whose agent did not start is not passed off as an agent at wor
 
 test('ready to queue lists open, unqueued pull requests only', () => {
   const s = shown(state({ rows: [open(418), draft(421), queued(412, 1, null, null)] }))
-  assert.deepEqual(s.ready, [{ key: 'acme/api#418', number: 418, branch: 'chore/bump-deps' }])
+  assert.deepEqual(s.ready, [{ key: 'acme/api#418', number: 418, branch: 'chore/bump-deps', url: 'https://github.com/acme/api/pull/418' }])
 })
 
 test('only the focused repository is shown, under its name', () => {

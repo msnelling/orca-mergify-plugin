@@ -30,7 +30,7 @@ export type QueueRow = {
   tests: TestRow[]
   checks: CheckRow[]
 }
-export type ReadyRow = { key: string; number: number; branch: string }
+export type ReadyRow = { key: string; number: number; branch: string; url: string }
 /** Empty until the tests have been loaded: they never are without a press. */
 export type TestsSection = { note: string | null; rows: TestRow[] }
 /**

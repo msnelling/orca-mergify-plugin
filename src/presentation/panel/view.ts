@@ -123,8 +123,12 @@ function duration(ms: number): string {
   return `${Math.floor(minutes / 60)} h${rest === 0 ? '' : ` ${rest} min`}`
 }
 
-function pullRequestName(number: number, branch: string): Html {
-  return html`<div class="name" title="${branch}"><i>#${number}</i> ${branch}</div>`
+const EXTERNAL = html`<svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M4.5 2H2v8h8V7.5M7 2h3v3M10 2 5.5 6.5"/></svg>`
+
+/** Opens the pull request in the browser. */
+function pullRequestName({ key, number, branch, url }: ReadyRow): Html {
+  const press: Press = { do: 'open', url, subject: key }
+  return html`<button type="button" class="name" title="Open ${branch} on GitHub" data-press="${JSON.stringify(press)}"><span><i>#${number}</i> ${branch}</span>${EXTERNAL}</button>`
 }
 
 /** The stretch of the lane between the default branch and the first in line: it fills as the checks pass. */
@@ -150,14 +154,15 @@ function laneRow(id: string, look: string, name: Html, said: string, action: Par
 }
 
 function queuedRow(model: PanelModel, row: QueueRow): Html {
-  const { key, kind, number, branch } = row
+  const { key, kind } = row
   const leave = kind === 'queued' && button(model, 'quiet', 'Leave queue', { do: 'request', name: 'queue.remove', input: { pullRequest: key }, subject: key }, 'Leaving…')
-  return laneRow(`lane-${key}`, kind, pullRequestName(number, branch), place(row), leave, refusalAt(model, key))
+  return laneRow(`lane-${key}`, kind, pullRequestName(row), place(row), leave, refusalAt(model, key))
 }
 
-function readyRow(model: PanelModel, { key, number, branch }: ReadyRow): Html {
+function readyRow(model: PanelModel, row: ReadyRow): Html {
+  const { key } = row
   const queue = button(model, 'primary', 'Queue', { do: 'request', name: 'queue.add', input: { pullRequest: key }, subject: key }, 'Queueing…')
-  return laneRow(`lane-${key}`, 'ready', pullRequestName(number, branch), 'Not queued', queue, refusalAt(model, key))
+  return laneRow(`lane-${key}`, 'ready', pullRequestName(row), 'Not queued', queue, refusalAt(model, key))
 }
 
 /** The pull requests of others between two of the user's own, or ahead of the first. */
@@ -234,12 +239,12 @@ function checkItem(model: PanelModel, look: Look, { key, name, canFix, fix }: Ch
 
 /** A pull request that left the queue: off the lane, with what made it fail and what can be done about that. */
 function departure(model: PanelModel, row: QueueRow): Html {
-  const { key, number, branch, url, projectId, reason, tests, checks } = row
+  const { key, projectId, reason, tests, checks } = row
   const actedOn = checks.filter(({ canFix, fix }) => canFix || fix)
   const named = checks.filter((check) => !actedOn.includes(check) && !reason?.includes(check.name)).map(({ name }) => name)
   const offersFix = [...tests, ...checks].some(({ canFix }) => canFix)
   return html`<section class="departure" id="left-${key}"><span class="dot"></span>
-    ${pullRequestName(number, branch)}
+    ${pullRequestName(row)}
     <p class="why">Left the queue${reason && `. ${capitalised(reason)}`}</p>
     ${named.length > 0 && html`<p class="aside">Failed: ${list.format(named)}</p>`}
     ${tests.length + actedOn.length > 0 && html`<ul class="failures">
@@ -248,7 +253,6 @@ function departure(model: PanelModel, row: QueueRow): Html {
     </ul>`}
     <div class="actions">
       ${button(model, offersFix ? 'secondary' : 'primary', 'Requeue', { do: 'request', name: 'queue.add', input: { pullRequest: key }, subject: key }, 'Queueing…')}
-      ${button(model, 'quiet', 'Open pull request', { do: 'open', url, subject: key })}
       ${button(model, 'quiet', 'Dismiss', { do: 'request', name: 'departure.dismiss', input: { pullRequest: key }, subject: key }, 'Dismissing…')}
     </div>${refusalAt(model, key)}</section>`
 }

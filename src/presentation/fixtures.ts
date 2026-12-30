@@ -53,7 +53,7 @@ export const queuedView: RepositoryView = {
       checks: []
     }
   ],
-  ready: [{ key: 'acme/api#418', number: 418, branch: 'chore/bump-deps' }],
+  ready: [{ key: 'acme/api#418', number: 418, branch: 'chore/bump-deps', url: 'https://github.com/acme/api/pull/418' }],
   placeholder: null
 }
 

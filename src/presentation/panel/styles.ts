@@ -87,6 +87,11 @@ input[aria-invalid='true'] { border-color: var(--failed); }
 .pull-request { display: flex; justify-content: space-between; align-items: flex-start; gap: 4px 10px; }
 .pull-request > div { min-width: 0; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
+button.name { display: flex; align-items: center; gap: 5px; max-width: 100%; padding: 0; border: 0; line-height: inherit; }
+button.name span { overflow: hidden; text-overflow: ellipsis; }
+button.name:hover span { text-decoration: underline; text-underline-offset: 3px; }
+button.name svg { flex: none; fill: none; stroke: var(--quiet); stroke-width: 1.25; }
+button.name:hover svg { stroke: currentColor; }
 .name i { margin-right: 3px; color: var(--quiet); font-style: normal; font-weight: 400; }
 
 .departure { position: relative; margin-bottom: 16px; padding: 0 0 14px 28px; border-bottom: 1px solid var(--line); }

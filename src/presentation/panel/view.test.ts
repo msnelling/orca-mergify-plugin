@@ -21,7 +21,8 @@ function draw(snapshot: Snapshot | null, over: Partial<PanelModel> = {}) {
   const buttons = [...markup.matchAll(/<button type="button" class="(\w+)" data-press="([^"]*)"([^>]*)>([^<]*)</g)].map(([, look, press, rest, label]) => ({
     look, label, press: JSON.parse(plain(press)) as Press, isPending: rest.includes('aria-disabled="true"')
   }))
-  return { markup, spoken: plain(spoken[1]), text: textsIn(markup).join(' | '), buttons, labels: buttons.map(({ label }) => label) }
+  const links = [...markup.matchAll(/<button type="button" class="name"[^>]* data-press="([^"]*)"/g)].map(([, press]) => JSON.parse(plain(press)) as Press)
+  return { links, markup, spoken: plain(spoken[1]), text: textsIn(markup).join(' | '), buttons, labels: buttons.map(({ label }) => label) }
 }
 const drawView = (repository: RepositoryView, over?: Partial<PanelModel>) => draw(fixtures.connectedTo(repository), over)
 const [first, second] = fixtures.queuedView.queue
@@ -127,20 +128,19 @@ test('a departure stands above the lane with its reason, its failures and what c
   const { text, buttons, markup } = draw(fixtures.failed)
   assert.ok(text.indexOf('fix/login-timeout') < text.indexOf('main'))
   assert.match(text, /#409 \| fix\/login-timeout \| Left the queue\. Checks failed \| Failed: build \/ lint \| test_login_timeout \| Flaky \| , high impact/)
-  const inDeparture = buttons.slice(0, 5)
+  const inDeparture = buttons.slice(0, 4)
   assert.deepEqual(inDeparture.map(({ label, look }) => [label, look]), [
-    ['Fix with agent', 'primary'], ['Quarantine', 'secondary'], ['Requeue', 'secondary'], ['Open pull request', 'quiet'], ['Dismiss', 'quiet']
+    ['Fix with agent', 'primary'], ['Quarantine', 'secondary'], ['Requeue', 'secondary'], ['Dismiss', 'quiet']
   ])
   assert.ok(markup.includes('Other flaky and broken tests'))
 })
 
 test('its presses name the pull request, the test and the project', () => {
-  const presses = draw(fixtures.failed).buttons.slice(0, 5).map(({ press }) => press)
+  const presses = draw(fixtures.failed).buttons.slice(0, 4).map(({ press }) => press)
   assert.deepEqual(presses.map((press) => ('input' in press ? press.input : press)), [
     { kind: 'test', repository: 'acme/api', testName: 'test_login_timeout', testId: 't-1', projectId: 'p-api' },
     { repository: 'acme/api', testName: 'test_login_timeout' },
     { pullRequest: 'acme/api#409' },
-    { do: 'open', url: 'https://github.com/acme/api/pull/409', subject: 'acme/api#409' },
     { pullRequest: 'acme/api#409' }
   ])
 })
@@ -220,7 +220,7 @@ test('a refusal is shown once, at its subject, or at the top when that has gone'
 })
 
 test('a branch name cannot put markup in the page', () => {
-  const { markup } = drawView({ ...fixtures.queuedView, ready: [{ key: 'acme/api#1', number: 1, branch: '<img src=x onerror=alert(1)>' }] })
+  const { markup } = drawView({ ...fixtures.queuedView, ready: [{ key: 'acme/api#1', number: 1, branch: '<img src=x onerror=alert(1)>', url: '' }] })
   assert.ok(!markup.includes('<img'))
 })
 
@@ -246,4 +246,10 @@ test('two pull requests that failed on one test each have a row of their own, an
 
 test('only what is in the queue is counted there', () => {
   assert.ok(drawView({ ...fixtures.queuedView, queue: [first, { ...second, kind: 'requested', progress: null }] }).text.includes('1 of yours in the queue'))
+})
+
+test('the name of every pull request opens it, whether it failed, is queued or is ready', () => {
+  const { links, markup } = draw(fixtures.failed)
+  assert.deepEqual(links, [409, 412, 415, 418].map((number) => ({ do: 'open', url: `https://github.com/acme/api/pull/${number}`, subject: `acme/api#${number}` })))
+  assert.ok(markup.includes('title="Open fix/cache-eviction on GitHub"'))
 })

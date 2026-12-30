@@ -5,6 +5,7 @@
 - Queues and dequeues the focused workspace's pull request with Mergify.
 - Watches the merge queue for pull requests of your workspaces, and notifies you when one merges or
   leaves the queue unmerged.
+- Opens a pull request in your browser when you press its name.
 - On a failed pull request, lets you requeue it, quarantine a failing test, or start an agent to fix
   it.
 - Lists a repository's flaky and broken tests, with the same Quarantine and fix actions.

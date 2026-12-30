@@ -188,7 +188,7 @@ function readyRows(rows: TrackedPullRequest[]): ReadyRow[] {
   return rows
     .filter((row) => isReadyToQueue(row.state, row.standing))
     .sort((a, b) => a.ref.number - b.ref.number)
-    .map(({ ref, branch }) => ({ key: pullRequestKey(ref), number: ref.number, branch }))
+    .map(({ ref, branch, url }) => ({ key: pullRequestKey(ref), number: ref.number, branch, url }))
 }
 
 function problemNote(problem: Refusal): string {
