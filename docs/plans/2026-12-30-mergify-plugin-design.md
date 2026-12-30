@@ -187,6 +187,9 @@ Rules that follow from the structure:
   path to panel state and no optimistic update.
 - Quarantine and fix dispatch are reachable only from panel request handlers, never from the
   refresh loop, so "always a press" is structural.
+- Tracking state is written only through an atomic update on the latest stored state, never by
+  saving a copy loaded earlier. A refresh merges its results in, so it cannot undo a dismiss, a
+  queue request or a fix dispatch made while it ran, and it discards them if the token changed.
 - Handlers return a typed result (done, or a refusal with a reason) that the panel shows inline;
   they do not throw strings.
 - On start, the first refresh diffs against the state saved in `orca.storage`, so a pull request

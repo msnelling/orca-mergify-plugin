@@ -183,7 +183,11 @@ export interface Workspaces {
   subscribe(listener: () => void): () => void
 }
 export interface FixAgentLauncher { launch(request: { projectId: string; name: string; baseBranch: string; agent: string; brief: string }): Promise<Result<LaunchedFix>> }
-export interface TrackingStore { load(): Promise<TrackingState>; save(state: TrackingState): Promise<void> }
+export interface TrackingStore {
+  load(): Promise<TrackingState>
+  /** The only way to write. Changes run one at a time, each on the state the previous one left; returns what is now stored. A change that returns the state it was given writes nothing. */
+  update(change: (latest: TrackingState) => TrackingState): Promise<TrackingState>
+}
 export interface Credentials { token(): Promise<string | null>; store(token: string): Promise<Result<void>>; clear(): Promise<void> }
 export interface Notifier { notify(notice: Notice): Promise<void> }
 export interface Clock { now(): number }
@@ -676,7 +680,7 @@ test('isConnected reflects the stored token', async () => {
 
 - [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Write `ports.ts`** (Shared Contracts, verbatim) **and the four fakes.**
-- [ ] **Step 4: Implement `createConnection`.** A valid token is one line, has no whitespace, starts with `mut_` and has at least one character after it. Order on connect: validate → verify → `credentials.store` → `store.save(EMPTY_TRACKING)` → `refresh`; any refusal stops and is returned unchanged. `disconnect`: `credentials.clear` → `store.save(EMPTY_TRACKING)` → `refresh`.
+- [ ] **Step 4: Implement `createConnection`.** A valid token is one line, has no whitespace, starts with `mut_` and has at least one character after it. Order on connect: validate → verify → `credentials.store` → `store.update(() => EMPTY_TRACKING)` → `refresh`; any refusal stops and is returned unchanged. `disconnect`: `credentials.clear` → `store.update(() => EMPTY_TRACKING)` → `refresh`.
 - [ ] **Step 5: Run the gate.**
 - [ ] **Step 6: Commit**
 
@@ -764,8 +768,94 @@ git add src/application/watch-queue.ts src/application/watch-queue.test.ts src/a
 git commit -m "feat(application): locate the pull requests of local workspaces"
 ```
 
+### Task 7a: Application — atomic tracking updates
+**Risk:** high
+
+Approved change to a shared contract. `TrackingStore` had `load` and `save`, so two writers could overwrite each other: a refresh loads, spends seconds on `gh` and Mergify, then saves over a dismiss, a seen mark, a queue request, a fix dispatch or a disconnect made meanwhile. **Task 8's code is already on the branch** (commits `1513692` and `f2a5f39`): this task changes the code as it stands, `markSeen` and `dismiss` included.
+
+**Files:**
+- Modify: `src/application/ports.ts`, `src/application/fakes.ts`, `src/application/connection.ts`, `src/application/watch-queue.ts`
+- Test: `src/application/connection.test.ts`, `src/application/watch-queue.test.ts`
+
+**Interfaces:**
+- Consumes: Tasks 6–8 as committed.
+- Produces: `TrackingStore.update` (Shared Contracts) in place of `save`; `fakeStore` implements it; a refresh that never undoes a change made while it ran.
+
+**The merge rule.** When a refresh has its results it applies them inside one `store.update`, to the latest state, not to the state it loaded:
+- A row's standing and failed tests come from the refresh, unless the stored standing is no longer the one the refresh loaded; then the stored standing and failed tests win, and only the located facts (`url`, `state`, workspace, project, branch) come from the refresh.
+- `lastSeenAt` for a repository advances only when none of its rows kept a stored standing, so a departure that was not applied is read again.
+- `dispatches` are the latest ones, less those the refresh found ended.
+- A notice is sent only for a transition that was saved.
+- When the token is no longer the one the refresh started with (`credentials.token()` read again just before the update), the results are discarded: nothing is saved, published or notified. A reset queued after that check runs after the update, so the old account's data cannot survive it.
+
+- [ ] **Step 1: Write the failing tests.** `held(h)` replaces `h.mergeQueue.read` with one that waits for `release(result)` and resolves `started` when it is called.
+
+```ts
+test('a dismiss made while a refresh runs survives it', async () => {
+  const h = harness({ tracking: stored409Left }); await h.watch.restore(); const read = held(h)
+  const refresh = h.watch.refresh(); await read.started; await h.watch.dismiss('acme/api#409')
+  read.release(ok({ entries: [], paused: false })); await refresh
+  assert.equal(h.store.current().pullRequests['acme/api#409']?.standing.kind, 'not-queued')
+  assert.deepEqual(h.watch.state().tracking, h.store.current())
+})
+test('a seen mark made while a refresh runs survives it', async () => { /* as above with markSeen: standing.kind 'left', standing.seen true */ })
+test('a row the user did not touch still takes the refresh\'s standing', async () => {
+  /* stored409LeftAnd412Queued, reading with entry412 at position 2; dismiss #409 during the read → #409 'not-queued' and #412 queued at position 2 */
+})
+test('a dispatch recorded while a refresh runs survives it, and one the refresh found ended is still removed', async () => {
+  /* stored dispatch A whose workspace is gone; during the read store.update adds dispatch B, whose workspace is listed → dispatches are [B] */
+})
+test('a departure whose row changed meanwhile is not notified and is read again', async () => {
+  /* stored412Queued with lastSeenAt 123 and a leave event for #412; during the read store.update sets #412 to { kind: 'requested', at } → standing stays 'requested', no notice, lastSeenAt still 123 */
+})
+for (const change of ['disconnect', 'connect another token'] as const)
+  test(`${change} while a refresh runs: the old account's results are discarded`, async () => {
+    /* during the read: credentials.clear() or credentials.store('mut_b'), then store.update(() => EMPTY_TRACKING); release with entry412 →
+       store is EMPTY_TRACKING, no notice, and no state published after the change carries a pull request */
+  })
+test('a change that returns the state it was given writes nothing and tells nobody', async () => { /* markSeen with no left row → subscribers not called */ })
+```
+
+Write the sketched bodies out in full; each must fail on its assertion against the code as it stands, not on a missing method, so add `update` to the port and the fake before running them.
+
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
+- [ ] **Step 3: Implement.** Replace `save` with `update` everywhere; no `save` remains on the port. Put the merge in one pure function over (loaded state, latest state, refresh results), tested through the cases above; compare standings by value. `changeRows` runs inside `store.update`.
+- [ ] **Step 4: Run the gate.**
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/application/ports.ts src/application/fakes.ts src/application/connection.ts src/application/connection.test.ts src/application/watch-queue.ts src/application/watch-queue.test.ts
+git commit -m "fix(application): make tracking updates atomic so a refresh undoes nothing"
+```
+
+### Task 7b: The execFile edge — sanitise launch failures
+**Risk:** normal
+
+**Files:**
+- Modify: `src/adapters/node-exec.ts`
+- Test: `src/adapters/node-exec.test.ts`
+
+**Interfaces:**
+- Consumes: Task 1.
+- Produces: every rejection of `nodeExecFile` is `ProgramMissingError`, `ExecTimeoutError` or the fixed `Error('the program could not be run')`.
+
+`execFile` throws some failures instead of reporting them to its callback, so the raw Node error escapes; for a null byte in an argument its message repeats the argument.
+
+- [ ] **Step 1: Write the failing tests:** an argument holding a null byte (`'mut_test_0000\0'`), and a `cwd` that is a file (`process.execPath`), each reject with exactly the fixed message and nothing of the argument, `code` or path on the error.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL, at least on the null byte case, with Node's own message.
+- [ ] **Step 3: Implement** by catching the synchronous throw and rejecting with the same fixed error, built in one place.
+- [ ] **Step 4: Run the gate.**
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/adapters/node-exec.ts src/adapters/node-exec.test.ts
+git commit -m "fix: keep Node's own launch errors out of the execFile edge"
+```
+
 ### Task 8: Application — standings, departures and notifications
 **Risk:** normal
+
+**Already on the branch** as commits `1513692` and `f2a5f39`, with its store writes made atomic by Task 7a. Verify that the tests below exist and the gate passes; change nothing that already meets them.
 
 **Files:**
 - Modify: `src/application/watch-queue.ts`
@@ -860,7 +950,7 @@ test('dismiss removes a left row and nothing else', async () => {
 
 - [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 
-- [ ] **Step 3: Extend `refresh`.** Per repository with status `ok`, after the reading: (1) when a row whose previous standing is `queued` or `requested` is not in the reading, call `departuresSince(repo, lastSeenAt[key] ?? now − 86_400_000)` and on success set `lastSeenAt[key] = now`; keep the latest event per pull request number; (2) for a previously `queued` row with neither entry nor event, call `locator.pullRequest(path, branch, { fresh: true })` for its state; (3) compute `nextStanding` per row; (4) for a row that has just become `left` with a `batchId`, call `failedTests`, then `verdicts` for those names; for rows already `left` with failed tests, re-read `verdicts`; (5) `diffQueue` over the standings before and after, one `Notice` per transition; (6) end dispatches with `hasEnded(d, { workspaceExists, health: null })`. `markSeen` and `dismiss` load, change, save and notify only when something changed.
+- [ ] **Step 3: Extend `refresh`.** Per repository with status `ok`, after the reading: (1) when a row whose previous standing is `queued` or `requested` is not in the reading, call `departuresSince(repo, lastSeenAt[key] ?? now − 86_400_000)` and on success set `lastSeenAt[key]` to the time that repository's queue was read (a pull request it still listed may have left since); keep the latest event per pull request number; (2) for a previously `queued` row with neither entry nor event, call `locator.pullRequest(path, branch, { fresh: true })` for its state; (3) compute `nextStanding` per row; (4) for a row that has just become `left` with a `batchId`, call `failedTests`, then `verdicts` for those names; for rows already `left` with failed tests, re-read `verdicts`; (5) `diffQueue` over the standings before and after, one `Notice` per transition; (6) end dispatches with `hasEnded(d, { workspaceExists, health: null })`. `markSeen` and `dismiss` change the rows inside `store.update` and notify only when something changed. The results are applied by Task 7a's merge rule.
 
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -919,6 +1009,13 @@ test('a rejected credential disconnects through the callback and stops the refre
   let rejected = 0; const h = harness({ read: refuse('credential-rejected'), credentialRejected: async () => { rejected++ } }); await h.watch.refresh()
   assert.equal(rejected, 1); assert.equal(h.watch.state().connected, false); assert.equal(h.notifier.notices.length, 0)
 })
+test('the callback may itself refresh: a rejected credential does not wait on its own refresh', async () => {
+  const h = harness({ read: refuse('credential-rejected'), credentialRejected: async () => { await h.credentials.clear(); await h.watch.refresh({ full: true }) } })
+  await h.watch.refresh(); assert.equal(h.watch.state().connected, false)          // would never resolve if the callback ran inside the flight
+})
+test('a rejection of a token that has since been replaced does not disconnect the new one', async () => {
+  /* hold the read; credentials.store('mut_b') during it; release refuse('credential-rejected') → the callback is not called */
+})
 test('nextDelayMs is the idle interval when disconnected or without repositories, and never under one second', async () => {
   const h = harness({ token: null }); await h.watch.refresh(); assert.equal(h.watch.nextDelayMs(), 300_000)
   const due = harness(); await due.watch.refresh(); due.clock.advance(400_000); assert.equal(due.watch.nextDelayMs(), 1_000)
@@ -933,7 +1030,7 @@ test('refreshes never overlap: a call made during one waits for it, and a full c
 
 - [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 
-- [ ] **Step 3: Implement.** `pollDelayMs = max(min(baseMs · 2^failures, 1_800_000), retryAfterMs ?? 0)`. After each repository read set `dueAt = now + pollDelayMs({ baseMs, failures, retryAfterMs })` with `baseMs` active when any of its rows is `queued` or `requested`. `full` clears `no-queue`/`inaccessible`/`failing` marks and ignores `dueAt`. A failing repository keeps every standing untouched for that run. Single flight: one in-flight promise; callers during it await it; if any waiting caller asked for `full`, or any plain caller waited, exactly one more run follows (full if any asked).
+- [ ] **Step 3: Implement.** `pollDelayMs = max(min(baseMs · 2^failures, 1_800_000), retryAfterMs ?? 0)`. After each repository read set `dueAt = now + pollDelayMs({ baseMs, failures, retryAfterMs })` with `baseMs` active when any of its rows is `queued` or `requested`. `full` clears `no-queue`/`inaccessible`/`failing` marks and ignores `dueAt`. A failing repository keeps every standing untouched for that run. A rejected credential ends the run without saving; the flight is over before `credentialRejected` is called, because the worker wires it to `connection.disconnect`, which asks for a refresh; it is called only when the token is still the one the run started with. Saving follows Task 7a's merge rule. Single flight: one in-flight promise; callers during it await it; if any waiting caller asked for `full`, or any plain caller waited, exactly one more run follows (full if any asked).
 
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -993,7 +1090,7 @@ test('the focused commands report why they could not act', async () => {
 ```
 
 - [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
-- [ ] **Step 3: Implement.** The focused pull request is the tracked row whose `workspaceId` equals `workspaces.focused()?.id`. The focused commands resolve normally whatever the outcome (a palette command's return value is not shown).
+- [ ] **Step 3: Implement.** The request is recorded with `store.update` on the latest row, and nothing is written when that row is gone. The focused pull request is the tracked row whose `workspaceId` equals `workspaces.focused()?.id`. The focused commands resolve normally whatever the outcome (a palette command's return value is not shown).
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
 
@@ -1055,7 +1152,7 @@ test('reset forgets the selection', async () => { const m = make(); await m.back
 ```
 
 - [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
-- [ ] **Step 3: Implement.** The backlog is held in memory for the selected repository only and is never polled. A repository once marked `quarantine-not-in-plan` stays so until `reset()`.
+- [ ] **Step 3: Implement.** Ended dispatches are removed with `store.update`, filtering the latest ones by key. The backlog is held in memory for the selected repository only and is never polled. A repository once marked `quarantine-not-in-plan` stays so until `reset()`.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
 
@@ -1121,7 +1218,7 @@ test('clear removes the record by key', async () => { const m = make({ tracking:
 ```
 
 - [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
-- [ ] **Step 3: Implement.** Order: in-flight key set and `canDispatch` → project (the given id, else the first of `workspaces.projects()` whose `locator.repository(path)` is the target's repository) → default branch from `locator.repository(project.path)` → for a test target, `verdicts(repo, [name])` and, when `testId` is set, `failures(repo, testId)`, each tolerated on refusal → `composeBrief` → `launcher.launch` → record → save → `refresh`. The in-flight key is released in a `finally`.
+- [ ] **Step 3: Implement.** Order: in-flight key set and `canDispatch` → project (the given id, else the first of `workspaces.projects()` whose `locator.repository(path)` is the target's repository) → default branch from `locator.repository(project.path)` → for a test target, `verdicts(repo, [name])` and, when `testId` is set, `failures(repo, testId)`, each tolerated on refusal → `composeBrief` → `launcher.launch` → `store.update` adding the record to the latest dispatches → `refresh`. `clear` removes by key inside `store.update`. The in-flight key is released in a `finally`, after the record is stored.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
 
@@ -1565,27 +1662,39 @@ git commit -m "feat(adapters): keep the Mergify token in Orca's encrypted secret
 - [ ] **Step 1: Write the failing tests.**
 
 ```ts
-test('a saved state loads back equal, from a second store on the same host', async () => {
-  const m = await mountOrca({}); await createTrackingStore(m.orca).save(stored409Left)
+test('an updated state loads back equal, from a second store on the same host', async () => {
+  const m = await mountOrca({}); assert.deepEqual(await createTrackingStore(m.orca).update(() => stored409Left), stored409Left)
   assert.deepEqual(await createTrackingStore(m.orca).load(), stored409Left); assert.deepEqual(Object.keys(m.host.data().storage), ['tracking'])
 })
 test('nothing stored is the empty state', async () => assert.deepEqual(await createTrackingStore((await mountOrca({})).orca).load(), EMPTY_TRACKING))
 for (const bad of [42, 'x', [], { pullRequests: [] }, { pullRequests: {}, lastSeenAt: {}, dispatches: 'no' },
   { pullRequests: { 'acme/api#409': { standing: { kind: 'exploded' } } }, lastSeenAt: {}, dispatches: [] }, { pullRequests: {}, lastSeenAt: { 'acme/api': 'yesterday' }, dispatches: [] }])
   test(`stored ${JSON.stringify(bad).slice(0, 40)} is discarded for the empty state`, async () => assert.deepEqual(await createTrackingStore((await mountOrca({ storage: { tracking: bad as never } })).orca).load(), EMPTY_TRACKING))
-test('load reads storage once; later loads return what was last saved', async () => {
+test('load reads storage once; later loads return what was last stored', async () => {
   const m = await mountOrca({ storage: { tracking: stored409Left as never } }); const s = createTrackingStore(m.orca)
   await s.load(); await s.load(); assert.equal(m.host.callsOf('storage.get').length, 1)
-  await s.save(EMPTY_TRACKING); assert.deepEqual(await s.load(), EMPTY_TRACKING)
+  await s.update(() => EMPTY_TRACKING); assert.deepEqual(await s.load(), EMPTY_TRACKING)
 })
-test('an unavailable host loads the empty state and a failed save does not throw', async () => {
+test('an unavailable host loads the empty state and a failed write does not throw', async () => {
   const m = await mountOrca({ results: { 'storage.get': () => { throw hostError('unavailable') }, 'storage.set': () => { throw hostError('unavailable') } } })
-  const s = createTrackingStore(m.orca); assert.deepEqual(await s.load(), EMPTY_TRACKING); await s.save(stored409Left); assert.deepEqual(await s.load(), stored409Left)
+  const s = createTrackingStore(m.orca); assert.deepEqual(await s.load(), EMPTY_TRACKING); await s.update(() => stored409Left); assert.deepEqual(await s.load(), stored409Left)
+})
+test('updates made at once run one after the other, each on the state the last one left', async () => {
+  const m = await mountOrca({}); const s = createTrackingStore(m.orca); const seen = (key: string) => (t: TrackingState) => ({ ...t, lastSeenAt: { ...t.lastSeenAt, [key]: 1 } })
+  await Promise.all([s.update(seen('acme/api')), s.update(seen('acme/web'))])
+  assert.deepEqual((await createTrackingStore(m.orca).load()).lastSeenAt, { 'acme/api': 1, 'acme/web': 1 })
+})
+test('an update that returns the state it was given writes nothing', async () => {
+  const m = await mountOrca({}); await createTrackingStore(m.orca).update((t) => t); assert.equal(m.host.callsOf('storage.set').length, 0)
+})
+test('a change that throws rejects its own update and does not block the next', async () => {
+  const s = createTrackingStore((await mountOrca({})).orca); await assert.rejects(s.update(() => { throw new Error('boom') }))
+  assert.deepEqual(await s.update(() => stored409Left), stored409Left)
 })
 ```
 
 - [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
-- [ ] **Step 3: Implement** with a hand-written `isTrackingState` guard that checks every level, including each standing's `kind` and fields. There is no version field and no migration: a value that fails the guard is discarded.
+- [ ] **Step 3: Implement** `update` as a queue of one: each change starts when the write before it has settled. Use a hand-written `isTrackingState` guard that checks every level, including each standing's `kind` and fields. There is no version field and no migration: a value that fails the guard is discarded.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
 
