@@ -1,4 +1,14 @@
-import { type Credentials, EMPTY_TRACKING, ok, refuse, type Result, type TokenImporter, type TokenVerifier, type TrackingStore } from './ports.ts'
+import {
+  type Credentials,
+  EMPTY_TRACKING,
+  ok,
+  refuse,
+  type Result,
+  type TokenImporter,
+  type TokenVerifier,
+  type TrackingStore,
+  USER_TOKEN
+} from './ports.ts'
 
 export type Connection = {
   isConnected(): Promise<boolean>
@@ -6,8 +16,6 @@ export type Connection = {
   connectWithCli(): Promise<Result<void>>
   disconnect(): Promise<void>
 }
-
-const USER_TOKEN = /^mut_\S+$/
 
 export function createConnection(deps: {
   credentials: Credentials

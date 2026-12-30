@@ -59,6 +59,8 @@ export interface TestHealth {
   failures(repository: RepositoryRef, testId: string): Promise<Result<FailureSample[]>>
   quarantine(repository: RepositoryRef, testName: string, reason: string): Promise<Result<void>>
 }
+/** The shape of a personal Mergify user token. */
+export const USER_TOKEN = /^mut_\S+$/
 export interface TokenVerifier {
   verify(token: string): Promise<Result<{ login: string }>>
 }

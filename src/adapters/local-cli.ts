@@ -1,9 +1,19 @@
-import { type LocatedPullRequest, type LocatedRepository, ok, type PullRequestLocator, refuse, type Result } from '../application/ports.ts'
+import {
+  type LocatedPullRequest,
+  type LocatedRepository,
+  ok,
+  type PullRequestLocator,
+  refuse,
+  type Result,
+  type TokenImporter,
+  USER_TOKEN
+} from '../application/ports.ts'
 import { type PullRequestState, parseRepositoryKey } from '../domain/queue.ts'
 import { type ExecFile, type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
 
 const TIMEOUT_MS = 15_000
-const NOT_LOGGED_IN_EXIT = 4
+const GH_NOT_LOGGED_IN_EXIT = 4
+const TOKEN_ARGS = ['auth', 'token', '--api-url', 'https://api.mergify.com']
 const REPOSITORY_ARGS = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
 const PULL_REQUEST_ARGS = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,baseRefName,url']
 // What gh says, with exit 1, when there is nothing to find. Any other failure says nothing either way.
@@ -64,7 +74,7 @@ function toPullRequest(json: unknown): LocatedPullRequest | null {
   return { number, state: stateOf(json), headBranch: headRefName, baseBranch: baseRefName, url }
 }
 
-export function createLocalCli({ execFile }: { execFile: ExecFile }): PullRequestLocator {
+export function createLocalCli({ execFile }: { execFile: ExecFile }): PullRequestLocator & TokenImporter {
   // `forget` replaces the map, so a lookup still under way fills the discarded one.
   let answers = new Map<string, unknown>()
 
@@ -77,24 +87,36 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
   }
 
   // A refusal names the program only: its output and the error may hold a token.
+  async function run(program: 'gh' | 'mergify', args: readonly string[], options: { cwd?: string } = {}): Promise<Result<ExecResult>> {
+    try {
+      return ok(await execFile(program, args, { ...options, timeoutMs: TIMEOUT_MS }))
+    } catch (error) {
+      if (error instanceof ProgramMissingError) return refuse('cli-missing', program)
+      if (error instanceof ExecTimeoutError) return refuse('unavailable', program)
+      return refuse('unknown', program)
+    }
+  }
+
   async function gh<T>(
     cwd: string,
     args: readonly string[],
     parse: (json: unknown) => T | null,
     absent: RegExp
   ): Promise<Result<T | null>> {
-    let result: ExecResult
-    try {
-      result = await execFile('gh', args, { cwd, timeoutMs: TIMEOUT_MS })
-    } catch (error) {
-      if (error instanceof ProgramMissingError) return refuse('cli-missing', 'gh')
-      if (error instanceof ExecTimeoutError) return refuse('unavailable', 'gh')
-      return refuse('unknown', 'gh')
-    }
-    if (result.exitCode === NOT_LOGGED_IN_EXIT) return refuse('cli-not-logged-in', 'gh')
-    if (result.exitCode !== 0) return result.exitCode === 1 && absent.test(result.stderr) ? ok(null) : refuse('unknown', 'gh')
-    const value = parse(parseJson(result.stdout))
+    const ran = await run('gh', args, { cwd })
+    if (!ran.ok) return ran
+    const { exitCode, stdout, stderr } = ran.value
+    if (exitCode === GH_NOT_LOGGED_IN_EXIT) return refuse('cli-not-logged-in', 'gh')
+    if (exitCode !== 0) return exitCode === 1 && absent.test(stderr) ? ok(null) : refuse('unknown', 'gh')
+    const value = parse(parseJson(stdout))
     return value === null ? refuse('unexpected-response', 'gh') : ok(value)
+  }
+
+  async function importToken(): Promise<Result<string>> {
+    const ran = await run('mergify', TOKEN_ARGS)
+    if (!ran.ok) return ran
+    const token = ran.value.stdout.trim()
+    return ran.value.exitCode === 0 && USER_TOKEN.test(token) ? ok(token) : refuse('cli-not-logged-in', 'mergify')
   }
 
   async function pullRequestOf(path: string, branch: string): Promise<Result<LocatedPullRequest | null>> {
@@ -109,6 +131,7 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
     pullRequest: (path, branch, options) => cached(JSON.stringify([path, branch]), options?.fresh ?? false, () => pullRequestOf(path, branch)),
     forget: () => {
       answers = new Map()
-    }
+    },
+    importToken
   }
 }

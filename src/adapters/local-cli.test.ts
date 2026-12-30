@@ -195,3 +195,40 @@ test('an answer that arrives after forget is not cached', async () => {
   await x.cli.pullRequest('/w', 'b')
   assert.equal(x.exec.calls.length, 2)
 })
+
+test('the token is read once from the mergify CLI, pinned to the Mergify API URL', async () => {
+  const x = cli(() => answered('mut_test_0000\n'))
+  assert.deepEqual(await x.cli.importToken(), ok('mut_test_0000'))
+  assert.deepEqual(x.exec.calls, [
+    { file: 'mergify', args: ['auth', 'token', '--api-url', 'https://api.mergify.com'], options: { timeoutMs: 15_000 } }
+  ])
+})
+
+test('the import is never cached', async () => {
+  const x = cli(() => answered('mut_test_0000'))
+  await x.cli.importToken()
+  await x.cli.importToken()
+  assert.equal(x.exec.calls.length, 2)
+})
+
+for (const stdout of ['', 'Not logged in', 'mut_test_0000 extra', 'mut_a\nmut_b', 'token: mut_test_0000', 'ghp_other'])
+  test(`output ${JSON.stringify(stdout)} is not taken for a token`, async () => {
+    assert.deepEqual(await cli(() => answered(stdout)).cli.importToken(), refuse('cli-not-logged-in', 'mergify'))
+  })
+
+test('a failing, missing or too slow mergify CLI is told apart', async () => {
+  assert.deepEqual(await cli(() => failed(1, 'run mergify auth login')).cli.importToken(), refuse('cli-not-logged-in', 'mergify'))
+  assert.deepEqual(await cli(throwing(new ProgramMissingError())).cli.importToken(), refuse('cli-missing', 'mergify'))
+  assert.deepEqual(await cli(throwing(new ExecTimeoutError())).cli.importToken(), refuse('unavailable', 'mergify'))
+})
+
+test('nothing the mergify CLI printed appears in a refusal', async () => {
+  const result = await cli(() => ({ exitCode: 1, stdout: 'mut_test_0000', stderr: 'mut_test_0000' })).cli.importToken()
+  assert.equal(result.ok, false)
+  assert.ok(!JSON.stringify(result).includes('mut_test_0000'))
+})
+
+test('an exec failure of any kind yields a refusal without the error object', async () => {
+  const error = Object.assign(new Error('boom mut_test_0000'), { stdout: 'mut_test_0000' })
+  assert.deepEqual(await cli(throwing(error)).cli.importToken(), refuse('unknown', 'mergify'))
+})
