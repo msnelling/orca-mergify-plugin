@@ -53,6 +53,8 @@ export interface MergeQueue {
   queue(pullRequest: PullRequestRef): Promise<Result<void>>
   dequeue(pullRequest: PullRequestRef): Promise<Result<void>>
 }
+/** The most rows `TestHealth.backlog` reads, one per test, pipeline and job; past it the backlog is truncated. */
+export const BACKLOG_LIMIT = 200
 export interface TestHealth {
   backlog(repository: RepositoryRef): Promise<Result<{ tests: TestVerdict[]; truncated: boolean }>>
   verdicts(repository: RepositoryRef, testNames: readonly string[]): Promise<Result<TestVerdict[]>>

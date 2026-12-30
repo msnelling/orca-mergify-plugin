@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { ok, type Refusal, refuse, type Result } from '../application/ports.ts'
+import { BACKLOG_LIMIT, ok, type Refusal, refuse, type Result } from '../application/ports.ts'
 import { type FakeRoute, fakeFetch } from './fake-fetch.ts'
 import { createMergifyClient } from './mergify-http.ts'
 
@@ -323,6 +323,13 @@ test('the backlog stops after two pages and says it is truncated', async () => {
   const r = await c.api.backlog(repo)
   assert.equal(r.ok && r.value.truncated, true)
   assert.equal(c.fetch.calls.length, 2)
+})
+
+test('the backlog asks for no more rows than the limit the port states', async () => {
+  const c = endlessTests()
+  await c.api.backlog(repo)
+  const asked = c.fetch.calls.map((call) => Number(new URL(call.url).searchParams.get('per_page')))
+  assert.equal(asked[0] * asked.length, BACKLOG_LIMIT)
 })
 
 test('verdicts ask by name, encoding awkward names', async () => {

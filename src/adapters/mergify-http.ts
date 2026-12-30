@@ -1,4 +1,5 @@
 import {
+  BACKLOG_LIMIT,
   type MergeQueue,
   ok,
   type QueueReading,
@@ -21,8 +22,9 @@ const API_VERSION = '2026-12-14'
 const TIMEOUT_MS = 20_000
 const DETAIL_LIMIT = 200
 const LOG_PAGE_LIMIT = 5
-const BACKLOG_PAGE_LIMIT = 2
-const SEARCH_PAGE_SIZE = { per_page: '100' }
+const SEARCH_PAGE_ROWS = 100
+const SEARCH_PAGE_SIZE = { per_page: String(SEARCH_PAGE_ROWS) }
+const BACKLOG_PAGE_LIMIT = BACKLOG_LIMIT / SEARCH_PAGE_ROWS
 /** Servers and proxies refuse a URL that is too long, and each name of a verdict search lengthens it. */
 const URL_LIMIT = 6000
 /** Far past what a batch's tests can fill: it only ends a chain of next links that would not end. */

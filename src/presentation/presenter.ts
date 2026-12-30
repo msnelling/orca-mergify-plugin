@@ -1,4 +1,4 @@
-import type { Notice, Refusal, RefusalCode, Result, StatusBarModel, TrackedPullRequest } from '../application/ports.ts'
+import { BACKLOG_LIMIT, type Notice, type Refusal, type RefusalCode, type Result, type StatusBarModel, type TrackedPullRequest } from '../application/ports.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
 import type { RepositoryStatus, WatchState } from '../application/watch-queue.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
@@ -22,8 +22,7 @@ type Offers = {
 
 const REASON_LIMIT = 120
 const TOOLTIP_REFRESH = 'Mergify: press to refresh'
-/** A truncated backlog holds the two pages of 100 that the Mergify client reads. */
-const TRUNCATED_NOTE = 'Showing the first 200 tests.'
+const TRUNCATED_NOTE = `Showing the first ${BACKLOG_LIMIT} tests.`
 const KIND_ORDER: Record<ShownStanding['kind'], number> = { queued: 0, requested: 1, left: 2 }
 
 const SENTENCES: Record<RefusalCode, string> = {
@@ -212,23 +211,26 @@ function problemNote(problem: Refusal): string {
   return stopsMatching ? `${sentence.slice(0, -1)}, so pull requests cannot be matched to workspaces.` : sentence
 }
 
-function notesFor({ repositories, problems }: WatchState): string[] {
-  const told = new Set<RefusalCode>()
-  const notes: string[] = []
-  for (const { ref, status } of repositories) {
-    if (status === 'ok') continue
-    const { note, tells } = REPOSITORY_NOTES[status]
-    notes.push(note(repositoryKey(ref)))
-    for (const code of tells) told.add(code)
-  }
+/** Whether the notes of repositories in these statuses already tell this problem. */
+function isTold(problem: Refusal, statuses: readonly RepositoryStatus[]): boolean {
   // A command line tool's refusal is never one a repository note tells, whatever its code.
-  const untold = problems.filter((problem) => programOf(problem) !== null || !told.has(problem.code))
+  return programOf(problem) === null && statuses.some((status) => status !== 'ok' && REPOSITORY_NOTES[status].tells.includes(problem.code))
+}
+
+function notesFor({ repositories, problems }: WatchState): string[] {
+  const notes = repositories.flatMap(({ ref, status }) => (status === 'ok' ? [] : [REPOSITORY_NOTES[status].note(repositoryKey(ref))]))
+  const statuses = repositories.map(({ status }) => status)
+  const untold = problems.filter((problem) => !isTold(problem, statuses))
   return [...new Set([...notes, ...untold.map(problemNote)])]
 }
 
-function backlogNote({ availability, truncated, problem }: BacklogView): string | null {
+function backlogNote({ repository, availability, truncated, problem }: BacklogView, repositories: WatchState['repositories']): string | null {
   if (availability !== 'available') return AVAILABILITY_NOTES[availability]
-  if (problem) return describeRefusal(problem)
+  if (problem) {
+    const key = repositoryKey(repository)
+    const ownStatuses = repositories.filter(({ ref }) => repositoryKey(ref) === key).map(({ status }) => status)
+    return isTold(problem, ownStatuses) ? null : describeRefusal(problem)
+  }
   return truncated ? TRUNCATED_NOTE : null
 }
 
@@ -238,7 +240,7 @@ function testsSection(watch: WatchState, backlog: BacklogView | null, offers: Of
   return {
     repositories,
     selected: repositoryKey(backlog.repository),
-    note: backlogNote(backlog),
+    note: backlogNote(backlog, watch.repositories),
     rows: backlog.availability === 'available' ? backlog.tests.map((test) => testRow(backlog.repository, test, 'backlog', offers)) : []
   }
 }

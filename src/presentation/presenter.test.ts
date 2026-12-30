@@ -188,6 +188,25 @@ test("a 402 also hides Quarantine on that repository's failed rows", () => {
   assert.equal(s.queue[0].tests[0].canQuarantine, false)
 })
 
+test("a problem the selected repository's note already tells is not said again in the tests section", () => {
+  const told = [
+    ['no-queue', 'no-merge-queue'],
+    ['inaccessible', 'repository-inaccessible'],
+    ['failing', 'rate-limited'],
+    ['failing', 'unavailable']
+  ] as const
+  for (const [status, code] of told) {
+    const s = shown(state({ repositories: [repoStatus('acme/api', status)] }), view('available', { problem: { code, detail: null } }))
+    assert.equal(s.tests.note, null)
+  }
+})
+
+test("another repository's note, or one that tells something else, leaves the backlog's problem in place", () => {
+  const problem = { code: 'repository-inaccessible', detail: null } as const
+  const s = shown(state({ repositories: [repoStatus('acme/ops', 'inaccessible'), repoStatus('acme/api', 'failing')] }), view('available', { problem }))
+  assert.equal(s.tests.note, describeRefusal(problem))
+})
+
 test('the status bar: disconnected, idle, queued, and a departure not yet seen', () => {
   const bar = (watch: WatchState) => presentStatusBar({ watch, backlog: null, now })
   assert.deepEqual(bar({ ...state(), connected: false }), { text: 'Not connected', tone: 'neutral', tooltip: 'Mergify: open the panel to connect' })
