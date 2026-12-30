@@ -19,8 +19,8 @@ export const ws412 = workspace(412, '/work/api-cache', 'fix/cache-eviction')
 export const ws418 = workspace(418, '/work/api-deps', 'chore/bump-deps')
 /** The workspace of the stored #409 rows, whose pull request lookup answers. */
 export const ws409 = workspace(409, '/work/api-timeout', 'fix/login-timeout')
-/** Its path is not a GitHub repository. */
-export const wsNotGitHub = workspace(1, '/work/notes', 'main')
+/** Its path is not a GitHub repository, and no project holds it. */
+export const wsNotGitHub: LocalWorkspace = { ...workspace(1, '/work/notes', 'main'), projectId: null }
 /** `gh` is not logged in for its pull request lookup. */
 export const wsGhFails = workspace(409, '/work/api-login', 'fix/login-timeout')
 

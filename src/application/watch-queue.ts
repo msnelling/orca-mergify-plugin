@@ -233,28 +233,40 @@ export function createQueueWatch(deps: {
     publish(next)
   }
 
-  async function locateRepositories(paths: Iterable<string>, problems: Problems): Promise<RepositoriesByPath> {
-    const located: RepositoriesByPath = new Map()
-    for (const path of new Set(paths)) {
-      const lookup = await locator.repository(path)
-      const repository = valueFrom(lookup, problems)
-      located.set(path, lookup.ok ? repository : undefined)
+  /** Asked once per project: its workspaces are checkouts of the same repository. A workspace that no listed project holds is asked about by itself. */
+  async function locateRepositories(projects: LocalProject[], local: LocalWorkspace[], problems: Problems): Promise<RepositoriesByPath> {
+    const projectPaths = new Map(projects.map(({ id, path }) => [id, path]))
+    /** By path, the path whose lookup answers for it. */
+    const askedAt = new Map(projects.map(({ path }) => [path, path]))
+    for (const { path, projectId } of local) {
+      const projectPath = projectId === null ? undefined : projectPaths.get(projectId)
+      if (!askedAt.has(path)) askedAt.set(path, projectPath ?? path)
     }
-    return located
+    const asked = await Promise.all([...new Set(askedAt.values())].map(async (path) => ({ path, lookup: await locator.repository(path) })))
+    const answers: RepositoriesByPath = new Map()
+    for (const { path, lookup } of asked) {
+      const repository = valueFrom(lookup, problems)
+      answers.set(path, lookup.ok ? repository : undefined)
+    }
+    return new Map([...askedAt].map(([path, source]) => [path, answers.get(source)]))
   }
 
   /** A row already tracked keeps what has been learnt about its stay in the queue. */
   async function locatePullRequests(local: LocalWorkspace[], located: RepositoriesByPath, tracked: Rows, problems: Problems): Promise<{ found: Rows; unanswered: UnansweredBranches }> {
     const found: Rows = {}
     const unanswered: UnansweredBranches = new Map()
-    for (const { id, projectId, path, branch } of local) {
+    const answerable = local.flatMap(({ id, projectId, path, branch }) => {
       const own = located.get(path)
-      if (branch === null || own === null) continue
+      if (branch === null || own === null) return []
       if (own === undefined) {
         unanswered.set(id, branch)
-        continue
+        return []
       }
-      const lookup = await locator.pullRequest(path, branch)
+      return [{ id, projectId, path, branch, own }]
+    })
+    const asked = await Promise.all(answerable.map(async (workspace) => ({ ...workspace, lookup: await locator.pullRequest(workspace.path, workspace.branch) })))
+    // In list order, whichever answered first: of two workspaces on one pull request, the last has its row.
+    for (const { id, projectId, branch, own, lookup } of asked) {
       if (!lookup.ok) unanswered.set(id, branch)
       const pullRequest = valueFrom(lookup, problems)
       if (!pullRequest) continue
@@ -416,7 +428,7 @@ export function createQueueWatch(deps: {
     const local = listed.value
     const projects = listedProjects.value
     const problems: Problems = new Map()
-    const located = await locateRepositories([...projects, ...local].map(({ path }) => path), problems)
+    const located = await locateRepositories(projects, local, problems)
     const { found, unanswered } = await locatePullRequests(local, located, loaded.pullRequests, problems)
     const rows = { ...carriedOver(loaded.pullRequests, unanswered), ...found }
     const covered = coveredRepositories(projects, located, rows)

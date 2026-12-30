@@ -95,6 +95,54 @@ test('covers each repository once, with its default branch and projects', async 
   assert.equal(h.mergeQueue.calls.filter((c) => c.method === 'read').length, 1)
 })
 
+const repositoryLookups = (h: Harness) => h.locator.calls.filter((c) => c.method === 'repository').map((c) => c.args[0])
+
+test("a repository is looked up once per project, and once for each workspace that no listed project holds", async () => {
+  const loose = { ...ws409, projectId: null }
+  const unlisted = { ...ws418, projectId: 'p-remote' }
+  const h = harness({ workspaces: [ws412, { ...ws412, id: 'identity:ws-2', path: '/work/api-2' }, loose, unlisted] })
+  await h.watch.refresh()
+  assert.deepEqual(repositoryLookups(h), [project.path, loose.path, unlisted.path])
+  assert.deepEqual(Object.keys(h.watch.state().tracking.pullRequests).sort(), ['acme/api#409', 'acme/api#412', 'acme/api#418'])
+})
+
+test("a project's refused lookup stands for its workspaces: they are not asked about, and their rows are kept", async () => {
+  const h = harness({ tracking: stored412, workspaces: [ws412] })
+  h.locator.repository = async () => refuse('unavailable', 'gh')
+  await h.watch.refresh()
+  assert.deepEqual(h.locator.calls.map((c) => [c.method, c.args[0]]), [['repository', project.path]])
+  assert.deepEqual(h.watch.state().tracking.pullRequests, stored412.pullRequests)
+  assert.deepEqual(h.watch.state().problems, [{ code: 'unavailable', detail: 'gh' }])
+})
+
+/** Lets every pending step that waits on nothing outside the test run. */
+const settled = () => new Promise((resolve) => setImmediate(resolve))
+
+test('lookups go out together, and their answers are taken in list order whatever order they arrive in', async () => {
+  const web = { ...project, id: 'p-web', path: '/work/web' }
+  const ops = { ...project, id: 'p-ops', path: '/work/ops' }
+  // Two checkouts of one pull request.
+  const again = { ...ws412, id: 'identity:ws-2', path: '/work/api-cache-2' }
+  const h = harness({ projects: [project, web, ops], workspaces: [ws412, ws418, ws409, again] })
+  const waiting: { path: string; answer: () => void }[] = []
+  const lateAnswer = <T>(path: string, answer: T) => new Promise<T>((resolve) => waiting.push({ path, answer: () => resolve(answer) }))
+  const answerLastFirst = () => {
+    for (const { answer } of waiting.splice(0).reverse()) answer()
+  }
+  h.locator.repository = (path) => lateAnswer(path, path === project.path ? ok({ repository: repo, defaultBranch: 'main' }) : refuse('cli-missing', path))
+  h.locator.pullRequest = (path, branch) => lateAnswer(path, branch === ws412.branch ? ok(openPullRequest(412, branch)) : refuse('unavailable', path))
+  const refresh = h.watch.refresh()
+  await settled()
+  assert.deepEqual(waiting.map(({ path }) => path), [project.path, web.path, ops.path])
+  answerLastFirst()
+  await settled()
+  assert.deepEqual(waiting.map(({ path }) => path), [ws412.path, ws418.path, ws409.path, again.path])
+  answerLastFirst()
+  await refresh
+  assert.deepEqual(h.watch.state().problems, [{ code: 'cli-missing', detail: web.path }, { code: 'unavailable', detail: ws418.path }])
+  assert.equal(h.watch.state().tracking.pullRequests['acme/api#412']?.workspaceId, again.id)
+})
+
 test('one odd workspace does not stop the others', async () => {
   const h = harness({ workspaces: [ws412, { ...ws418, branch: null }, wsNotGitHub, wsGhFails] })
   await h.watch.refresh()
@@ -163,7 +211,7 @@ test('a pull request whose workspace moved to another branch is dropped, even wh
 
 test('a pull request its workspace lookup no longer answers is dropped', async () => {
   const none = harness({ tracking: stored412, workspaces: [ws412], pullRequests: { 'fix/cache-eviction': null } })
-  const notGitHub = harness({ tracking: stored412, workspaces: [{ ...ws412, path: wsNotGitHub.path }] })
+  const notGitHub = harness({ tracking: stored412, workspaces: [{ ...wsNotGitHub, id: ws412.id, branch: ws412.branch }] })
   for (const h of [none, notGitHub]) {
     await h.watch.refresh()
     assert.deepEqual(Object.keys(h.watch.state().tracking.pullRequests), [])
@@ -337,7 +385,7 @@ test('a queued pull request gone with no event keeps its standing when GitHub ca
 
 test('a queued row that vanished without an event is looked up from another checkout of its repository', async () => {
   const gone: LocalWorkspace[] = []
-  const nowElsewhere = [{ ...ws412, path: wsNotGitHub.path }]
+  const nowElsewhere = [{ ...wsNotGitHub, id: ws412.id, branch: ws412.branch }]
   for (const workspaces of [gone, nowElsewhere]) {
     const h = harness({ tracking: stored412Queued, workspaces, freshState: { 'fix/cache-eviction': 'merged' } })
     await h.watch.refresh()
@@ -957,9 +1005,9 @@ test('runs that throw after publishing count as failed in a row too', async () =
 const web = { owner: 'acme', name: 'web' }
 const reposRead = (h: Harness) => h.mergeQueue.calls.filter((c) => c.method === 'read').map((c) => c.args[0])
 
-/** As `harness`, with the #418 workspace checked out from a second repository. */
+/** As `harness`, with the #418 workspace checked out from a second repository, which no project holds. */
 function twoRepositories(over: Parameters<typeof harness>[0] = {}) {
-  const h = harness(over)
+  const h = harness({ workspaces: [ws412, { ...ws418, projectId: null }], ...over })
   h.locator.repository = async (path) => ok({ repository: path === ws418.path ? web : repo, defaultBranch: 'main' })
   return h
 }

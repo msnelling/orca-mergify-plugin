@@ -12,6 +12,8 @@ import { type PullRequestState, parseRepositoryKey } from '../domain/queue.ts'
 import { type ExecFile, type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
 
 const TIMEOUT_MS = 15_000
+/** A full refresh asks about every workspace, and each `gh` is a process of its own. */
+const MAX_GH_AT_ONCE = 6
 const GH_NOT_LOGGED_IN_EXIT = 4
 const TOKEN_ARGS = ['auth', 'token', '--api-url', 'https://api.mergify.com']
 const REPOSITORY_ARGS = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
@@ -74,9 +76,28 @@ function toPullRequest(json: unknown): LocatedPullRequest | null {
   return { number, state: stateOf(json), headBranch: headRefName, baseBranch: baseRefName, url }
 }
 
+/** Runs at most `limit` tasks at once, the others in the order they came. */
+function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let running = 0
+  const waiting: (() => void)[] = []
+  return async (task) => {
+    if (running < limit) running += 1
+    else await new Promise<void>((resolve) => waiting.push(resolve))
+    try {
+      return await task()
+    } finally {
+      const next = waiting.shift()
+      // The one that waited longest takes over the place, so the count stays as it is.
+      if (next) next()
+      else running -= 1
+    }
+  }
+}
+
 export function createLocalCli({ execFile }: { execFile: ExecFile }): PullRequestLocator & TokenImporter {
   // `forget` replaces the map, so a lookup still under way fills the discarded one.
   let answers = new Map<string, unknown>()
+  const ghTurn = createLimiter(MAX_GH_AT_ONCE)
 
   async function cached<T>(key: string, fresh: boolean, ask: () => Promise<Result<T>>): Promise<Result<T>> {
     const cache = answers
@@ -103,7 +124,7 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
     parse: (json: unknown) => T | null,
     absent: RegExp
   ): Promise<Result<T | null>> {
-    const ran = await run('gh', args, { cwd })
+    const ran = await ghTurn(() => run('gh', args, { cwd }))
     if (!ran.ok) return ran
     const { exitCode, stdout, stderr } = ran.value
     if (exitCode === GH_NOT_LOGGED_IN_EXIT) return refuse('cli-not-logged-in', 'gh')

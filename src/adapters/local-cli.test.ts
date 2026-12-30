@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import { assert, test } from 'orca/testing'
 import { ok, refuse, type Result } from '../application/ports.ts'
 import { type ExecScript, fakeExec } from './fake-exec.ts'
@@ -194,6 +195,39 @@ test('an answer that arrives after forget is not cached', async () => {
   await underWay
   await x.cli.pullRequest('/w', 'b')
   assert.equal(x.exec.calls.length, 2)
+})
+
+/** Runs that end only when the test says how, in the order they began. */
+function heldRuns() {
+  const runs: PromiseWithResolvers<ExecResult>[] = []
+  const script: ExecScript = () => {
+    const run = Promise.withResolvers<ExecResult>()
+    runs.push(run)
+    return run.promise
+  }
+  return { runs, script }
+}
+
+test('at most six gh calls run at once, and one that fails or is refused makes way for the next as well', async () => {
+  const { runs, script } = heldRuns()
+  const x = cli(script)
+  const paths = Array.from({ length: 9 }, (_, index) => `/work/api-${index}`)
+  const lookups = paths.map((path) => x.cli.repository(path))
+  const started = async () => {
+    await new Promise((resolve) => setImmediate(resolve))
+    return x.exec.calls.map(({ options }) => options.cwd)
+  }
+  assert.deepEqual(await started(), paths.slice(0, 6))
+  runs[0].reject(new ProgramMissingError())
+  assert.deepEqual(await started(), paths.slice(0, 7))
+  runs[1].resolve(failed(4))
+  assert.deepEqual(await started(), paths.slice(0, 8))
+  runs[2].resolve(answered(REPO))
+  assert.deepEqual(await started(), paths)
+  for (const run of runs) run.resolve(answered(REPO))
+  const answers = await Promise.all(lookups)
+  assert.deepEqual(answers.slice(0, 2), [refuse('cli-missing', 'gh'), refuse('cli-not-logged-in', 'gh')])
+  assert.equal(answers.slice(2).every(({ ok }) => ok), true)
 })
 
 test('the token is read once from the mergify CLI, pinned to the Mergify API URL', async () => {
