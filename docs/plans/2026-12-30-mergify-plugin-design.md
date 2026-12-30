@@ -258,9 +258,9 @@ Test-driven throughout: the failing test first, then the least code that passes 
 - Application: each use case against fake ports.
 - Adapters: `mergify-http` with a fake `fetch` (response narrowing, error mapping); `local-cli`
   with a fake `execFile` (parsing); Orca adapters with the test kit's mock host.
-- Worker and panel tests with Orca's test kit (`orca plugin test .`), panel states in
+- Worker and panel tests with Orca's test kit (`bun run test`), panel states in
   `panel.check.ts` (not connected, empty, queued, failed, backlog, feature absent).
-- `orca plugin check .` and `orca plugin validate .` clean; `bunx tsc -p .` clean.
+- `orca plugin check .` and `orca plugin validate .` clean; `bun run typecheck` and `bun run lint` clean.
 - One manual pass against a real Mergify repository before calling it done.
 
 ## Left to the builder

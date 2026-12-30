@@ -12,10 +12,10 @@
 
 ## Global Constraints
 
-- **Package manager:** Bun (`bun install`, `bunx`), never npm or npx. Development dependencies are already installed; no task installs a package.
+- **Tooling:** Bun, never npm or npx. `package.json` defines the scripts and the development dependencies are already installed; no task installs a package or changes a script. Import `test` and `assert` from `orca/testing`, never `bun:test`: Orca supplies that kit only to its own runner, which `bun run test` calls.
 - **Working directory:** the repository root is the directory that contains this plan's `docs/plans/`. An agent may start in a different directory whose shell resets between commands, so begin every shell command, `git` included, with `cd <repository root> &&`, and use absolute paths for file tools. Confirm with `git rev-parse --show-toplevel` and `git branch --show-current` before the first change. If a command is blocked by a sandbox or a permission, use the approved route for it or report the task as blocked; never write a copy of the work somewhere else.
-- **Commands (from `CLAUDE.md`; do not invent others):** type-check `bunx tsc -p .`; tests `orca plugin test .` (always runs every test); manifest `orca plugin validate .`; panel scenarios `orca plugin check .`. The repo does not lint. There is no pre-commit hook, so the hook is not the test gate: run the gate yourself.
-- **The gate** (last step before every commit): `orca plugin test .` → every test passes; `bunx tsc -p .` → exit 0, no output. When the task touches `orca-plugin.json`, `src/worker.ts` or anything under `src/presentation/`, also `orca plugin validate .` → `ok`, and `orca plugin check .` → every scenario renders with no error.
+- **Commands (from `CLAUDE.md`; do not invent others):** type-check `bun run typecheck`; tests `bun run test` (runs `orca plugin test`, always every test); lint `bun run lint` (Biome); manifest `orca plugin validate .`; panel scenarios `orca plugin check .`. There is no pre-commit hook, so the hook is not the test gate: run the gate yourself.
+- **The gate** (last step before every commit): `bun run test` → every test passes; `bun run typecheck` → exit 0; `bun run lint` → exit 0, no errors or warnings. Fix a lint finding in the code, never with a `biome-ignore` or a rule change; where a test snippet in this plan trips a rule, rewrite the line and keep every assertion. When the task touches `orca-plugin.json`, `src/worker.ts` or anything under `src/presentation/`, also `orca plugin validate .` → `ok`, and `orca plugin check .` → every scenario renders with no error.
 - **TDD protocol, every task:** write the failing test; run it; a failure that says only "cannot find module" is not yet the right reason, so add the export as a stub with the final signature that throws `new Error('not implemented')`, rerun, and see the stated assertion fail; write the least code that passes; refactor with the tests green. No production code without a test that demanded it.
 - **Dependency direction:** `domain` imports nothing outside `domain`. `application` imports `domain` only. `adapters` import `application` and `domain`. `presentation/presenter.ts` imports `application` and `domain`; `presentation/panel.tsx` imports only `orca` and `./protocol.ts` types, never domain types. Only `src/adapters/orca/*.ts` and `src/worker.ts` import `orca/worker` (type-only). Only `src/adapters/mergify-http.ts` knows Mergify URLs, wire JSON and `error_code` values.
 - **Imports:** every relative import carries its `.ts`/`.tsx` extension. No bare npm import anywhere in `src/` (a bare import would force a bundle step); `node:` built-ins are allowed outside the panel.
@@ -26,7 +26,7 @@
 - **No confidence value exists.** Rows show Mergify's health verdict plus its failed-executions impact (`low`/`medium`/`high`), labelled as impact.
 - **Always a press:** quarantine and fix dispatch are reachable only from panel request handlers, never from the refresh loop.
 - **Screen text never repeats itself:** each fact appears once per screen; do a copy pass for duplicates before finishing a panel task.
-- **Deliberately absent:** scheduler/publisher ports, branded types, storage migrations, snapshot revisions, a schema library, command overrides, a lint step.
+- **Deliberately absent:** scheduler/publisher ports, branded types, storage migrations, snapshot revisions, a schema library, command overrides.
 - **Commits:** Conventional Commits, one per task, staging only the files the task names. Never push.
 
 ## Review Focus
@@ -40,7 +40,7 @@
 ## File Structure
 
 ```
-package.json, bun.lock                  dev-only TypeScript and Node typings
+package.json, bun.lock, biome.json      dev-only tooling: scripts, TypeScript, Node typings, Biome
 tsconfig.json                           adds node to the generated Orca types
 orca-plugin.json                        manifest
 src/manifest.test.ts                    pins the manifest facts the code relies on
@@ -314,8 +314,8 @@ export function toActionResult(result: Result<unknown>): ActionResult
 - Test: `src/adapters/node-exec.test.ts`
 
 **Interfaces:**
-- Consumes: the installed tooling. `package.json`, `bun.lock` and `tsconfig.json` already provide TypeScript and the Node typings; do not change them or install anything.
-- Produces: `ExecResult`, `ExecFile`, `ProgramMissingError`, `ExecTimeoutError`, `nodeExecFile` (Shared Contracts, Adapters and edge). Node built-in types resolve under `bunx tsc -p .` for every later task.
+- Consumes: the installed tooling. `package.json`, `bun.lock`, `tsconfig.json` and `biome.json` already provide TypeScript, the Node typings and the linter; do not change them or install anything.
+- Produces: `ExecResult`, `ExecFile`, `ProgramMissingError`, `ExecTimeoutError`, `nodeExecFile` (Shared Contracts, Adapters and edge). Node built-in types resolve under `bun run typecheck` for every later task.
 
 - [ ] **Step 1: Write the failing test** in `src/adapters/node-exec.test.ts` (imports `assert`, `test` from `orca/testing`, `process` from `node:process`):
 
@@ -339,11 +339,11 @@ test('rejects with ExecTimeoutError, carrying no output, when the program outliv
 
 - [ ] **Step 2: Run the tests; see them fail for the right reason**
 
-Run: `orca plugin test .` — Expected: the four new tests FAIL (after stubbing, with `not implemented`); the scaffold tests pass.
+Run: `bun run test` — Expected: the four new tests FAIL (after stubbing, with `not implemented`); the scaffold tests pass.
 
 - [ ] **Step 3: Implement `nodeExecFile`** with `execFile` from `node:child_process`: no shell, `maxBuffer` 1 MiB, `timeout` from `timeoutMs`, `windowsHide: true`. A non-zero exit resolves; `ENOENT` rejects with `ProgramMissingError`; a timeout kill rejects with `ExecTimeoutError`. Both error classes are constructed with a fixed message and nothing from the child (no stdout, stderr or argv).
 
-- [ ] **Step 4: Run the gate.** `orca plugin test .` → all pass. `bunx tsc -p .` → exit 0, no output.
+- [ ] **Step 4: Run the gate.** `bun run test` → all pass. `bun run typecheck` and `bun run lint` → exit 0.
 
 - [ ] **Step 5: Commit**
 
@@ -375,7 +375,7 @@ test('declares poll intervals and the fixing agent as settings', () => assert.de
   [['activePollSeconds', 'integer', 30, 10, 600], ['idlePollSeconds', 'integer', 300, 60, 3600], ['fixAgent', 'string', 'claude', undefined, undefined]]))
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: the four manifest tests FAIL on their assertions (`'>=1.4.246'` is not `'>=1.4.259'`, and so on).
+- [ ] **Step 2: Run `bun run test`** — Expected: the four manifest tests FAIL on their assertions (`'>=1.4.246'` is not `'>=1.4.259'`, and so on).
 
 - [ ] **Step 3: Edit `orca-plugin.json`:** set `engines.orca` to `>=1.4.259`; set `description` to `Queue pull requests, watch the merge queue and fix flaky tests with Mergify.`; replace `capabilities` with the eight kinds above as `{ "kind": … }` objects; add to `contributes`:
 
@@ -440,11 +440,11 @@ const cases = [
 for (const [name, previous, observed, expected] of cases) test(`nextStanding: ${name}`, () => assert.deepEqual(nextStanding(previous, observed), expected))
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL, each case on its `deepEqual`.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL, each case on its `deepEqual`.
 
 - [ ] **Step 3: Implement the types, keys and `nextStanding`.** The rule order is the order of the table: entry; departure (ignored when older than a `requested.at`; merged → `merged`; same `at` as a current `left` → unchanged; otherwise a new unseen `left` copied from the event); GitHub state `merged`; then by previous kind as the last seven rows say.
 
-- [ ] **Step 4: Run `orca plugin test .`** — Expected: PASS.
+- [ ] **Step 4: Run `bun run test`** — Expected: PASS.
 
 - [ ] **Step 5: Write the failing tests for `diffQueue` and `isReadyToQueue`.**
 
@@ -470,7 +470,7 @@ test('ready to queue: open and not queued only', () => {
 })
 ```
 
-- [ ] **Step 6: Run `orca plugin test .`** — Expected: FAIL on the new assertions.
+- [ ] **Step 6: Run `bun run test`** — Expected: FAIL on the new assertions.
 - [ ] **Step 7: Implement `diffQueue`** (iterate `next` in key order; the table is the specification) **and `isReadyToQueue`.**
 - [ ] **Step 8: Run the gate.**
 - [ ] **Step 9: Commit**
@@ -519,7 +519,7 @@ test('the quarantine reason names the plugin and the fix branch when there is on
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement.** `mergeVerdicts` groups by `testId`; health precedence `broken > flaky > dormant > healthy`; impact precedence `high > medium > low > null`. It aggregates Mergify's verdicts and decides nothing about flakiness.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -587,7 +587,7 @@ test('the brief never exceeds the limit, however long the name or the samples', 
 test('composeBrief takes no credential', () => assert.equal(composeBrief.length, 1))
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 
 - [ ] **Step 3: Implement.** `testSlug`: lower-case, runs of non `[a-z0-9]` become one `-`, trim `-`, cut to 40, trim `-` again, `'test'` when empty. `composeBrief` builds four parts in this order and budget: (a) the task line, with the test or check name cut to 300 characters; (b) the verdict line `Mergify classes it as <health>[, <impact> impact]`, omitted when `verdict` is null; (c) the fixed rules, never truncated; (d) failure samples, most frequent first, each message cut to 300 characters, dropped from the end until the whole fits `BRIEF_LIMIT`. Fixed rules text:
 
@@ -674,7 +674,7 @@ test('isConnected reflects the stored token', async () => {
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Write `ports.ts`** (Shared Contracts, verbatim) **and the four fakes.**
 - [ ] **Step 4: Implement `createConnection`.** A valid token is one line, has no whitespace, starts with `mut_` and has at least one character after it. Order on connect: validate → verify → `credentials.store` → `store.save(EMPTY_TRACKING)` → `refresh`; any refusal stops and is returned unchanged. `disconnect`: `credentials.clear` → `store.save(EMPTY_TRACKING)` → `refresh`.
 - [ ] **Step 5: Run the gate.**
@@ -752,7 +752,7 @@ test('subscribers hear each completed refresh and the tracking is saved', async 
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 
 - [ ] **Step 3: Implement discovery in `createQueueWatch`.** `refresh` in this task: read the token (absent → `connected: false`, stop); load the store; on `full`, `locator.forget()`; `workspaces.local()` and `workspaces.projects()`; `locator.repository(path)` once per distinct project path and workspace path; for each workspace with a branch and a located repository, `locator.pullRequest(path, branch)`; build `TrackedPullRequest` rows (new rows start `{ kind: 'not-queued' }`, `failedTests: []`; existing rows keep their standing); read each repository's queue with `mergeQueue.read` (the result is used from Task 8); drop rows whose workspace is no longer listed unless their standing is `left`; collect distinct refusals by code into `problems`; save; notify subscribers. No knowledge of Orca, `gh` or HTTP appears here.
 
@@ -858,7 +858,7 @@ test('dismiss removes a left row and nothing else', async () => {
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 
 - [ ] **Step 3: Extend `refresh`.** Per repository with status `ok`, after the reading: (1) when a row whose previous standing is `queued` or `requested` is not in the reading, call `departuresSince(repo, lastSeenAt[key] ?? now − 86_400_000)` and on success set `lastSeenAt[key] = now`; keep the latest event per pull request number; (2) for a previously `queued` row with neither entry nor event, call `locator.pullRequest(path, branch, { fresh: true })` for its state; (3) compute `nextStanding` per row; (4) for a row that has just become `left` with a `batchId`, call `failedTests`, then `verdicts` for those names; for rows already `left` with failed tests, re-read `verdicts`; (5) `diffQueue` over the standings before and after, one `Notice` per transition; (6) end dispatches with `hasEnded(d, { workspaceExists, health: null })`. `markSeen` and `dismiss` load, change, save and notify only when something changed.
 
@@ -931,7 +931,7 @@ test('refreshes never overlap: a call made during one waits for it, and a full c
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 
 - [ ] **Step 3: Implement.** `pollDelayMs = max(min(baseMs · 2^failures, 1_800_000), retryAfterMs ?? 0)`. After each repository read set `dueAt = now + pollDelayMs({ baseMs, failures, retryAfterMs })` with `baseMs` active when any of its rows is `queued` or `requested`. `full` clears `no-queue`/`inaccessible`/`failing` marks and ignores `dueAt`. A failing repository keeps every standing untouched for that run. Single flight: one in-flight promise; callers during it await it; if any waiting caller asked for `full`, or any plain caller waited, exactly one more run follows (full if any asked).
 
@@ -992,7 +992,7 @@ test('the focused commands report why they could not act', async () => {
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement.** The focused pull request is the tracked row whose `workspaceId` equals `workspaces.focused()?.id`. The focused commands resolve normally whatever the outcome (a palette command's return value is not shown).
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1054,7 +1054,7 @@ test('no verdict call is made when the repository has no dispatch', async () => 
 test('reset forgets the selection', async () => { const m = make(); await m.backlog.select(repo); m.backlog.reset(); assert.equal(m.backlog.current(), null) })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement.** The backlog is held in memory for the selected repository only and is never polled. A repository once marked `quarantine-not-in-plan` stays so until `reset()`.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1120,7 +1120,7 @@ test('missing failure samples or verdicts do not stop the dispatch', async () =>
 test('clear removes the record by key', async () => { const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] } }); await m.fix.clear(dispatchLogin.key); assert.deepEqual(m.store.current().dispatches, []) })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement.** Order: in-flight key set and `canDispatch` → project (the given id, else the first of `workspaces.projects()` whose `locator.repository(path)` is the target's repository) → default branch from `locator.repository(project.path)` → for a test target, `verdicts(repo, [name])` and, when `testId` is set, `failures(repo, testId)`, each tolerated on refusal → `composeBrief` → `launcher.launch` → record → save → `refresh`. The in-flight key is released in a `finally`.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1213,7 +1213,7 @@ test('a detail that echoes the token is dropped', async () => {
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 
 - [ ] **Step 3: Implement the transport.** One private `request(method, path, { query?, body?, token? })` returning `Result<{ status; json: unknown; link: string | null }>`: base `https://api.mergify.com/v1`, the three headers above (plus `Content-Type: application/json` only with a body), `redirect: 'error'`, `signal: AbortSignal.timeout(20_000)`, query values percent-encoded with `encodeURIComponent` and array values as repeated parameters. Error mapping, `error_code` first then status:
 
@@ -1309,7 +1309,7 @@ test('owner and repository names are path-encoded', async () => {
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement** with one hand-written guard per response. The entry ETA is the pull request's own `estimated_merge_at`, else its batch's. A `Link` next URL is followed only when its origin is `https://api.mergify.com`.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1383,7 +1383,7 @@ test('the three empty states are told apart on a Test Engine read', async () => 
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement** with guards per response. A health or impact value outside the known sets makes the whole response `unexpected-response`. On `/ci/…` paths a 404 with no `error_code` is `test-engine-not-set-up`.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1450,7 +1450,7 @@ test('answers are cached per path and branch, nulls included; refusals are not; 
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement.** "No pull request" is exit 1 with stderr matching `/no pull requests? found/i`; "not a GitHub repository" is any non-zero, non-4 exit of `gh repo view`. Refusal `detail` is the program name only; stderr is never copied into a refusal or a log.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1494,7 +1494,7 @@ test('an exec failure of any kind yields a refusal without the error object', as
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement.** A token is the trimmed stdout when it is one line with no whitespace starting with `mut_`. The function takes no logger and returns nothing but the `Result`. (`MERGIFY_TOKEN` in the environment overrides the CLI's stored login; that is the CLI's behaviour and is left alone.)
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1541,7 +1541,7 @@ test('an unreadable secrets store reads as not connected rather than throwing', 
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement** over `orca.secrets` and `orca.host.call('secrets.protection')`. The module never calls `orca.log`.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1584,7 +1584,7 @@ test('an unavailable host loads the empty state and a failed save does not throw
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement** with a hand-written `isTrackingState` guard that checks every level, including each standing's `kind` and fields. There is no version field and no migration: a value that fails the guard is discarded.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1651,7 +1651,7 @@ test('open asks Orca with the list id and maps a failure to a refusal', async ()
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement.** Keep a set of list ids removed by events; `local()` filters by it and drops from the set any id the fresh list no longer holds (the reconcile for missed events is that every `local()` re-reads the list). Remember each listed branch by id for the `workspace.changed` comparison.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1699,7 +1699,7 @@ test('a brief over the host limit is refused before any call', async () => {
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement.** The partial-success id is taken with `/workspace was created: (\S+)/` from the error message. `setup: 'skip'` is never sent.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1758,7 +1758,7 @@ test('set values are read in seconds and clamped to the manifest bounds; wrong t
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement the three adapters.** `statusBar.update` is an `orca.host.call`, tones are `neutral` and `danger` only.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
@@ -1855,7 +1855,7 @@ test('every refusal code has its own sentence, and Mergify\'s detail follows whe
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Write `protocol.ts`** (Shared Contracts, verbatim; it must stay a module) **and implement the presenter.** Ordinals: `1st`, `2nd`, `3rd`, `4th`…, with `11th`–`13th`. ETA is minutes rounded up, omitted when null or past. `describeRefusal` is one `Record<RefusalCode, string>` so the compiler demands a sentence per code; the three sentences the tests fix are given above, the rest are the builder's wording under the same rule (one plain sentence, ends with a full stop, no code names).
 - [ ] **Step 4: Run the gate** (with validate and check).
 - [ ] **Step 5: Commit**
@@ -1918,7 +1918,7 @@ test('a state.changed post replaces what is shown', async () => {
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement.** Atoms, all unkeyed (in memory for this panel run): `snapshot: Snapshot | null`, `loadFailed: boolean`, `tokenDraft: string`, `notice: string | null`. `setup(ctx)` pushes `plugin.on('state.changed', …)` into `ctx.subscriptions`, then requests `state.get`. One helper `act(run: () => Promise<ActionResult>)` wraps every press: it clears `notice`, awaits, sets `notice` from a refusal's `message` or, on a thrown error, `Orca could not reach the plugin's worker.` Nothing is `set` during render. Not connected draws exactly: `[Use Mergify CLI login]`, the text `or paste a token`, a password `Input` labelled `Mergify token`, `[Save]`, and the notice `Callout` when there is one. `fixtures.ts` adds `empty` (connected, no rows, `tests.repositories: []`).
 - [ ] **Step 4: Copy pass:** read the drawn not-connected screen (`view.summary()` in a scratch test) and confirm no fact is stated twice.
 - [ ] **Step 5: Run the gate** (with validate and check).
@@ -2005,7 +2005,7 @@ test('a post with an unseen departure while the panel is visible asks state.get 
 
 If `testId` does not accept a RegExp, count with `view.findAll({ type: 'Button' }).filter((b) => b.key?.startsWith('quarantine:'))`.
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL on these assertions.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
 - [ ] **Step 3: Implement.** Rows are `ListItem`s without `onPress` holding a `Row` of `Button`s (a `ListItem` with `onPress` containing a button refuses the whole render; a `Table` cannot hold buttons). Each button's `key` is the string above. The verdict text sits directly beside the Quarantine button in the same `Row`. `Open PR` calls `shell.openExternal(url)` first thing in its handler. `fix.dispatch` is requested with `{ timeoutMs: 120_000 }`. `setup` keeps `ctx.visible` and, in the `state.changed` handler, re-requests `state.get` when `payload.status === 'connected' && payload.unseenDepartures > 0 && read(ctx.visible)`. Sections with nothing to show are not drawn; when the queue and ready lists are both empty the one `EmptyState` is drawn. The repository `Select` has the placeholder `Choose a repository`.
 - [ ] **Step 4: Copy pass** over each fixture's `view.summary()`: no heading echoes another, no label echoes its container, no note is repeated.
 - [ ] **Step 5: Run the gate** (with validate and check).
@@ -2036,7 +2036,7 @@ test('the panel entry is the presentation panel, with its check file beside it',
 })
 ```
 
-- [ ] **Step 2: Run `orca plugin test .`** — Expected: FAIL (`entry` is `src/panel.tsx`; the check file does not exist).
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL (`entry` is `src/panel.tsx`; the check file does not exist).
 - [ ] **Step 3: Write `src/presentation/panel.check.ts`:** `export default defineCheck({ notConnected: { requests: { 'state.get': fixtures.disconnected } }, empty: { requests: { 'state.get': fixtures.empty } }, queued: …, failed: …, backlog: …, featureAbsent: … })`, each stubbing only `state.get`. Then set the panel's `entry` and `icon` in `orca-plugin.json`. A check file anywhere but beside the entry is silently ignored, which is why the entry moves in this task.
 - [ ] **Step 4: Run the gate.** `orca plugin check .` must list all six scenario names, each rendered with no error. (`validate` does not prove the entry's imports load; `check` and `test` do.) The worker is still the counter scaffold here, and `check` runs its real `activate`: that is expected until Task 27.
 - [ ] **Step 5: Commit**
@@ -2144,7 +2144,7 @@ test('an unexpected throw inside a handler becomes a typed refusal and a log lin
 })
 ```
 
-- [ ] **Step 3: Run `orca plugin test .`** — Expected: the manifest test and the new worker tests FAIL on their assertions; the counter worker test is gone with the rewrite.
+- [ ] **Step 3: Run `bun run test`** — Expected: the manifest test and the new worker tests FAIL on their assertions; the counter worker test is gone with the rewrite.
 
 - [ ] **Step 4: Add `commands` and `statusBarItems` to `orca-plugin.json`** exactly as the manifest test states.
 
@@ -2189,7 +2189,7 @@ git commit -m "chore: remove the counter scaffold"
 
 - [ ] **Step 1: See the stale text.** Run: `grep -nE "src/panel|src/protocol|counter" README.md CLAUDE.md` — Expected: matches in both files.
 - [ ] **Step 2: Edit `CLAUDE.md`:** line 3 names `src/presentation/panel.tsx`; the Tests bullet names `src/presentation/panel.check.ts` Change nothing else (the design principles and commands are binding as written).
-- [ ] **Step 3: Rewrite `README.md`** with these sections and nothing about the counter: what the plugin does (the four goals, one line each); requirements (Orca `>=1.4.259`, `gh` logged in, a personal Mergify token or the `mergify` CLI logged in, local workspaces only); connecting (the two ways; the token is kept in Orca's encrypted plugin secrets and sent only to `api.mergify.com`); the layout (the File Structure block of this plan, shortened to directories); develop (`bun install`, `orca plugin validate .`, `orca plugin test .`, `orca plugin check .`, `bunx tsc -p .`, `orca plugin dev watch .`). Use only made-up names (`acme/api`); no token, name or home path.
+- [ ] **Step 3: Rewrite `README.md`** with these sections and nothing about the counter: what the plugin does (the four goals, one line each); requirements (Orca `>=1.4.259`, `gh` logged in, a personal Mergify token or the `mergify` CLI logged in, local workspaces only); connecting (the two ways; the token is kept in Orca's encrypted plugin secrets and sent only to `api.mergify.com`); the layout (the File Structure block of this plan, shortened to directories); develop (`bun install`, `bun run typecheck`, `bun run lint`, `bun run test`, `orca plugin validate .`, `orca plugin check .`, `orca plugin dev watch .`). Use only made-up names (`acme/api`); no token, name or home path.
 - [ ] **Step 4: Verify.** Run: `grep -nE "src/panel\.|src/protocol|counter" README.md CLAUDE.md` — Expected: no output. Run: `grep -rnE "/Users/|/home/" README.md CLAUDE.md src` — Expected: no output. Run: `grep -rnoE "mut_[A-Za-z0-9_]+" README.md CLAUDE.md src | grep -vE "mut_(test|old)_0000|mut_(a|b|has)$"` — Expected: no output (only the made-up fixture tokens exist). Then run the gate.
 - [ ] **Step 5: Commit**
 

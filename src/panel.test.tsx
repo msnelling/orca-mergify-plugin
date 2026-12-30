@@ -8,7 +8,10 @@ test('shows the worker total and adds the step', async () => {
   const host = mockHost({
     requests: {
       'counter.get': () => ({ total }),
-      'counter.add': ({ by }) => ({ total: (total += by) })
+      'counter.add': ({ by }) => {
+        total += by
+        return { total }
+      }
     }
   })
   const view = await mount(panel, { host })
