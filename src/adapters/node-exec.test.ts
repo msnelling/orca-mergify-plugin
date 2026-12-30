@@ -70,3 +70,22 @@ test('rejects, carrying no output, when the output outgrows the buffer', async (
     (e) => (e as Error).message === FAILED && !exposed(e).includes('mut_test_0000')
   )
 })
+
+/** The fixed error and nothing else: no `code`, `path` or argument, not even as a hidden property. */
+const isSanitised = (error: unknown) => {
+  assert.equal(exposed(error), JSON.stringify({ message: FAILED }))
+  assert.deepEqual(Object.getOwnPropertyNames(error).sort(), ['message', 'stack'])
+  assert.ok(!(error as Error).stack?.includes('mut_test_0000'))
+  return true
+}
+
+test('rejects, carrying no argument, when an argument holds a null byte', async () => {
+  await assert.rejects(nodeExecFile(node, ['mut_test_0000\0'], { timeoutMs: 5000 }), isSanitised)
+})
+
+test('rejects, carrying no code or path, when the directory is a file', async () => {
+  await assert.rejects(
+    nodeExecFile(node, ['-e', ''], { cwd: process.execPath, timeoutMs: 5000 }),
+    isSanitised
+  )
+})
