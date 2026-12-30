@@ -1548,7 +1548,7 @@ test('answers are cached per path and branch, nulls included; refusals are not; 
 ```
 
 - [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
-- [ ] **Step 3: Implement.** "No pull request" is exit 1 with stderr matching `/no pull requests? found/i`; "not a GitHub repository" is any non-zero, non-4 exit of `gh repo view`. Refusal `detail` is the program name only; stderr is never copied into a refusal or a log.
+- [ ] **Step 3: Implement.** "No pull request" is exit 1 with stderr matching `/no pull requests? found/i`; "not a GitHub repository" is exit 1 of `gh repo view` with stderr matching `/not a git repository|no git remotes found|none of the git remotes/i`; every other failure is a refusal, so it is neither cached nor mistaken for an answer. A pull request whose `headRefName` is not the branch asked for is null, as gh reads `123` or `#123` as a pull request number. Refusal `detail` is the program name only; stderr is never copied into a refusal or a log.
 - [ ] **Step 4: Run the gate.**
 - [ ] **Step 5: Commit**
 

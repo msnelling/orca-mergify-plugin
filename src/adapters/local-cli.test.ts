@@ -21,7 +21,8 @@ const answered = (body: unknown): ExecResult => ({
   stderr: ''
 })
 const failed = (exitCode: number, stderr = ''): ExecResult => ({ exitCode, stdout: '', stderr })
-const prOk: ExecScript = (_file, args) => answered(args[0] === 'repo' ? REPO : PR_412)
+/** The branch asked for is the last argument of `gh pr view`, and the answer is about it. */
+const prOk: ExecScript = (_file, args) => answered(args[0] === 'repo' ? REPO : { ...PR_412, headRefName: args.at(-1) })
 const throwing = (error: Error): ExecScript => () => {
   throw error
 }
@@ -53,6 +54,22 @@ test('an empty or absent default branch is an empty string', async () => {
 
 test('a folder gh cannot resolve to a GitHub repository is null, not a refusal', async () => {
   assert.deepEqual(await cli(() => failed(1, 'no git remotes found')).cli.repository('/work/notes'), ok(null))
+})
+
+test('a folder outside git, or with no remote on GitHub, is null', async () => {
+  const messages = [
+    'failed to run git: fatal: not a git repository (or any of the parent directories): .git',
+    'none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`',
+    'none of the git remotes configured for this repository correspond to the GH_HOST environment variable. Try adding a matching remote or unset the variable.'
+  ]
+  for (const stderr of messages) assert.deepEqual(await cli(() => failed(1, stderr)).cli.repository('/work/notes'), ok(null))
+})
+
+test('any other repository failure is refused and asked again', async () => {
+  const x = cli(() => failed(1, 'HTTP 502'))
+  assert.deepEqual(await x.cli.repository('/w'), refuse('unknown', 'gh'))
+  assert.deepEqual(await x.cli.repository('/w'), refuse('unknown', 'gh'))
+  assert.equal(x.exec.calls.length, 2)
 })
 
 test('a repository lookup is refused when gh is logged out, missing, too slow or cannot be run', async () => {
@@ -94,6 +111,11 @@ for (const [state, isDraft, expected] of [['OPEN', true, 'draft'], ['MERGED', fa
 test('no pull request for the branch is null', async () => {
   const x = cli(() => failed(1, 'no pull requests found for branch "fix/cache-eviction"'))
   assert.deepEqual(await x.cli.pullRequest('/work/api-cache', 'fix/cache-eviction'), ok(null))
+})
+
+test('a pull request gh found by number, not by branch, is not the branch’s', async () => {
+  for (const branch of ['412', '#412'])
+    assert.deepEqual(await cli(() => answered(PR_412)).cli.pullRequest('/w', branch), ok(null))
 })
 
 test('exit 4 is gh not logged in; a missing gh is cli-missing; a timeout is unavailable; other failures are unknown', async () => {
@@ -149,7 +171,7 @@ test('fresh and forget bypass the cache', async () => {
 
 test('a fresh answer replaces the cached one', async () => {
   let state = 'OPEN'
-  const x = cli(() => answered({ ...PR_412, state }))
+  const x = cli(() => answered({ ...PR_412, headRefName: 'b', state }))
   await x.cli.pullRequest('/w', 'b')
   state = 'MERGED'
   await x.cli.pullRequest('/w', 'b', { fresh: true })

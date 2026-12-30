@@ -6,7 +6,9 @@ const TIMEOUT_MS = 15_000
 const NOT_LOGGED_IN_EXIT = 4
 const REPOSITORY_ARGS = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
 const PULL_REQUEST_ARGS = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,baseRefName,url']
+// What gh says, with exit 1, when there is nothing to find. Any other failure says nothing either way.
 const NO_PULL_REQUEST = /no pull requests? found/i
+const NO_GITHUB_REPOSITORY = /not a git repository|no git remotes found|none of the git remotes/i
 
 type WireRepository = { nameWithOwner: string; defaultBranchRef?: { name: string } | null }
 type WirePullRequest = {
@@ -79,7 +81,7 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
     cwd: string,
     args: readonly string[],
     parse: (json: unknown) => T | null,
-    isAbsent: (failure: ExecResult) => boolean
+    absent: RegExp
   ): Promise<Result<T | null>> {
     let result: ExecResult
     try {
@@ -90,20 +92,21 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
       return refuse('unknown', 'gh')
     }
     if (result.exitCode === NOT_LOGGED_IN_EXIT) return refuse('cli-not-logged-in', 'gh')
-    if (result.exitCode !== 0) return isAbsent(result) ? ok(null) : refuse('unknown', 'gh')
+    if (result.exitCode !== 0) return result.exitCode === 1 && absent.test(result.stderr) ? ok(null) : refuse('unknown', 'gh')
     const value = parse(parseJson(result.stdout))
     return value === null ? refuse('unexpected-response', 'gh') : ok(value)
   }
 
+  async function pullRequestOf(path: string, branch: string): Promise<Result<LocatedPullRequest | null>> {
+    // `--` keeps a branch that looks like a flag from being read as one.
+    const answer = await gh(path, [...PULL_REQUEST_ARGS, '--', branch], toPullRequest, NO_PULL_REQUEST)
+    // gh reads `123` or `#123` as a pull request number, so the answer may be about another branch.
+    return answer.ok && answer.value && answer.value.headBranch !== branch ? ok(null) : answer
+  }
+
   return {
-    repository: (path) =>
-      // Any other failure of `gh repo view` means the folder is not a GitHub repository.
-      cached(JSON.stringify([path]), false, () => gh(path, REPOSITORY_ARGS, toRepository, () => true)),
-    pullRequest: (path, branch, options) =>
-      cached(JSON.stringify([path, branch]), options?.fresh ?? false, () =>
-        // `--` keeps a branch that looks like a flag from being read as one.
-        gh(path, [...PULL_REQUEST_ARGS, '--', branch], toPullRequest, ({ exitCode, stderr }) => exitCode === 1 && NO_PULL_REQUEST.test(stderr))
-      ),
+    repository: (path) => cached(JSON.stringify([path]), false, () => gh(path, REPOSITORY_ARGS, toRepository, NO_GITHUB_REPOSITORY)),
+    pullRequest: (path, branch, options) => cached(JSON.stringify([path, branch]), options?.fresh ?? false, () => pullRequestOf(path, branch)),
     forget: () => {
       answers = new Map()
     }
