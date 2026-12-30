@@ -82,7 +82,8 @@ export function fakeWorkspaces() {
     subscribe: (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
-    }
+    },
+    subscribeFocus: () => () => {}
   })
   return Object.assign(port, {
     fire: () => {

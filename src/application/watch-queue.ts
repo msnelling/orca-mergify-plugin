@@ -14,6 +14,7 @@ import {
   repositoryKey
 } from '../domain/queue.ts'
 import type { TestVerdict } from '../domain/test-health.ts'
+import { lookupPath } from './current-repository.ts'
 import {
   type Clock,
   type Credentials,
@@ -239,14 +240,12 @@ export function createQueueWatch(deps: {
     publish(rejection ? { ...DISCONNECTED, problems: [rejection] } : DISCONNECTED)
   }
 
-  /** Asked once per project: its workspaces are checkouts of the same repository. A workspace that no listed project holds is asked about by itself. */
+  /** Asked once per path that `lookupPath` answers, so once per project. */
   async function locateRepositories(projects: LocalProject[], local: LocalWorkspace[], problems: Problems): Promise<RepositoriesByPath> {
-    const projectPaths = new Map(projects.map(({ id, path }) => [id, path]))
     /** By path, the path whose lookup answers for it. */
     const askedAt = new Map(projects.map(({ path }) => [path, path]))
-    for (const { path, projectId } of local) {
-      const projectPath = projectId === null ? undefined : projectPaths.get(projectId)
-      if (!askedAt.has(path)) askedAt.set(path, projectPath ?? path)
+    for (const workspace of local) {
+      if (!askedAt.has(workspace.path)) askedAt.set(workspace.path, lookupPath(workspace, projects))
     }
     const asked = await Promise.all([...new Set(askedAt.values())].map(async (path) => ({ path, lookup: await locator.repository(path) })))
     const answers: RepositoriesByPath = new Map()

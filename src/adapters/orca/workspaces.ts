@@ -4,37 +4,56 @@ import { type LocalWorkspace, ok, type Result, refuse, type Workspaces } from '.
 /** A host that records no `hostId`, as for a project-group folder, is this machine. */
 const isLocal = ({ hostId }: { hostId: string | null }): boolean => hostId === 'local' || hostId === null
 
+function createSubscribers(): { tell(): void; subscribe(listener: () => void): () => void } {
+  const listeners = new Set<() => void>()
+  return {
+    tell: () => {
+      for (const listener of listeners) listener()
+    },
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    }
+  }
+}
+
 /**
  * Workspaces are known here by the id `workspace.list` gives them. Events also carry a raw id from
  * another namespace, which goes no further than this file.
  */
 export function createWorkspaces(orca: OrcaWorkerApi): Workspaces {
-  const listeners = new Set<() => void>()
+  const changes = createSubscribers()
+  const focusChanges = createSubscribers()
   // Hidden until a reading of the list no longer holds them.
   const removed = new Set<string>()
   let listedBranches = new Map<string, string | null>()
+  /** Null when none is; undefined until Orca first tells. */
+  let focusedId: string | null | undefined
   let truncationLogged = false
-
-  function tell(): void {
-    for (const listener of listeners) listener()
-  }
 
   orca.events.on('workspace.created', ({ workspaceListId }) => {
     // A workspace created again under a removed one's id would otherwise stay hidden.
     if (workspaceListId !== undefined) removed.delete(workspaceListId)
-    tell()
+    changes.tell()
   })
 
   orca.events.on('workspace.removed', ({ workspaceListId }) => {
     if (workspaceListId !== undefined) removed.add(workspaceListId)
-    tell()
+    changes.tell()
   })
 
-  // Also sent when terminals change, so only another branch counts.
+  // Also sent when terminals change, so only another workspace or another branch counts.
   orca.events.on('workspace.changed', ({ context }) => {
-    if (context?.workspaceId === undefined) return
-    const listed = listedBranches.get(context.workspaceId)
-    if (listed !== undefined && listed !== (context.branch || null)) tell()
+    const id = context?.workspaceId ?? null
+    if (id !== focusedId) {
+      focusedId = id
+      focusChanges.tell()
+    }
+    if (context === null || id === null) return
+    const listed = listedBranches.get(id)
+    if (listed !== undefined && listed !== (context.branch || null)) changes.tell()
   })
 
   async function local(): Promise<Result<LocalWorkspace[]>> {
@@ -80,11 +99,7 @@ export function createWorkspaces(orca: OrcaWorkerApi): Workspaces {
         return refuse('host-unavailable')
       }
     },
-    subscribe: (listener) => {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    }
+    subscribe: changes.subscribe,
+    subscribeFocus: focusChanges.subscribe
   }
 }

@@ -138,3 +138,25 @@ test('open asks Orca with the list id and maps a failure to a refusal', async ()
   const down = await mountOrca({})
   assert.deepEqual(await createWorkspaces(down.orca).open('identity:ws-412'), refuse('host-unavailable'))
 })
+
+test('focus subscribers hear of another focused workspace, or none, and not of its terminals or its branch', async () => {
+  const { context } = changedTo('identity:ws-412', 'fix/cache-eviction')
+  const m = await mountOrca({ results: { 'workspace.list': list, 'workspace.readContext': context } })
+  const w = createWorkspaces(m.orca)
+  let heard = 0
+  const stop = w.subscribeFocus(() => {
+    heard += 1
+  })
+  const heardAfter = async (event: Parameters<typeof m.worker.emit<'workspace.changed'>>[1]) => {
+    await m.worker.emit('workspace.changed', event)
+    return heard
+  }
+  // The context a new subscriber is first sent, then another branch and another terminal in it.
+  assert.equal(await heardAfter({ context }), 1)
+  assert.equal(await heardAfter({ context: { ...context, branch: 'fix/other', terminals: [{ id: 't-1' }] } }), 1)
+  assert.equal(await heardAfter(changedTo('identity:ws-ssh', 'feat/x')), 2)
+  assert.equal(await heardAfter({ context: null }), 3)
+  assert.equal(await heardAfter({ context: null }), 3)
+  stop()
+  assert.equal(await heardAfter(changedTo('identity:ws-418', 'chore/bump-deps')), 3)
+})

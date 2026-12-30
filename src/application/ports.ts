@@ -87,7 +87,10 @@ export interface Workspaces {
   projects(): Promise<Result<LocalProject[]>>
   focused(): Promise<Result<LocalWorkspace | null>>
   open(workspaceId: string): Promise<Result<void>>
+  /** Hears that a workspace was created or removed, or is on another branch. */
   subscribe(listener: () => void): () => void
+  /** Hears that another workspace is focused, or none. */
+  subscribeFocus(listener: () => void): () => void
 }
 export interface FixAgentLauncher {
   launch(request: { projectId: string; name: string; baseBranch: string; agent: string; brief: string }): Promise<Result<LaunchedFix>>
