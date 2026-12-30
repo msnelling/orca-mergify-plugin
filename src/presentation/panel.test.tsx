@@ -340,6 +340,17 @@ test('choosing a repository asks the worker to load its backlog', async () => {
   await view.unmount()
 })
 
+test('an agent that did not start is said so, with the workspace still to open or clear', async () => {
+  const { tests } = fixtures.backlog
+  const rows = tests.rows.map((row) => (row.fix ? { ...row, fix: { ...row.fix, agentStarted: false } } : row))
+  const view = await connected({ ...fixtures.backlog, tests: { ...tests, rows } })
+  assert.equal(view.findAll({ text: 'agent did not start', type: 'Badge' }).length, 1)
+  assert.equal(view.find({ text: 'agent working', type: 'Badge' }), null)
+  assert.ok(view.find({ testId: 'open-ws:test:acme/api:test_login_timeout' }))
+  assert.ok(view.find({ testId: 'clear:test:acme/api:test_login_timeout' }))
+  await view.unmount()
+})
+
 test('the backlog draws verdict, quarantine state and the agent at work, each once per row', async () => {
   const view = await connected(fixtures.backlog)
   assert.equal(view.findAll({ text: 'quarantined', type: 'Badge' }).length, 1)

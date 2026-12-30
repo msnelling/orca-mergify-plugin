@@ -153,14 +153,14 @@ function NotConnected(): OrcaNode {
 type FixControlsProps = { rowKey: string; canFix: boolean; fix: FixState; request: FixRequest }
 
 /**
- * Offers an agent for a failure, or says one is on it. The buttons sit in a Row of its own because
+ * Offers an agent for a failure, or says whether the one sent is on it. The buttons sit in a Row of its own because
  * Orca drops the `key` of an element a component returns at its root.
  */
 function FixControls({ rowKey, canFix, fix, request }: FixControlsProps): OrcaNode {
   if (fix) {
     return (
       <Row wrap align="center">
-        <Badge tone="accent">agent working</Badge>
+        {fix.agentStarted ? <Badge tone="accent">agent working</Badge> : <Badge tone="warning">agent did not start</Badge>}
         <Button key={`open-ws:${fix.key}`} onPress={() => openWorkspace(fix.workspaceId)}>
           Open workspace
         </Button>

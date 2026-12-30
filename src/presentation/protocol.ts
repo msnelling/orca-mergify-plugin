@@ -1,6 +1,7 @@
 // The panel <-> worker contract, declared once: panel.tsx and worker.ts both read it.
 export type ActionResult = { ok: true } | { ok: false; message: string }
-export type FixState = { key: string; workspaceId: string } | null
+/** `agentStarted` is false when Orca made the workspace but could not start the agent in it. */
+export type FixState = { key: string; workspaceId: string; agentStarted: boolean } | null
 export type TestRow = { key: string; repository: string; testName: string; testId: string | null; verdict: string; quarantined: boolean; canQuarantine: boolean; canFix: boolean; fix: FixState }
 export type CheckRow = { key: string; name: string; canFix: boolean; fix: FixState }
 export type QueueRow = { key: string; number: number; branch: string; url: string; projectId: string | null; kind: 'requested' | 'queued' | 'left'; summary: string; canDequeue: boolean; canRequeue: boolean; tests: TestRow[]; checks: CheckRow[] }

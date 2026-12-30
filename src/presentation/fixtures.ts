@@ -88,7 +88,7 @@ export const backlog = {
     selected: 'acme/api',
     note: null,
     rows: [
-      { ...loginTimeout, quarantined: true, canQuarantine: false, canFix: false, fix: { key: loginTimeout.key, workspaceId: 'identity:ws-fix' } },
+      { ...loginTimeout, quarantined: true, canQuarantine: false, canFix: false, fix: { key: loginTimeout.key, workspaceId: 'identity:ws-fix', agentStarted: true } },
       { ...loginTimeout, key: 'test:acme/api:test_export_pagination', testName: 'test_export_pagination', testId: 't-2', verdict: 'flaky · medium impact' },
       { ...loginTimeout, key: 'test:acme/api:test_invoice_totals', testName: 'test_invoice_totals', testId: 't-3', verdict: 'broken' }
     ]

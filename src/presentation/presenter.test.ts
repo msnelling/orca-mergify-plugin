@@ -113,7 +113,12 @@ test('with no failed tests, a checks-failed row offers Fix per check; any other 
 
 test('a target with an agent at work shows the workspace instead of the Fix offer', () => {
   const [t] = shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }], dispatches: [dispatchLogin] })).queue[0].tests
-  assert.deepEqual([t.canFix, t.fix], [false, { key: 'test:acme/api:test_login_timeout', workspaceId: 'identity:ws-fix' }])
+  assert.deepEqual([t.canFix, t.fix], [false, { key: 'test:acme/api:test_login_timeout', workspaceId: 'identity:ws-fix', agentStarted: true }])
+})
+
+test('a workspace whose agent did not start is not passed off as an agent at work', () => {
+  const [t] = shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }], dispatches: [{ ...dispatchLogin, agentStarted: false }] })).queue[0].tests
+  assert.equal(t.fix?.agentStarted, false)
 })
 
 test('ready to queue lists open, unqueued pull requests only', () => {

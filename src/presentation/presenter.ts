@@ -157,7 +157,7 @@ function inQueueOrder(rows: TrackedPullRequest[]): ShownRow[] {
 function fixOffer(target: FixTarget, offered: boolean, { dispatches }: Offers): { key: string; canFix: boolean; fix: FixState } {
   const key = fixTargetKey(target)
   const dispatch = dispatches.find((d) => d.key === key)
-  return { key, canFix: offered && !dispatch, fix: dispatch ? { key, workspaceId: dispatch.workspaceId } : null }
+  return { key, canFix: offered && !dispatch, fix: dispatch ? { key, workspaceId: dispatch.workspaceId, agentStarted: dispatch.agentStarted } : null }
 }
 
 function testRow(repository: RepositoryRef, verdict: TestVerdict, context: RowContext, offers: Offers): TestRow {
