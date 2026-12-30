@@ -30,6 +30,7 @@ import {
   type QueueReading,
   type Refusal,
   type RefusalCode,
+  refuse,
   type Result,
   type TestHealth,
   type TrackedPullRequest,
@@ -53,7 +54,8 @@ export type QueueWatch = {
   refresh(options?: { full?: boolean; repository?: RepositoryRef }): Promise<void>
   state(): WatchState
   markSeen(): Promise<void>
-  dismiss(key: string): Promise<void>
+  /** Refused when nothing is tracked under the key. */
+  dismiss(key: string): Promise<Result<void>>
   nextDelayMs(): number
   subscribe(listener: (state: WatchState) => void): () => void
 }
@@ -391,8 +393,8 @@ export function createQueueWatch(deps: {
     return resolution
   }
 
-  /** Applies a change to the stored rows, telling subscribers only when there is one. */
-  async function changeRows(change: (key: string, row: TrackedPullRequest) => TrackedPullRequest): Promise<void> {
+  /** Applies a change to the stored rows, telling subscribers only when there is one. Answers what is now stored. */
+  async function changeRows(change: (key: string, row: TrackedPullRequest) => TrackedPullRequest): Promise<TrackingState> {
     let changed = false
     const tracking = await store.update((latest) => {
       const pullRequests = Object.fromEntries(
@@ -405,6 +407,7 @@ export function createQueueWatch(deps: {
       return changed ? { ...latest, pullRequests } : latest
     })
     if (changed) publish({ ...current, tracking })
+    return tracking
   }
 
   /** One pass over everything. Refused, with nothing saved, when Orca did not list what to watch or Mergify rejected the token that is still the stored one. */
@@ -537,9 +540,15 @@ export function createQueueWatch(deps: {
       const due = current.repositories.filter(isPolled).map(({ dueAt }) => dueAt)
       return Math.max(MIN_SCHEDULE_DELAY_MS, due.length === 0 ? intervals.idleMs : Math.min(...due) - clock.now())
     },
-    markSeen: () => changeRows((_, row) => (row.standing.kind === 'left' && !row.standing.seen ? { ...row, standing: { ...row.standing, seen: true } } : row)),
-    dismiss: (dismissed) =>
-      changeRows((key, row) => (key === dismissed && row.standing.kind === 'left' ? { ...row, standing: { kind: 'not-queued' }, failedTests: [] } : row)),
+    markSeen: async () => {
+      await changeRows((_, row) => (row.standing.kind === 'left' && !row.standing.seen ? { ...row, standing: { ...row.standing, seen: true } } : row))
+    },
+    dismiss: async (dismissed) => {
+      const { pullRequests } = await changeRows((key, row) =>
+        key === dismissed && row.standing.kind === 'left' ? { ...row, standing: { kind: 'not-queued' }, failedTests: [] } : row
+      )
+      return pullRequests[dismissed] ? ok(undefined) : refuse('no-pull-request')
+    },
     subscribe: (listener) => {
       listeners.add(listener)
       return () => {

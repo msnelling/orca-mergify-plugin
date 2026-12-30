@@ -1,12 +1,13 @@
 import { pullRequestKey, type PullRequestRef, type RepositoryRef } from '../domain/queue.ts'
-import { type Clock, type MergeQueue, type Notifier, ok, type Result, refuse, type TrackedPullRequest, type TrackingStore, type Workspaces } from './ports.ts'
+import { type Clock, type MergeQueue, ok, type Result, refuse, type TrackedPullRequest, type TrackingStore, type Workspaces } from './ports.ts'
 
 export type QueueActions = {
   /** Also requeues: a row that left the queue is asked for again. */
   queue(key: string): Promise<Result<void>>
   dequeue(key: string): Promise<Result<void>>
-  queueFocused(): Promise<void>
-  dequeueFocused(): Promise<void>
+  /** Both act on the pull request of the focused workspace, and answer which it was. */
+  queueFocused(): Promise<Result<PullRequestRef>>
+  dequeueFocused(): Promise<Result<PullRequestRef>>
 }
 
 /**
@@ -22,11 +23,10 @@ export function createQueueActions(deps: {
   mergeQueue: MergeQueue
   workspaces: Workspaces
   store: TrackingStore
-  notifier: Notifier
   clock: Clock
   refresh: (repository: RepositoryRef) => Promise<void>
 }): QueueActions {
-  const { mergeQueue, workspaces, store, notifier, clock, refresh } = deps
+  const { mergeQueue, workspaces, store, clock, refresh } = deps
 
   /** Asks Mergify about a tracked pull request, then reads back what became of it, whatever the answer. */
   async function ask(key: string, command: (pullRequest: PullRequestRef) => Promise<Result<void>>): Promise<Result<void>> {
@@ -75,7 +75,7 @@ export function createQueueActions(deps: {
   return {
     queue,
     dequeue,
-    queueFocused: async () => notifier.notify({ kind: 'command', command: 'queue', result: await actOnFocused(queue) }),
-    dequeueFocused: async () => notifier.notify({ kind: 'command', command: 'dequeue', result: await actOnFocused(dequeue) })
+    queueFocused: () => actOnFocused(queue),
+    dequeueFocused: () => actOnFocused(dequeue)
   }
 }

@@ -35,7 +35,14 @@ function make(over: Overrides = {}) {
   const refresh = async () => {
     refreshes += 1
   }
-  return { connection: createConnection({ credentials, verifier, importer, store, refresh }), credentials, verifier, store, refreshes: () => refreshes }
+  let backlogResets = 0
+  const resetBacklog = () => {
+    // The refresh that follows must find the backlog already gone.
+    assert.equal(refreshes, 0)
+    backlogResets += 1
+  }
+  const connection = createConnection({ credentials, verifier, importer, store, resetBacklog, refresh })
+  return { connection, credentials, verifier, store, refreshes: () => refreshes, backlogResets: () => backlogResets }
 }
 
 const tracked: TrackingState = { ...EMPTY_TRACKING, lastSeenAt: { 'acme/api': 5 } }
@@ -93,33 +100,33 @@ test('a secrets store that cannot protect the token refuses the connection', asy
 })
 
 test('a refused token leaves the previous account and what was tracked for it alone', async () => {
-  const { connection, credentials, store, refreshes } = make({ token: 'mut_old_0000', tracking: tracked, store: async () => refuse('secrets-unavailable') })
+  const { connection, credentials, store, refreshes, backlogResets } = make({ token: 'mut_old_0000', tracking: tracked, store: async () => refuse('secrets-unavailable') })
   assert.deepEqual(await connection.connectWithToken('mut_test_0000'), refuse('secrets-unavailable'))
   assert.equal(await credentials.token(), 'mut_old_0000')
   assert.deepEqual(store.current(), tracked)
-  assert.equal(refreshes(), 0)
+  assert.deepEqual([refreshes(), backlogResets()], [0, 0])
 })
 
 test('disconnect clears the token and every tracked fact of that account, then refreshes', async () => {
-  const { connection, credentials, store, refreshes } = make({ token: 'mut_test_0000', tracking: tracked })
+  const { connection, credentials, store, refreshes, backlogResets } = make({ token: 'mut_test_0000', tracking: tracked })
   assert.deepEqual(await connection.disconnect(), ok(undefined))
   assert.equal(await credentials.token(), null)
   assert.deepEqual(store.current(), EMPTY_TRACKING)
-  assert.equal(refreshes(), 1)
+  assert.deepEqual([refreshes(), backlogResets()], [1, 1])
 })
 
 test('a token that cannot be deleted stops the disconnect: it is still connected, so nothing else is reset', async () => {
-  const { connection, store, refreshes } = make({ token: 'mut_test_0000', tracking: tracked, clear: async () => refuse('secrets-unavailable') })
+  const { connection, store, refreshes, backlogResets } = make({ token: 'mut_test_0000', tracking: tracked, clear: async () => refuse('secrets-unavailable') })
   assert.deepEqual(await connection.disconnect(), refuse('secrets-unavailable'))
   assert.deepEqual(store.current(), tracked)
-  assert.equal(refreshes(), 0)
+  assert.deepEqual([refreshes(), backlogResets()], [0, 0])
 })
 
 test('once the token is cleared, a failed reset does not stop the disconnect', async () => {
-  const { connection, credentials, refreshes } = make({ token: 'mut_test_0000', tracking: tracked, unreadable: true })
+  const { connection, credentials, refreshes, backlogResets } = make({ token: 'mut_test_0000', tracking: tracked, unreadable: true })
   assert.deepEqual(await connection.disconnect(), ok(undefined))
   assert.equal(await credentials.token(), null)
-  assert.equal(refreshes(), 1)
+  assert.deepEqual([refreshes(), backlogResets()], [1, 1])
 })
 
 test('while the tracking state cannot be read, connecting changes nothing: the previous account stays with its own state', async () => {
@@ -131,8 +138,9 @@ test('while the tracking state cannot be read, connecting changes nothing: the p
   assert.equal(refreshes(), 0)
 })
 
-test('connecting replaces a previous account and drops what was tracked for it', async () => {
-  const { connection, store } = make({ token: 'mut_old_0000', tracking: tracked })
+test('connecting replaces a previous account and drops what was tracked for it, its test list included', async () => {
+  const { connection, store, backlogResets } = make({ token: 'mut_old_0000', tracking: tracked })
   await connection.connectWithToken('mut_test_0000')
   assert.deepEqual(store.current(), EMPTY_TRACKING)
+  assert.equal(backlogResets(), 1)
 })

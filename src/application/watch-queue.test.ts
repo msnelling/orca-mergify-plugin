@@ -478,11 +478,18 @@ test('markSeen marks every left row seen, saves, and tells subscribers; it reads
 test('dismiss removes a left row and nothing else', async () => {
   const h = harness({ tracking: stored409LeftAnd412Queued })
   await h.watch.restore()
-  await h.watch.dismiss('acme/api#409')
-  await h.watch.dismiss('acme/api#412')
+  assert.deepEqual(await h.watch.dismiss('acme/api#409'), ok(undefined))
+  assert.deepEqual(await h.watch.dismiss('acme/api#412'), ok(undefined))
   assert.deepEqual(h.store.current().pullRequests['acme/api#409']?.standing, { kind: 'not-queued' })
   assert.equal(h.store.current().pullRequests['acme/api#412']?.standing.kind, 'queued')
   assert.deepEqual(h.watch.state().tracking, h.store.current())
+})
+
+test('dismissing what is not tracked is refused, and changes nothing', async () => {
+  const h = harness({ tracking: stored409Left })
+  await h.watch.restore()
+  assert.deepEqual(await h.watch.dismiss('acme/api#999'), refuse('no-pull-request'))
+  assert.deepEqual(h.store.current(), stored409Left)
 })
 
 /** Holds the refresh at its queue read: `started` resolves when it gets there, `release` lets it go on. */

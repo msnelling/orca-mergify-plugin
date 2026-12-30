@@ -51,12 +51,12 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     clock,
     intervals: async () => (await settings.read()).intervals,
     credentialRejected: async () => {
-      await disconnect()
+      await connection.disconnect()
     }
   })
-  const connection = createConnection({ credentials, verifier: mergify, importer: cli, store, refresh: () => refresh({ full: true }) })
-  const actions = createQueueActions({ mergeQueue: mergify, workspaces, store, notifier, clock, refresh: (repository) => refresh({ repository }) })
+  const actions = createQueueActions({ mergeQueue: mergify, workspaces, store, clock, refresh: (repository) => refresh({ repository }) })
   const backlog = createTestBacklog({ testHealth: mergify, store, refresh: (repository) => refresh({ repository }) })
+  const connection = createConnection({ credentials, verifier: mergify, importer: cli, store, resetBacklog: backlog.reset, refresh: () => refresh({ full: true }) })
   const dispatcher = createFixDispatcher({
     testHealth: mergify,
     launcher: createFixAgentLauncher(orca),
@@ -104,12 +104,6 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     }
   }
 
-  async function disconnect(): Promise<Result<void>> {
-    const result = await connection.disconnect()
-    if (result.ok) backlog.reset()
-    return result
-  }
-
   function view(): PresenterInput {
     return { watch: watch.state(), backlog: backlog.current(), now: clock.now() }
   }
@@ -143,12 +137,9 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     return async (input) => toActionResult(await attempt(() => run(input)))
   }
 
-  /** The use case reports its own outcome; only a throw is left to report here. */
-  function focusedCommand(command: 'queue' | 'dequeue', run: () => Promise<void>): () => Promise<void> {
-    return async () => {
-      const done = await attempt(async () => ok(await run()))
-      if (!done.ok) await notifier.notify({ kind: 'command', command, result: done })
-    }
+  /** Orca shows nothing of what a command returns, so its outcome is notified. */
+  function focusedCommand(command: 'queue' | 'dequeue', run: () => Promise<Result<PullRequestRef>>): () => Promise<void> {
+    return async () => notifier.notify({ kind: 'command', command, result: await attempt(run) })
   }
 
   const restored = watch.restore()
@@ -163,13 +154,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   orca.panels.handle('connection.saveToken', answer(({ token }) => connection.connectWithToken(token)))
   orca.panels.handle('queue.add', answer(({ pullRequest }) => actions.queue(pullRequest)))
   orca.panels.handle('queue.remove', answer(({ pullRequest }) => actions.dequeue(pullRequest)))
-  orca.panels.handle(
-    'departure.dismiss',
-    answer(async ({ pullRequest }) => {
-      const tracked = await trackedPullRequest(pullRequest)
-      return tracked.ok ? ok(await watch.dismiss(pullRequest)) : tracked
-    })
-  )
+  orca.panels.handle('departure.dismiss', answer(({ pullRequest }) => watch.dismiss(pullRequest)))
   orca.panels.handle(
     'backlog.select',
     answer(async ({ repository }) => {
@@ -202,7 +187,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   orca.commands.register('dequeue', focusedCommand('dequeue', () => actions.dequeueFocused()))
   orca.commands.register('refresh', () => logged(refresh({ full: true })))
   orca.commands.register('disconnect', async () => {
-    const result = await attempt(disconnect)
+    const result = await attempt(() => connection.disconnect())
     if (!result.ok) await notifier.notify({ kind: 'disconnect-refused', refusal: result.refusal })
   })
 

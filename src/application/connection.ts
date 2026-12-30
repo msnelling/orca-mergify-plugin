@@ -21,12 +21,14 @@ export function createConnection(deps: {
   verifier: TokenVerifier
   importer: TokenImporter
   store: TrackingStore
+  resetBacklog: () => void
   refresh: () => Promise<void>
 }): Connection {
-  const { credentials, verifier, importer, store, refresh } = deps
+  const { credentials, verifier, importer, store, resetBacklog, refresh } = deps
 
-  /** What was tracked belongs to the account that was connected, so it never outlives a change of token. */
+  /** What was tracked, or listed, belongs to the account that was connected, so it never outlives a change of token. */
   async function reset(): Promise<void> {
+    resetBacklog()
     await store.update(() => EMPTY_TRACKING)
   }
 
