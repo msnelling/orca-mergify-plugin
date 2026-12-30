@@ -10,7 +10,8 @@ const d = (target: FixTarget): FixDispatch => ({
   target,
   workspaceId: 'identity:ws-fix',
   branch: 'fix/flaky-test-login-timeout',
-  agentStarted: true
+  agentStarted: true,
+  workspaceSeen: true
 })
 
 test('keys: a test by repository and name, a check by pull request and name', () => {
@@ -27,16 +28,22 @@ test('no two agents at the same target', () => {
 })
 
 test('a record ends when its workspace is gone or Mergify calls the test healthy', () => {
-  assert.equal(hasEnded({ workspaceExists: true, testHealthy: false }), false)
-  assert.equal(hasEnded({ workspaceExists: false, testHealthy: false }), true)
-  assert.equal(hasEnded({ workspaceExists: true, testHealthy: true }), true)
+  assert.equal(hasEnded(d(t), { workspaceListed: true, testHealthy: false }), false)
+  assert.equal(hasEnded(d(t), { workspaceListed: false, testHealthy: false }), true)
+  assert.equal(hasEnded(d(t), { workspaceListed: true, testHealthy: true }), true)
+})
+
+test('a workspace that was never seen in the list is not gone when it is absent from it', () => {
+  const unseen = { ...d(t), workspaceSeen: false }
+  assert.equal(hasEnded(unseen, { workspaceListed: false }), false)
+  assert.equal(hasEnded(unseen, { workspaceListed: false, testHealthy: true }), true)
 })
 
 test('a fact that is not known ends nothing', () => {
-  assert.equal(hasEnded({ workspaceExists: true }), false)
-  assert.equal(hasEnded({ testHealthy: false }), false)
-  assert.equal(hasEnded({ workspaceExists: false }), true)
-  assert.equal(hasEnded({ testHealthy: true }), true)
+  assert.equal(hasEnded(d(t), { workspaceListed: true }), false)
+  assert.equal(hasEnded(d(t), { testHealthy: false }), false)
+  assert.equal(hasEnded(d(t), { workspaceListed: false }), true)
+  assert.equal(hasEnded(d(t), { testHealthy: true }), true)
 })
 
 test('slugs are lower-case, hyphenated, at most 40 characters, never empty', () => {

@@ -64,7 +64,8 @@ for (const bad of [
   { pullRequests: {}, lastSeenAt: { 'acme/api': 'yesterday' }, dispatches: [] },
   { pullRequests: { 'acme/api#409': { ...row409, standing: { kind: 'exploded' } } }, lastSeenAt: {}, dispatches: [] },
   { pullRequests: { 'acme/api#409': { ...row409, standing: { kind: 'queued', entry: { number: 409 } } } }, lastSeenAt: {}, dispatches: [] },
-  { pullRequests: {}, lastSeenAt: {}, dispatches: [{ ...dispatchLogin, target: { kind: 'toString' } }] }
+  { pullRequests: {}, lastSeenAt: {}, dispatches: [{ ...dispatchLogin, target: { kind: 'toString' } }] },
+  { pullRequests: {}, lastSeenAt: {}, dispatches: [{ ...dispatchLogin, workspaceSeen: 'no' }] }
 ])
   test(`stored ${JSON.stringify(bad).slice(0, 120)} is discarded for the empty state`, async () => {
     const m = await mountOrca({ storage: { tracking: bad as never } })

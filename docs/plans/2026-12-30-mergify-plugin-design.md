@@ -233,7 +233,8 @@ Behaviour decided here:
   requeued, merged or closed, or when its Dismiss control is pressed. The status bar's error tone
   clears once the panel has been shown with that row visible.
 - **An "agent working" record** ends when its workspace is removed, when Mergify reports the test
-  healthy again, or when cleared by hand from the row.
+  healthy again, or when cleared by hand from the row. A workspace counts as removed only once Orca
+  has listed it and then no longer does, as a new one may not be in the list yet.
 - **Where a fix branches from:** always the repository's default branch, because a flaky test is a
   pre-existing fault. On a failed pull request row, "Fix with agent" is offered only for tests
   Mergify classes as flaky; a test that is merely broken there is the pull request's own problem

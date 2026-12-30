@@ -477,6 +477,20 @@ test('a pull request back in the queue no longer lists the tests of its last dep
   assert.deepEqual(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests, [])
 })
 
+test('a dispatch whose workspace Orca does not list yet lasts; once listed it is marked, and ends when it is listed no more', async () => {
+  const unseen = { ...dispatchLogin, workspaceSeen: false }
+  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [unseen] } })
+  await h.watch.refresh()
+  assert.deepEqual(h.store.current().dispatches, [unseen])
+  const { local } = h.workspaces
+  h.workspaces.local = async () => ok([ws412, { ...ws418, id: unseen.workspaceId }])
+  await h.watch.refresh()
+  assert.deepEqual(h.store.current().dispatches, [dispatchLogin])
+  h.workspaces.local = local
+  await h.watch.refresh()
+  assert.deepEqual(h.store.current().dispatches, [])
+})
+
 test('a dispatch ends when its workspace is no longer listed', async () => {
   const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] } }) // identity:ws-fix is not in the list
   await h.watch.refresh()
@@ -634,10 +648,11 @@ test('a dispatch whose workspace was created after the refresh listed them survi
   const read = held(h)
   const refresh = h.watch.refresh()
   await read.started
-  await h.store.update((latest) => ({ ...latest, dispatches: [dispatchLogin] }))
+  const dispatch = { ...dispatchLogin, workspaceSeen: false }
+  await h.store.update((latest) => ({ ...latest, dispatches: [dispatch] }))
   read.release(emptyQueue)
   await refresh
-  assert.deepEqual(h.store.current().dispatches, [dispatchLogin])
+  assert.deepEqual(h.store.current().dispatches, [dispatch])
 })
 
 test('a departure whose row changed meanwhile is not notified and is read again', async () => {

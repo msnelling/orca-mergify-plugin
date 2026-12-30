@@ -4,7 +4,8 @@ import type { FailureSample, Health, Impact } from './test-health.ts'
 export type FixTarget =
   | { kind: 'test'; repository: RepositoryRef; testName: string; testId: string | null }
   | { kind: 'check'; pullRequest: PullRequestRef; checkName: string }
-export type FixDispatch = { key: string; target: FixTarget; workspaceId: string; branch: string | null; agentStarted: boolean }
+/** `workspaceSeen` is whether Orca has listed the workspace since: it may list a new one only after a while. */
+export type FixDispatch = { key: string; target: FixTarget; workspaceId: string; branch: string | null; agentStarted: boolean; workspaceSeen: boolean }
 export type BriefInput = {
   target: FixTarget
   defaultBranch: string
@@ -26,9 +27,12 @@ export function canDispatch(active: readonly FixDispatch[], target: FixTarget): 
   return !active.some((d) => d.key === key)
 }
 
-/** Whether a dispatch is over, by what is known: a fact left out ends nothing. */
-export function hasEnded({ workspaceExists = true, testHealthy = false }: { workspaceExists?: boolean; testHealthy?: boolean }): boolean {
-  return !workspaceExists || testHealthy
+/**
+ * Whether a dispatch is over, by what is known: a fact left out ends nothing. A workspace that is not
+ * listed is gone only when it once was.
+ */
+export function hasEnded({ workspaceSeen }: FixDispatch, { workspaceListed = true, testHealthy = false }: { workspaceListed?: boolean; testHealthy?: boolean }): boolean {
+  return (workspaceSeen && !workspaceListed) || testHealthy
 }
 
 export function testSlug(name: string): string {

@@ -117,7 +117,8 @@ const isDispatch = shape<FixDispatch>({
   target: isTarget,
   workspaceId: isString,
   branch: nullable(isString),
-  agentStarted: isBoolean
+  agentStarted: isBoolean,
+  workspaceSeen: isBoolean
 })
 
 const isTrackingState = shape<TrackingState>({

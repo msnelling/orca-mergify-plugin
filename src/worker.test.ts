@@ -338,9 +338,8 @@ test('a workspace event triggers a full refresh', async () => {
   await b.worker.deactivate()
 })
 
-test('fix dispatch creates one workspace with the settings agent and a brief; Clear forgets it', async () => {
-  const fixing = { workspaces: [...WORKSPACES, workspaceRow({ id: 'identity:ws-fix', name: 'api-fix', branch: 'fix/flaky' })], truncated: false }
-  const b = await boot({ storage: { tracking: stored409LeftWithFlakyLogin }, settings: { fixAgent: 'codex' }, results: { 'workspace.list': fixing } })
+test('fix dispatch creates one workspace with the settings agent and a brief, and is kept though Orca does not list it yet; Clear forgets it', async () => {
+  const b = await boot({ storage: { tracking: stored409LeftWithFlakyLogin }, settings: { fixAgent: 'codex' } })
   await b.settle()
   const answer = await b.worker.request('fix.dispatch', { kind: 'test', repository: 'acme/api', testName: 'test_login_timeout', testId: 't-1', projectId: 'p-api' })
   assert.deepEqual(answer, { ok: true })

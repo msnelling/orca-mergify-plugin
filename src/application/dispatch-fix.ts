@@ -70,7 +70,7 @@ export function createFixDispatcher(deps: {
     const launched = await launcher.launch({ projectId: project.id, name: fixWorkspaceName(target), baseBranch: defaultBranch, agent: await deps.agent(), brief })
     if (!launched.ok) return launched
     const { workspaceId, branch, agentStarted } = launched.value
-    const dispatch: FixDispatch = { key, target, workspaceId, branch, agentStarted }
+    const dispatch: FixDispatch = { key, target, workspaceId, branch, agentStarted, workspaceSeen: false }
     await store.update((latest) => ({ ...latest, dispatches: [...latest.dispatches, dispatch] }))
     await refresh()
     return ok(dispatch)

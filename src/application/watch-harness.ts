@@ -46,7 +46,8 @@ export const leave409: DepartureEvent = { number: 409, at: 1_699_999_990_000, me
 export const flakyLogin: TestVerdict = { testId: 't-login', name: 'test_login_timeout', health: 'flaky', impact: 'high', quarantined: false }
 
 const fixLogin: FixTarget = { kind: 'test', repository: repo, testName: flakyLogin.name, testId: flakyLogin.testId }
-export const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target: fixLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true }
+/** Its workspace is in none of the lists above, but was once. */
+export const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target: fixLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true, workspaceSeen: true }
 
 const left409 = left(409, 'fix/login-timeout', 'ci / test')
 const left412 = left(412, 'fix/cache-eviction', 'ci')

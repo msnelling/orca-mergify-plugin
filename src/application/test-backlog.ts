@@ -65,7 +65,7 @@ export function createTestBacklog(deps: { testHealth: TestHealth; store: Trackin
     if (own.length === 0) return false
     const verdicts = await testHealth.verdicts(repository, own.map(({ testName }) => testName))
     if (!verdicts.ok) return false
-    const ended = new Set(own.filter(({ testName }) => hasEnded({ testHealthy: isHealthyTest(testName, verdicts.value) })).map(({ dispatch }) => dispatch.key))
+    const ended = new Set(own.filter(({ dispatch, testName }) => hasEnded(dispatch, { testHealthy: isHealthyTest(testName, verdicts.value) })).map(({ dispatch }) => dispatch.key))
     if (ended.size === 0) return false
     await store.update((latest) => ({ ...latest, dispatches: latest.dispatches.filter(({ key }) => !ended.has(key)) }))
     return true

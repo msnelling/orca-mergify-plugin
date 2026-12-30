@@ -1,4 +1,4 @@
-import { type FixDispatch, hasEnded } from '../domain/fix-dispatch.ts'
+import { hasEnded } from '../domain/fix-dispatch.ts'
 import {
   awaitsDeparture,
   type DepartureEvent,
@@ -81,7 +81,7 @@ type Resolution = {
   /** By repository key, why its departures could not be read. */
   departureRefusals: Map<string, Refusal>
 }
-type RefreshResults = Resolution & { endedDispatches: FixDispatch[] }
+type RefreshResults = Resolution & { listedWorkspaces: ReadonlySet<string> }
 /** By repository key. */
 type Repositories = Map<string, WatchedRepository>
 
@@ -175,13 +175,14 @@ function applyRefresh(loaded: TrackingState, latest: TrackingState, results: Ref
   }
   // A departure that was not applied has to be read again, so its repository's last-seen time stays put.
   const departuresApplied = Object.entries(results.departuresReadTo).filter(([repository]) => !changedMeanwhile.has(repository))
-  // By workspace, not by key: the same target may have been dispatched again since.
-  const ended = new Set(results.endedDispatches.map(({ workspaceId }) => workspaceId))
+  const isListed = (workspaceId: string) => results.listedWorkspaces.has(workspaceId)
   return {
     tracking: {
       pullRequests,
       lastSeenAt: { ...latest.lastSeenAt, ...Object.fromEntries(departuresApplied) },
-      dispatches: latest.dispatches.filter(({ workspaceId }) => !ended.has(workspaceId))
+      dispatches: latest.dispatches
+        .filter((dispatch) => !hasEnded(dispatch, { workspaceListed: isListed(dispatch.workspaceId) }))
+        .map((dispatch) => ({ ...dispatch, workspaceSeen: dispatch.workspaceSeen || isListed(dispatch.workspaceId) }))
     },
     notices
   }
@@ -437,15 +438,14 @@ export function createQueueWatch(deps: {
     const previous: Repositories = full || watched.token !== token ? new Map() : watched.repositories
     const { readings, asked } = await readQueues(covered, previous, named, problems)
     const resolution = await resolveStandings(rows, readings, local, located, loaded.lastSeenAt, problems)
-    const open = new Set(local.map(({ id }) => id))
-    const endedDispatches = loaded.dispatches.filter(({ workspaceId }) => hasEnded({ workspaceExists: open.has(workspaceId) }))
+    const listedWorkspaces = new Set(local.map(({ id }) => id))
     // Another account's results. A reset that follows this check is queued behind the update below.
     if ((await credentials.token()) !== token) return ok(undefined)
     const rejection = problems.get('credential-rejected')
     if (rejection) return { ok: false, refusal: rejection }
     let notices: Notice[] = []
     const tracking = await store.update((latest) => {
-      const applied = applyRefresh(loaded, latest, { ...resolution, endedDispatches })
+      const applied = applyRefresh(loaded, latest, { ...resolution, listedWorkspaces })
       notices = applied.notices
       return applied.tracking
     })
