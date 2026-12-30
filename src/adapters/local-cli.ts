@@ -1,4 +1,5 @@
 import {
+  type Clock,
   type LocatedPullRequest,
   type LocatedRepository,
   ok,
@@ -7,8 +8,8 @@ import {
   type TokenImporter,
   USER_TOKEN
 } from '../application/ports.ts'
-import { type PullRequestState, parseRepositoryKey } from '../domain/queue.ts'
-import { isBoolean, isNumber, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
+import { type ChecksTally, type PullRequestState, parseRepositoryKey } from '../domain/queue.ts'
+import { arrayOf, isBoolean, isNumber, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
 import type { ExecFile } from './node-exec.ts'
 import { programRunner, refusedBy } from './program.ts'
 
@@ -17,7 +18,7 @@ const MAX_GH_AT_ONCE = 6
 const GH_NOT_LOGGED_IN_EXIT = 4
 const TOKEN_ARGS = ['auth', 'token', '--api-url', 'https://api.mergify.com']
 const REPOSITORY_ARGS = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
-const PULL_REQUEST_ARGS = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url']
+const PULL_REQUEST_ARGS = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url,title,updatedAt,statusCheckRollup']
 // What gh says, with exit 1, when there is nothing to find. Any other failure says nothing either way.
 const NO_PULL_REQUEST = /no pull requests? found/i
 const NO_GITHUB_REPOSITORY = /not a git repository|no git remotes found|none of the git remotes/i
@@ -29,7 +30,13 @@ type WirePullRequest = {
   isDraft: boolean
   headRefName: string
   url: string
+  title?: string
+  updatedAt?: string
+  statusCheckRollup?: unknown
 }
+type WireCheckRun = { name: string; workflowName?: string | null; status: string; conclusion?: string | null; startedAt?: string | null }
+type WireCommitStatus = { context: string; state: string; startedAt?: string | null }
+type WireCheck = WireCheckRun | WireCommitStatus
 
 const isRepository = shape<WireRepository>({
   nameWithOwner: isString,
@@ -41,8 +48,26 @@ const isPullRequest = shape<WirePullRequest>({
   state: oneOf<WirePullRequest['state']>({ OPEN: true, MERGED: true, CLOSED: true }),
   isDraft: isBoolean,
   headRefName: isString,
-  url: isString
+  url: isString,
+  title: optional(isString),
+  updatedAt: optional(isString),
+  // Judged by itself: checks that are not understood must not cost the pull request.
+  statusCheckRollup: (value): value is unknown => true
 })
+
+const isCheckRun = shape<WireCheckRun>({
+  name: isString,
+  workflowName: optional(nullable(isString)),
+  status: isString,
+  conclusion: optional(nullable(isString)),
+  startedAt: optional(nullable(isString))
+})
+const isCommitStatus = shape<WireCommitStatus>({ context: isString, state: isString, startedAt: optional(nullable(isString)) })
+const isRollup = arrayOf((value): value is WireCheck => isCheckRun(value) || isCommitStatus(value))
+
+const PASSED = new Set(['SUCCESS', 'SKIPPED', 'NEUTRAL'])
+/** A stale check never concluded. */
+const RUNNING = new Set(['PENDING', 'EXPECTED', 'STALE'])
 
 function toRepository(json: unknown): LocatedRepository | null {
   if (!isRepository(json)) return null
@@ -56,10 +81,45 @@ function stateOf({ state, isDraft }: WirePullRequest): PullRequestState {
   return isDraft ? 'draft' : 'open'
 }
 
+function timeOf(text: string | null | undefined): number | null {
+  const at = Date.parse(text ?? '')
+  return Number.isNaN(at) ? null : at
+}
+
+/** The word GitHub has for where a check stands: a run only has a conclusion once it is completed. */
+function verdictOf(check: WireCheck): string {
+  if ('context' in check) return check.state
+  return check.status === 'COMPLETED' ? (check.conclusion ?? '') : 'PENDING'
+}
+
+function outcomeOf(check: WireCheck): keyof ChecksTally {
+  const verdict = verdictOf(check)
+  if (PASSED.has(verdict)) return 'passed'
+  return RUNNING.has(verdict) ? 'running' : 'failed'
+}
+
+/** A run that is still to start comes after any that did; gh gives it no time, or that of the year 1. */
+function startOf(check: WireCheck): number {
+  const at = timeOf(check.startedAt)
+  if (at !== null && at > 0) return at
+  return outcomeOf(check) === 'running' ? Number.MAX_SAFE_INTEGER : 0
+}
+
+const identityOf = (check: WireCheck) => JSON.stringify('context' in check ? [check.context] : [check.workflowName ?? '', check.name])
+
+/** Counts the latest run of each check. Null when the answer is not understood. */
+function tallyOf(rollup: unknown): ChecksTally | null {
+  if (!isRollup(rollup)) return null
+  const latest = new Map([...rollup].sort((a, b) => startOf(a) - startOf(b)).map((check) => [identityOf(check), check]))
+  const tally: ChecksTally = { passed: 0, failed: 0, running: 0 }
+  for (const check of latest.values()) tally[outcomeOf(check)] += 1
+  return tally
+}
+
 function toPullRequest(json: unknown): LocatedPullRequest | null {
   if (!isPullRequest(json)) return null
-  const { number, headRefName, url } = json
-  return { number, state: stateOf(json), headBranch: headRefName, url }
+  const { number, headRefName, url, title = '', updatedAt, statusCheckRollup } = json
+  return { number, state: stateOf(json), headBranch: headRefName, url, title, updatedAt: timeOf(updatedAt), checks: tallyOf(statusCheckRollup) }
 }
 
 /** Runs at most `limit` tasks at once, the others in the order they came. */
@@ -80,17 +140,20 @@ function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T>
   }
 }
 
-export function createLocalCli({ execFile }: { execFile: ExecFile }): PullRequestLocator & TokenImporter {
+export function createLocalCli({ execFile, clock }: { execFile: ExecFile; clock: Clock }): PullRequestLocator & TokenImporter {
   // `forget` replaces the map, so a lookup still under way fills the discarded one.
-  let answers = new Map<string, unknown>()
+  let answers = new Map<string, { value: unknown; askedAt: number }>()
   const run = programRunner(execFile)
   const ghTurn = createLimiter(MAX_GH_AT_ONCE)
 
-  async function cached<T>(key: string, fresh: boolean, ask: () => Promise<Result<T>>): Promise<Result<T>> {
+  async function cached<T>(key: string, maxAgeMs: number, ask: () => Promise<Result<T>>): Promise<Result<T>> {
     const cache = answers
-    if (!fresh && cache.has(key)) return ok(cache.get(key) as T)
+    const held = cache.get(key)
+    const askedAt = clock.now()
+    // Absolute, as the clock may have been set back since.
+    if (held && Math.abs(askedAt - held.askedAt) < maxAgeMs) return ok(held.value as T)
     const answer = await ask()
-    if (answer.ok) cache.set(key, answer.value)
+    if (answer.ok) cache.set(key, { value: answer.value, askedAt })
     return answer
   }
 
@@ -124,8 +187,8 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
   }
 
   return {
-    repository: (path) => cached(JSON.stringify([path]), false, () => gh(path, REPOSITORY_ARGS, toRepository, NO_GITHUB_REPOSITORY)),
-    pullRequest: (path, branch, options) => cached(JSON.stringify([path, branch]), options?.fresh ?? false, () => pullRequestOf(path, branch)),
+    repository: (path) => cached(JSON.stringify([path]), Infinity, () => gh(path, REPOSITORY_ARGS, toRepository, NO_GITHUB_REPOSITORY)),
+    pullRequest: (path, branch, options) => cached(JSON.stringify([path, branch]), options?.maxAgeMs ?? Infinity, () => pullRequestOf(path, branch)),
     forget: () => {
       answers = new Map()
     },

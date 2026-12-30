@@ -1,8 +1,8 @@
 import type { ConnectAttempt as Attempt, ConnectionState } from '../application/connection.ts'
-import type { CurrentRepository } from '../application/current-repository.ts'
+import type { CurrentRepository, FocusedRepository } from '../application/current-repository.ts'
 import {
-  type LocatedRepository,
   type Notice,
+  type QueueReading,
   type Refusal,
   type RefusalCode,
   type Result,
@@ -12,18 +12,26 @@ import {
 } from '../application/ports.ts'
 import type { PluginSettings } from '../application/settings.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
-import type { RepositoryStatus, WatchState } from '../application/watch-queue.ts'
+import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
+import { pullRequestOf } from '../application/workspace-pull-request.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
-import { hasStay, isReadyToQueue, pullRequestKey, type QueueEntry, type QueueStanding, type QueueStay, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
+import { type PullRequestPhase, phaseOf, pullRequestKey, type QueueEntry, type QueueMerge, type QueuePlace as Place, type QueueStanding, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { offersCheckFix, offersFix, offersQuarantine, type RowContext, type TestVerdict } from '../domain/test-health.ts'
-import type { ActionResult, CheckRow, ConnectAttempt, ConnectFailure, FixState, QueueProgress, QueueRow, ReadyRow, RepositoryView, Snapshot, TestRow, TestsSection } from './protocol.ts'
+import type { ActionResult, CheckRow, ConnectAttempt, ConnectFailure, FixState, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection } from './protocol.ts'
 
-export type PresenterInput = { watch: WatchState; connection: ConnectionState; settings: PluginSettings; current: CurrentRepository; backlog: BacklogView | null }
+export type PresenterInput = {
+  watch: WatchState
+  connection: ConnectionState
+  settings: PluginSettings
+  current: CurrentRepository
+  backlog: BacklogView | null
+  /** The latest merges in the current repository, newest first. */
+  merged: QueueMerge[]
+}
 
 /** The repository on show: null when there is none, undefined while that is not known. */
 type Shown = RepositoryRef | null | undefined
 type Left = Extract<QueueStanding, { kind: 'left' }>
-type ShownRow = TrackedPullRequest & { standing: QueueStay }
 type LeftRow = TrackedPullRequest & { standing: Left }
 
 /** What the rows that can be acted on share. */
@@ -37,7 +45,7 @@ const REASON_LIMIT = 120
 const TOOLTIP_REFRESH = 'Mergify: press to refresh'
 const TRUNCATED_NOTE = 'Not all tests are shown.'
 const NO_TESTS_NOTE = 'None found.'
-const KIND_ORDER: Record<QueueStay['kind'], number> = { queued: 0, requested: 1, left: 2 }
+const KIND_ORDER: Record<PullRequestPhase, number> = { left: 0, queued: 1, requested: 2, ready: 3, draft: 4 }
 
 const SENTENCES: Record<RefusalCode, string> = {
   'not-connected': 'Mergify is not connected.',
@@ -124,23 +132,13 @@ function progressOf({ position, checks, estimatedMergeAt }: QueueEntry): QueuePr
   return { position, checks, estimatedMergeAt }
 }
 
-function isShown(row: TrackedPullRequest): row is ShownRow {
-  return hasStay(row.standing)
-}
-
 function hasLeft(row: TrackedPullRequest): row is LeftRow {
   return row.standing.kind === 'left'
 }
 
-function positionOf({ standing }: ShownRow): number {
-  return standing.kind === 'queued' ? standing.entry.position : 0
-}
-
-/** Queued rows by position, then the requested ones, then those that left. */
-function inQueueOrder(rows: TrackedPullRequest[]): ShownRow[] {
-  return rows
-    .filter(isShown)
-    .sort((a, b) => KIND_ORDER[a.standing.kind] - KIND_ORDER[b.standing.kind] || positionOf(a) - positionOf(b) || a.ref.number - b.ref.number)
+/** Flat, or null when it says nothing. */
+function reasonOf(reason: string | null): string | null {
+  return flatten(reason ?? '') || null
 }
 
 function fixOffer(target: FixTarget, offered: boolean, { dispatches }: Offers): { key: string; canFix: boolean; fix: FixState } {
@@ -169,27 +167,48 @@ function checkRows(row: LeftRow, offers: Offers): CheckRow[] {
   return failedChecks.map((name) => ({ ...fixOffer({ kind: 'check', pullRequest: row.ref, checkName: name }, offered, offers), name }))
 }
 
-function queueRow(row: ShownRow, offers: Offers): QueueRow {
-  const { ref, branch, url, projectId, standing } = row
+function pullRequestRow(row: TrackedPullRequest, kind: PullRequestPhase, isFocused: boolean, offers: Offers): PullRequestRow {
+  const { ref, title, branch, url, projectId, updatedAt, checks, standing } = row
   return {
     key: pullRequestKey(ref),
     number: ref.number,
+    title,
     branch,
     url,
     projectId,
-    kind: standing.kind,
+    isFocused,
+    kind,
+    updatedAt,
+    checks,
     progress: standing.kind === 'queued' ? progressOf(standing.entry) : null,
-    reason: standing.kind === 'left' ? flatten(standing.reason ?? '') || null : null,
+    reason: standing.kind === 'left' ? reasonOf(standing.reason) : null,
     tests: hasLeft(row) ? (row.failedTests ?? []).map((test) => testRow(ref.repository, test, 'failed-pull-request', offers)) : [],
-    checks: hasLeft(row) ? checkRows(row, offers) : []
+    failedChecks: hasLeft(row) ? checkRows(row, offers) : []
   }
 }
 
-function readyRows(rows: TrackedPullRequest[]): ReadyRow[] {
+function inOrder(a: PullRequestRow, b: PullRequestRow): number {
+  return (
+    Number(b.isFocused) - Number(a.isFocused) ||
+    KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
+    (a.progress?.position ?? 0) - (b.progress?.position ?? 0) ||
+    a.number - b.number
+  )
+}
+
+function pullRequestRows(rows: readonly TrackedPullRequest[], focused: TrackedPullRequest | undefined, offers: Offers): PullRequestRow[] {
   return rows
-    .filter((row) => isReadyToQueue(row.state, row.standing))
-    .sort((a, b) => a.ref.number - b.ref.number)
-    .map(({ ref, branch, url }) => ({ key: pullRequestKey(ref), number: ref.number, branch, url }))
+    .flatMap((row) => {
+      const kind = phaseOf(row.state, row.standing)
+      return kind ? [pullRequestRow(row, kind, row === focused, offers)] : []
+    })
+    .sort(inOrder)
+}
+
+function placeInLine({ entry, title, url, author, batchId, failedChecks }: Place, repository: RepositoryRef, own: ReadonlySet<string>): QueuePlace {
+  const { number, position, checks, estimatedMergeAt } = entry
+  const key = pullRequestKey({ repository, number })
+  return { key, number, title, url, author, isOwn: own.has(key), position, batch: batchId, checks: checks && { ...checks, failed: failedChecks }, estimatedMergeAt }
 }
 
 function problemNote(problem: Refusal): string {
@@ -208,9 +227,14 @@ function isOf(repository: RepositoryRef | undefined, current: Shown): boolean {
   return repository != null && current != null && repositoryKey(repository) === repositoryKey(current)
 }
 
+/** Undefined until a refresh has covered the repository. */
+function watchedOf({ repositories }: WatchState, current: Shown): WatchedRepository | undefined {
+  return repositories.find(({ ref }) => isOf(ref, current))
+}
+
 /** Null until a refresh has covered the repository. */
-function statusOf({ repositories }: WatchState, current: Shown): RepositoryStatus | null {
-  return repositories.find(({ ref }) => isOf(ref, current))?.status ?? null
+function statusOf(watch: WatchState, current: Shown): RepositoryStatus | null {
+  return watchedOf(watch, current)?.status ?? null
 }
 
 function rowsOf({ tracking }: WatchState, current: Shown): TrackedPullRequest[] {
@@ -237,40 +261,42 @@ function backlogNote({ availability, tests, truncated, problem }: BacklogView, s
 }
 
 function testsSection(backlog: BacklogView | null, status: RepositoryStatus | null, notes: readonly string[], offers: Offers): TestsSection {
-  if (!backlog) return { note: null, rows: [] }
+  if (!backlog) return { isLoaded: false, note: null, rows: [] }
   return {
+    isLoaded: backlog.problem === null,
     note: backlogNote(backlog, status, notes),
     rows: backlog.tests.map((test) => testRow(backlog.repository, test, 'backlog', offers))
   }
 }
 
-/** Nothing is claimed of a queue that could not be read: the notes say why. */
-function placeholderFor(status: RepositoryStatus | null, hasRows: boolean, notes: readonly string[]): RepositoryView['placeholder'] {
+/** An empty line by itself is an empty queue, which must not be claimed of one that was never read. */
+function placeholderFor(status: RepositoryStatus | null, queue: QueueReading | null): RepositoryView['placeholder'] {
   if (status === 'no-queue') return 'no-queue'
-  if (hasRows) return null
-  if (status === null) return notes.length === 0 ? 'loading' : null
-  return status === 'ok' ? 'nothing' : null
+  return queue === null ? 'loading' : null
 }
 
 function isUnseen({ standing }: LeftRow): boolean {
   return !standing.seen
 }
 
-function repositoryView({ watch, backlog }: PresenterInput, { repository: current, defaultBranch }: LocatedRepository, notes: readonly string[]): RepositoryView {
+function repositoryView({ watch, backlog, merged }: PresenterInput, { repository: current, defaultBranch, workspace }: FocusedRepository, notes: readonly string[]): RepositoryView {
   const status = statusOf(watch, current)
+  const queue = watchedOf(watch, current)?.queue ?? null
   const hasQueue = status !== 'no-queue'
   const rows = rowsOf(watch, current)
   const held = isOf(backlog?.repository, current) ? backlog : null
   const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held?.availability !== 'quarantine-not-in-plan' }
   // Without a queue nothing is in it, whatever was last heard; what has left it still wants an answer.
-  const queue = inQueueOrder(hasQueue ? rows : rows.filter(hasLeft)).map((row) => queueRow(row, offers))
-  const ready = hasQueue ? readyRows(rows) : []
+  const pullRequests = pullRequestRows(hasQueue ? rows : rows.filter(hasLeft), pullRequestOf(workspace, rows), offers)
+  const own = new Set(Object.keys(watch.tracking.pullRequests))
   return {
     name: repositoryKey(current),
     defaultBranch,
-    queue,
-    ready,
-    placeholder: placeholderFor(status, queue.length + ready.length > 0, notes),
+    pullRequests,
+    line: (queue?.places ?? []).map((place) => placeInLine(place, current, own)),
+    pause: queue?.pause ? { reason: reasonOf(queue.pause.reason) } : null,
+    merged: hasQueue ? merged : [],
+    placeholder: placeholderFor(status, queue),
     tests: hasQueue && status !== null ? testsSection(held, status, notes, offers) : null,
     unseenDepartures: rows.filter(hasLeft).filter(isUnseen).length
   }
@@ -337,9 +363,9 @@ function departuresText(departed: readonly LeftRow[], current: Shown): string {
 function queueText(watch: WatchState, current: Shown): string {
   const status = statusOf(watch, current)
   if (current === null || status === 'no-queue') return 'No queue'
-  const queued = inQueueOrder(rowsOf(watch, current)).filter(({ standing }) => standing.kind === 'queued')
-  const [head] = queued
-  if (head) return `Queue ${queued.length} · #${head.ref.number} ${ordinal(positionOf(head))}`
+  const queued = rowsOf(watch, current).flatMap(({ standing }) => (standing.kind === 'queued' ? [standing.entry] : []))
+  const [head] = queued.sort((a, b) => a.position - b.position)
+  if (head) return `Queue ${queued.length} · #${head.number} ${ordinal(head.position)}`
   return status === 'ok' ? 'Queue 0' : 'Mergify'
 }
 

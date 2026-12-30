@@ -35,7 +35,8 @@ export function createConnection(deps: {
   verifier: TokenVerifier
   importer: TokenImporter
   store: TrackingStore
-  resetBacklog: () => void
+  /** Forgets what was read for the account outside of the tracking. */
+  resetReadings: () => void
   /** Tells the watch of an account the user has connected, or left. */
   accountChanged: (connected: boolean) => void
   /** Hears of each change of state. */
@@ -43,7 +44,7 @@ export function createConnection(deps: {
   /** Starts a full refresh, and does not wait for it. */
   refresh: () => void
 }): Connection {
-  const { credentials, verifier, importer, store, resetBacklog, accountChanged, changed, refresh } = deps
+  const { credentials, verifier, importer, store, resetReadings, accountChanged, changed, refresh } = deps
   let state: ConnectionState = { login: null, attempt: null }
   /** Ends the attempt under way, if there is one. */
   let giveUp = (): void => {}
@@ -56,7 +57,7 @@ export function createConnection(deps: {
 
   /** What was tracked, or listed, belongs to the account that was connected, so it never outlives a change of token. */
   async function reset(): Promise<void> {
-    resetBacklog()
+    resetReadings()
     await store.update(() => EMPTY_TRACKING)
   }
 

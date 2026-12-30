@@ -10,7 +10,7 @@ import {
   type TestHealth,
   type TokenVerifier
 } from '../application/ports.ts'
-import type { DepartureEvent, PullRequestRef, QueueEntry, RepositoryRef } from '../domain/queue.ts'
+import type { DepartureEvent, PullRequestRef, QueueMerge, QueuePlace, RepositoryRef } from '../domain/queue.ts'
 import { type FailureSample, type Health, type Impact, mergeVerdicts, type TestVerdict } from '../domain/test-health.ts'
 import { arrayOf, isBoolean, isHealth, isImpact, isNumber, isObject, isString, nullable, optional, parseJson, shape } from './guards.ts'
 
@@ -67,13 +67,22 @@ const succeeded = (reply: Reply) => reply.status >= 200 && reply.status < 300
 const deniesAccess = (reply: Reply) => reply.status === 401 || reply.status === 403
 
 // The wire shapes, down to the fields that are read.
-type WireWaiting = { number: number; estimated_merge_at?: string | null }
+type WireAuthor = { login: string }
+type WireQueued = { number: number; title?: string; url?: string; author?: WireAuthor | null; estimated_merge_at?: string | null }
 type WireBatch = {
+  id?: string
   estimated_merge_at: string | null
-  checks_summary: { passed: number; total: number }
-  pull_requests: WireWaiting[]
+  checks_summary: { passed: number; total: number; failed?: number }
+  pull_requests: WireQueued[]
 }
-type WireStatus = { batches: WireBatch[]; waiting_pull_requests: WireWaiting[] }
+type WireStatus = { batches: WireBatch[]; waiting_pull_requests: WireQueued[]; pause?: { paused: boolean; reason?: string | null } | null }
+/** One merge commit, which may hold a whole batch. */
+type WireMergeCommit = {
+  merged_at: string
+  origin?: string
+  pull_requests: { number: number; title?: string | null; html_url?: string | null; author?: WireAuthor | null }[]
+}
+type WireJournal = { commits: WireMergeCommit[] }
 type WireLeaveEvent = {
   received_at: string
   pull_request: number | null
@@ -100,17 +109,43 @@ type WireFailure = { exception_type: string; exception_message: string; failure_
 type WireFailures = { failures: WireFailure[] }
 
 const isTimestamp = (value: unknown): value is string => isString(value) && !Number.isNaN(Date.parse(value))
-const isWaiting = shape<WireWaiting>({ number: isNumber, estimated_merge_at: optional(nullable(isTimestamp)) })
+const isAuthor = shape<WireAuthor>({ login: isString })
+const isQueued = shape<WireQueued>({
+  number: isNumber,
+  title: optional(isString),
+  url: optional(isString),
+  author: optional(nullable(isAuthor)),
+  estimated_merge_at: optional(nullable(isTimestamp))
+})
 
 const isBatch = shape<WireBatch>({
+  id: optional(isString),
   estimated_merge_at: nullable(isTimestamp),
-  checks_summary: shape<WireBatch['checks_summary']>({ passed: isNumber, total: isNumber }),
-  pull_requests: arrayOf(isWaiting)
+  checks_summary: shape<WireBatch['checks_summary']>({ passed: isNumber, total: isNumber, failed: optional(isNumber) }),
+  pull_requests: arrayOf(isQueued)
 })
 
 const isStatus = shape<WireStatus>({
   batches: arrayOf(isBatch),
-  waiting_pull_requests: arrayOf(isWaiting)
+  waiting_pull_requests: arrayOf(isQueued),
+  pause: optional(nullable(shape<NonNullable<WireStatus['pause']>>({ paused: isBoolean, reason: optional(nullable(isString)) })))
+})
+
+const isJournal = shape<WireJournal>({
+  commits: arrayOf(
+    shape<WireMergeCommit>({
+      merged_at: isTimestamp,
+      origin: optional(isString),
+      pull_requests: arrayOf(
+        shape<WireMergeCommit['pull_requests'][number]>({
+          number: isNumber,
+          title: optional(nullable(isString)),
+          html_url: optional(nullable(isString)),
+          author: optional(nullable(isAuthor))
+        })
+      )
+    })
+  )
 })
 
 const isLeaveEvent = shape<WireLeaveEvent>({
@@ -170,25 +205,43 @@ const toFailureSamples = ({ failures }: WireFailures): FailureSample[] =>
 
 const timeOf = (eta: string | null | undefined) => (eta ? Date.parse(eta) : null)
 
+/** Where a pull request is on GitHub, for when Mergify does not say. */
+const pullRequestUrl = ({ owner, name }: RepositoryRef, number: number) => `https://github.com/${owner}/${name}/pull/${number}`
+
 /** Batched pull requests are ahead of waiting ones. */
-function toReading({ batches, waiting_pull_requests }: WireStatus): QueueReading {
-  const listed = [
-    ...batches.flatMap((batch) =>
-      batch.pull_requests.map((pull) => ({
-        number: pull.number,
-        checks: { passed: batch.checks_summary.passed, total: batch.checks_summary.total },
-        estimatedMergeAt: timeOf(pull.estimated_merge_at ?? batch.estimated_merge_at)
-      }))
-    ),
-    ...waiting_pull_requests.map((pull) => ({
-      number: pull.number,
-      checks: null,
-      estimatedMergeAt: timeOf(pull.estimated_merge_at)
-    }))
+function toReading(repository: RepositoryRef, { batches, waiting_pull_requests, pause }: WireStatus): QueueReading {
+  const listed: { pull: WireQueued; batch: WireBatch | null }[] = [
+    ...batches.flatMap((batch) => batch.pull_requests.map((pull) => ({ pull, batch }))),
+    ...waiting_pull_requests.map((pull) => ({ pull, batch: null }))
   ]
-  const entries: QueueEntry[] = listed.map((entry, index) => ({ ...entry, position: index + 1 }))
-  return { entries }
+  const places = listed.map(({ pull, batch }, index): QueuePlace => {
+    const { number, title = '', url = pullRequestUrl(repository, number), author } = pull
+    const checks = batch && { passed: batch.checks_summary.passed, total: batch.checks_summary.total }
+    return {
+      entry: { number, position: index + 1, checks, estimatedMergeAt: timeOf(pull.estimated_merge_at ?? batch?.estimated_merge_at) },
+      title,
+      url,
+      author: author?.login ?? '',
+      batchId: batch?.id ?? null,
+      failedChecks: batch?.checks_summary.failed ?? 0
+    }
+  })
+  return { places, pause: pause?.paused ? { reason: pause.reason ?? null } : null }
 }
+
+/** The journal also has what pull request rules merged past the queue. */
+const toMerges = (repository: RepositoryRef, { commits }: WireJournal): QueueMerge[] =>
+  commits
+    .filter(({ origin }) => origin !== 'merge_action')
+    .flatMap(({ merged_at, pull_requests }) =>
+      pull_requests.map(({ number, title, html_url, author }) => ({
+        number,
+        title: title ?? '',
+        url: html_url ?? pullRequestUrl(repository, number),
+        author: author?.login ?? '',
+        at: Date.parse(merged_at)
+      }))
+    )
 
 /** An event that names no pull request is nobody's departure. */
 const toDepartures = ({ events }: WireLogs): DepartureEvent[] =>
@@ -278,6 +331,8 @@ function refusalFor(reply: Reply, token: string, notFound?: RefusalCode) {
 
 const repositoryPath = ({ owner, name }: RepositoryRef) =>
   `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
+const journalPath = ({ owner, name }: RepositoryRef) =>
+  `/orgs/${encodeURIComponent(owner)}/repositories/${encodeURIComponent(name)}/merge-queue/merge-journal`
 const testEnginePath = ({ owner, name }: RepositoryRef) =>
   `/ci/${encodeURIComponent(owner)}/repositories/${encodeURIComponent(name)}`
 const testSearchPath = (repository: RepositoryRef) => `${testEnginePath(repository)}/search/tests`
@@ -362,7 +417,11 @@ export function createMergifyClient(deps: {
   }
 
   const read = (repository: RepositoryRef) =>
-    get(`${repositoryPath(repository)}/merge-queue/status`, isStatus, toReading, { notFound: 'no-merge-queue' })
+    get(`${repositoryPath(repository)}/merge-queue/status`, isStatus, (status) => toReading(repository, status), { notFound: 'no-merge-queue' })
+
+  /** Asks for twice as many, as a page counts the merges past the queue too. */
+  const merges = (repository: RepositoryRef, limit: number) =>
+    get(journalPath(repository), isJournal, (journal) => toMerges(repository, journal).slice(0, limit), { query: { per_page: String(2 * limit) } })
 
   /** Follows next links for at most `limit` pages. `truncated` says that there were more. */
   async function readPages<Wire>(
@@ -438,6 +497,7 @@ export function createMergifyClient(deps: {
     },
     read,
     departuresSince,
+    merges,
     queue: (pullRequest) => command(pullRequest, 'queue'),
     dequeue: (pullRequest) => command(pullRequest, 'dequeue'),
     backlog,

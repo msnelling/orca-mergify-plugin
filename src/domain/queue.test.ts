@@ -3,7 +3,7 @@ import {
   awaitsDeparture,
   diffQueue,
   hasStay,
-  isReadyToQueue,
+  phaseOf,
   nextStanding,
   parseRepositoryKey,
   pullRequestKey,
@@ -73,9 +73,12 @@ test('a queued or requested pull request awaits its departure; one that left sti
   assert.deepEqual(standings.filter(hasStay).map(({ kind }) => kind), ['requested', 'queued', 'left'])
 })
 
-test('ready to queue: open and not queued only', () => {
-  assert.equal(isReadyToQueue('open', { kind: 'not-queued' }), true)
-  for (const state of ['draft', 'merged', 'closed'] as const) assert.equal(isReadyToQueue(state, { kind: 'not-queued' }), false)
-  const busy: QueueStanding[] = [{ kind: 'requested', at: 1 }, { kind: 'queued', entry }, { kind: 'merged' }, left(9)]
-  for (const standing of busy) assert.equal(isReadyToQueue('open', standing), false)
+test('without a stay in the queue a pull request is ready or a draft, and nothing once it is merged or closed', () => {
+  const states = ['open', 'draft', 'merged', 'closed'] as const
+  assert.deepEqual(states.map((state) => phaseOf(state, { kind: 'not-queued' })), ['ready', 'draft', null, null])
+})
+
+test('a stay in the queue tells the phase whatever GitHub says, and a merge ends it', () => {
+  const standings: QueueStanding[] = [{ kind: 'requested', at: 1 }, { kind: 'queued', entry }, left(9), { kind: 'merged' }]
+  for (const state of ['open', 'draft'] as const) assert.deepEqual(standings.map((standing) => phaseOf(state, standing)), ['requested', 'queued', 'left', null])
 })

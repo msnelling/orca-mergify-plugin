@@ -1,17 +1,21 @@
 /// <reference lib="es2024.promise" />
 import { assert, test } from 'orca/testing'
+import { fakeClock } from '../application/fakes.ts'
 import { ok, type Refusal, type RefusalCode, type Result } from '../application/ports.ts'
 import { answered, type ExecScript, fakeExec } from './fake-exec.ts'
 import { createLocalCli } from './local-cli.ts'
 import { type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
 
-const VIEW_412 = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url', '--']
+const VIEW_412 = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url,title,updatedAt,statusCheckRollup', '--']
 const PR_412 = {
   number: 412,
   state: 'OPEN',
   isDraft: false,
   headRefName: 'fix/cache-eviction',
-  url: 'https://github.com/acme/api/pull/412'
+  url: 'https://github.com/acme/api/pull/412',
+  title: 'Evict stale cache entries',
+  updatedAt: '2026-12-30T09:00:00Z',
+  statusCheckRollup: []
 }
 const REPO = { nameWithOwner: 'acme/api', defaultBranchRef: { name: 'main' } }
 
@@ -26,7 +30,8 @@ const refusedBy = (program: Refusal['program'], code: RefusalCode): Result<never
 
 function cli(script: ExecScript) {
   const exec = fakeExec(script)
-  return { cli: createLocalCli({ execFile: exec }), exec }
+  const clock = fakeClock()
+  return { cli: createLocalCli({ execFile: exec, clock }), exec, clock }
 }
 
 function foundValue<T>(result: Result<T | null>): T {
@@ -90,7 +95,10 @@ test('a pull request is resolved by branch with its state', async () => {
       number: 412,
       state: 'open',
       headBranch: 'fix/cache-eviction',
-      url: 'https://github.com/acme/api/pull/412'
+      url: 'https://github.com/acme/api/pull/412',
+      title: 'Evict stale cache entries',
+      updatedAt: Date.parse('2026-12-30T09:00:00Z'),
+      checks: { passed: 0, failed: 0, running: 0 }
     })
   )
   assert.deepEqual(x.exec.calls, [
@@ -103,6 +111,42 @@ for (const [state, isDraft, expected] of [['OPEN', true, 'draft'], ['MERGED', fa
     const x = cli(() => answered({ ...PR_412, state, isDraft }))
     assert.equal(foundValue(await x.cli.pullRequest('/work/api-cache', 'fix/cache-eviction')).state, expected)
   })
+
+const run = (name: string, conclusion: string | null, over: Record<string, unknown> = {}) => ({
+  __typename: 'CheckRun', name, workflowName: 'ci', status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED', conclusion: conclusion ?? '', startedAt: '2026-12-30T09:00:00Z', ...over
+})
+const context = (name: string, state: string) => ({ __typename: 'StatusContext', context: name, state, startedAt: '2026-12-30T09:00:00Z' })
+
+async function checksOf(statusCheckRollup: unknown) {
+  return foundValue(await cli(() => answered({ ...PR_412, statusCheckRollup })).cli.pullRequest('/w', 'fix/cache-eviction')).checks
+}
+
+test('check runs and commit statuses are counted together, skipped and neutral ones as passed', async () => {
+  const passed = [run('build', 'SUCCESS'), run('docs', 'SKIPPED'), run('lint', 'NEUTRAL'), context('deploy/preview', 'SUCCESS')]
+  const failed = [...['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].map((conclusion) => run(conclusion, conclusion)), context('coverage', 'FAILURE'), context('scan', 'ERROR')]
+  const running = [run('test', null), run('e2e', null, { status: 'QUEUED' }), run('old', 'STALE'), context('review', 'PENDING'), context('required', 'EXPECTED')]
+  assert.deepEqual(await checksOf([...passed, ...failed, ...running]), { passed: 4, failed: 7, running: 5 })
+})
+
+test('of the runs of one check only the latest counts, in whatever order they are listed', async () => {
+  const later = { startedAt: '2026-12-30T09:30:00Z' }
+  const runs = [run('test', 'FAILURE'), run('test', 'SUCCESS', later)]
+  for (const rollup of [runs, [...runs].reverse()]) assert.deepEqual(await checksOf(rollup), { passed: 1, failed: 0, running: 0 })
+  assert.deepEqual(await checksOf([run('test', 'FAILURE'), run('test', 'SUCCESS', { ...later, workflowName: 'nightly' })]), { passed: 1, failed: 1, running: 0 })
+})
+
+test('a run that is still to start is later than any that did', async () => {
+  for (const startedAt of [null, '0001-01-01T00:00:00Z']) {
+    assert.deepEqual(await checksOf([run('test', null, { status: 'QUEUED', startedAt }), run('test', 'FAILURE')]), { passed: 0, failed: 0, running: 1 })
+  }
+})
+
+test('facts gh leaves out, or gives in a way that is not understood, are unknown', async () => {
+  for (const facts of [{ title: undefined, updatedAt: undefined, statusCheckRollup: undefined }, { title: undefined, updatedAt: 'soon', statusCheckRollup: null }, { title: undefined, updatedAt: undefined, statusCheckRollup: [{ odd: true }] }]) {
+    const found = foundValue(await cli(() => answered({ ...PR_412, ...facts })).cli.pullRequest('/w', 'fix/cache-eviction'))
+    assert.deepEqual([found.number, found.title, found.updatedAt, found.checks], [412, '', null, null])
+  }
+})
 
 test('no pull request for the branch is null', async () => {
   const x = cli(() => failed(1, 'no pull requests found for branch "fix/cache-eviction"'))
@@ -153,10 +197,44 @@ test('a null answer is cached too', async () => {
   assert.equal(x.exec.calls.length, 2)
 })
 
-test('fresh and forget bypass the cache', async () => {
+test('an answer is asked for again once it is as old as the caller allows, and serves every caller from then on', async () => {
   const x = cli(prOk)
   await x.cli.pullRequest('/w', 'b')
-  await x.cli.pullRequest('/w', 'b', { fresh: true })
+  x.clock.advance(59_999)
+  await x.cli.pullRequest('/w', 'b', { maxAgeMs: 60_000 })
+  assert.equal(x.exec.calls.length, 1)
+  x.clock.advance(1)
+  await x.cli.pullRequest('/w', 'b')
+  assert.equal(x.exec.calls.length, 1)
+  await x.cli.pullRequest('/w', 'b', { maxAgeMs: 60_000 })
+  await x.cli.pullRequest('/w', 'b', { maxAgeMs: 60_000 })
+  assert.equal(x.exec.calls.length, 2)
+})
+
+test('the age of an answer counts from when it was asked for', async () => {
+  const x = cli((file, args, options) => {
+    x.clock.advance(10_000)
+    return prOk(file, args, options)
+  })
+  await x.cli.pullRequest('/w', 'b')
+  x.clock.advance(50_000)
+  await x.cli.pullRequest('/w', 'b', { maxAgeMs: 60_000 })
+  assert.equal(x.exec.calls.length, 2)
+})
+
+test('an answer from a clock that has since been set back is not taken for a fresh one', async () => {
+  const x = cli(prOk)
+  await x.cli.pullRequest('/w', 'b')
+  x.clock.advance(-3_600_000)
+  await x.cli.pullRequest('/w', 'b', { maxAgeMs: 0 })
+  await x.cli.pullRequest('/w', 'b', { maxAgeMs: 60_000 })
+  assert.equal(x.exec.calls.length, 2)
+})
+
+test('a maximum age of nothing and forget bypass the cache', async () => {
+  const x = cli(prOk)
+  await x.cli.pullRequest('/w', 'b')
+  await x.cli.pullRequest('/w', 'b', { maxAgeMs: 0 })
   assert.equal(x.exec.calls.length, 2)
   x.cli.forget()
   await x.cli.pullRequest('/w', 'b')
@@ -170,7 +248,7 @@ test('a fresh answer replaces the cached one', async () => {
   const x = cli(() => answered({ ...PR_412, headRefName: 'b', state }))
   await x.cli.pullRequest('/w', 'b')
   state = 'MERGED'
-  await x.cli.pullRequest('/w', 'b', { fresh: true })
+  await x.cli.pullRequest('/w', 'b', { maxAgeMs: 0 })
   assert.equal(foundValue(await x.cli.pullRequest('/w', 'b')).state, 'merged')
 })
 

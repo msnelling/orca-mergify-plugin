@@ -38,8 +38,11 @@ type Boot = {
   results?: Record<string, unknown>
   /** The list id of the focused workspace. */
   focused?: string | null
-  /** The numbers in the merge queue. */
+  /** The numbers in the merge queue, looked at on each reading. */
   queued?: number[]
+  /** The pull requests the queue has merged, by its event log. */
+  merged?: number[]
+  journalAnswers?: number
   /** Mergify never answers. */
   hangFetch?: boolean
   statusAnswers?: number
@@ -66,17 +69,26 @@ function manualClock() {
   return clock
 }
 
-function routes({ queued = [412], statusAnswers = 200, userAnswers = 200 }: Boot): FakeRoute[] {
-  const batch = {
+const JOURNAL = '/orgs/acme/repositories/api/merge-queue/merge-journal'
+const journalCommit = { merged_at: '2023-11-14T22:00:00Z', origin: 'queue', pull_requests: [{ number: 405, title: 'Change 405', html_url: 'https://github.com/acme/api/pull/405', author: { login: 'octo-dev' } }] }
+
+function routes({ queued = [412], merged = [], statusAnswers = 200, userAnswers = 200, journalAnswers = 200 }: Boot): FakeRoute[] {
+  const batchOf = (numbers: number[]) => ({
     estimated_merge_at: null,
     checks_summary: { passed: 45, total: 67 },
-    pull_requests: queued.map((number) => ({ number }))
-  }
+    pull_requests: numbers.map((number) => ({ number }))
+  })
+  const mergeEvent = (number: number) => ({
+    received_at: '2023-11-14T22:13:20Z',
+    pull_request: number,
+    metadata: { reason: '', merged: true, dequeue_code: 'PR_MERGED', batch_id: null, unsuccessful_checks: [] }
+  })
   return [
     ['GET', '/user', { status: userAnswers, body: { login: 'octo-dev' } }],
-    ['GET', '/repos/acme/api/merge-queue/status', { status: statusAnswers, body: { batches: [batch], waiting_pull_requests: [] } }],
+    ['GET', '/repos/acme/api/merge-queue/status', { status: statusAnswers, get body() { return { batches: [batchOf(queued)], waiting_pull_requests: [] } } }],
     ['GET', '/repos/acme/web/merge-queue/status', { status: 404, body: {} }],
-    ['GET', '/repos/acme/api/logs', { status: 200, body: { events: [] } }],
+    ['GET', '/repos/acme/api/logs', { status: 200, get body() { return { events: merged.map(mergeEvent) } } }],
+    ['GET', JOURNAL, { status: journalAnswers, body: { commits: [journalCommit] } }],
     ['POST', '/repos/acme/api/merge-queue/pull/', { status: 202 }],
     ['GET', '/ci/acme/repositories/api/search/tests', { status: 200, body: { tests: [FLAKY_LOGIN] } }],
     ['GET', '/ci/acme/repositories/api/tests/t-1/failures', { status: 200, body: { failures: [] } }]
@@ -210,8 +222,8 @@ test('a token that cannot be read shows what is stored with the reason, not the 
   await b.settle()
   const shown = await b.worker.request('state.get')
   assert.ok(shown.status === 'connected')
-  assert.deepEqual([viewIn(shown).queue.map(({ number }) => number), shown.notes], [[409], ['Orca cannot reach its secret storage.']])
-  assert.deepEqual(lastShown(b).queue.map(({ number }) => number), [409])
+  assert.deepEqual([viewIn(shown).pullRequests.map(({ number }) => number), shown.notes], [[409], ['Orca cannot reach its secret storage.']])
+  assert.deepEqual(lastShown(b).pullRequests.map(({ number }) => number), [409])
   assert.equal(b.clock.scheduled.at(-1)?.delayMs, 60_000)
   assert.equal(b.fetch.calls.length, 0)
   await b.worker.deactivate()
@@ -228,7 +240,7 @@ test('a token that cannot be read back right after connecting or disconnecting d
   assert.deepEqual(lastConnected(b).notes, notes)
   read = () => ({ value: TOKEN })
   await b.worker.command('refresh')
-  assert.deepEqual(lastShown(b).queue.map(({ number }) => number), [412])
+  assert.deepEqual(lastShown(b).line.map(({ number }) => number), [412])
   read = unavailable
   await b.worker.command('disconnect')
   await b.settle()
@@ -352,8 +364,7 @@ test('a dismissed departure whose workspace is gone is nowhere in the next post,
   await b.settle()
   const timers = b.clock.scheduled.length
   assert.deepEqual(await b.worker.request('departure.dismiss', { pullRequest: 'acme/api#409' }), { ok: true })
-  const { queue, ready } = lastShown(b)
-  assert.deepEqual([queue, ready].map((rows) => rows.map(({ number }) => number)), [[412], [418]])
+  assert.deepEqual(lastShown(b).pullRequests.map(({ number, kind }) => [number, kind]), [[418, 'ready'], [412, 'queued']])
   assert.equal(b.clock.scheduled.length, timers + 1)
   assert.equal(b.clock.cancelled, timers)
   await b.worker.deactivate()
@@ -363,7 +374,7 @@ test('the backlog of the repository on show is posted once it has loaded, comes 
   const b = await boot()
   await b.settle()
   const tests = () => lastShown(b).tests
-  const notLoaded = { note: null, rows: [] }
+  const notLoaded = { isLoaded: false, note: null, rows: [] }
   assert.deepEqual(tests(), notLoaded)
   assert.deepEqual(await b.worker.request('backlog.select', { repository: 'acme/api' }), { ok: true })
   const loaded = tests()
@@ -381,8 +392,8 @@ test('the backlog of the repository on show is posted once it has loaded, comes 
 test('focusing a workspace of another repository shows that one from what is held: nothing is asked of Mergify or gh', async () => {
   const b = await boot()
   await b.settle()
-  assert.deepEqual([lastShown(b).name, lastShown(b).queue.map(({ number }) => number)], ['acme/api', [412]])
-  const asked = () => [b.fetch.calls.length, b.exec.calls.length, b.clock.scheduled.length]
+  assert.deepEqual([lastShown(b).name, lastShown(b).line.map(({ number }) => number)], ['acme/api', [412]])
+  const asked = () => [b.fetch.calls.length, b.exec.calls.length]
   const before = asked()
   await b.focus(WEB_WORKSPACE.id)
   assert.deepEqual([lastShown(b).name, lastShown(b).placeholder, lastConnected(b).notes], ['acme/web', 'no-queue', []])
@@ -393,6 +404,119 @@ test('focusing a workspace of another repository shows that one from what is hel
   assert.equal(lastShown(b).name, 'acme/api')
   assert.deepEqual(asked(), before)
   await b.worker.deactivate()
+})
+
+test('focusing another workspace of the same repository posts which pull request is in focus, and asks nobody anything', async () => {
+  const b = await boot()
+  await b.settle()
+  const focused = () => lastShown(b).pullRequests.flatMap(({ number, isFocused }) => (isFocused ? [number] : []))
+  assert.deepEqual(focused(), [418])
+  const asked = () => [b.fetch.calls.length, b.exec.calls.length, b.clock.scheduled.length]
+  const before = asked()
+  b.clock.advance(3_600_000)
+  await b.focus('identity:ws-412')
+  assert.deepEqual([focused(), lastShown(b).pullRequests[0].number], [[412], 412])
+  assert.deepEqual(asked(), before)
+  await b.worker.deactivate()
+})
+
+const pullRequestLookups = (b: Awaited<ReturnType<typeof boot>>) => b.exec.calls.filter(({ args }) => args[0] === 'pr').map(({ args }) => args.at(-1)).sort()
+
+test('a repository that comes into focus is shown as held, then with what gh says of its pull requests now', async () => {
+  const b = await boot({ focused: WEB_WORKSPACE.id })
+  await b.settle()
+  const before = pullRequestLookups(b).length
+  b.clock.advance(60_000)
+  b.clock.scheduled.at(-1)?.run()
+  await b.settle()
+  assert.equal(pullRequestLookups(b).length, before)
+  const posts = b.worker.posts.length
+  await b.focus('identity:ws-418')
+  assert.equal(viewIn(b.worker.posts[posts].payload as Snapshot).name, 'acme/api')
+  assert.equal(pullRequestLookups(b).length, before + 3)
+  await b.worker.deactivate()
+})
+
+test('polls ask gh about the pull requests of the focused repository once a minute, not about every workspace', async () => {
+  const b = await boot()
+  await b.settle()
+  const started = pullRequestLookups(b)
+  assert.equal(started.length, WORKSPACES.length)
+  const counts: number[] = []
+  for (let tick = 0; tick < 4; tick += 1) {
+    b.clock.advance(POLL_ACTIVE_MS)
+    b.clock.scheduled.at(-1)?.run()
+    await b.settle()
+    counts.push(pullRequestLookups(b).length - started.length)
+  }
+  assert.deepEqual(counts, [0, 3, 3, 6])
+  await b.worker.deactivate()
+})
+
+const journalReads = (b: Awaited<ReturnType<typeof boot>>) => b.fetch.calls.filter(({ url }) => url.includes(JOURNAL)).length
+
+async function tick(b: Awaited<ReturnType<typeof boot>>): Promise<void> {
+  b.clock.advance(POLL_IDLE_MS)
+  b.clock.scheduled.at(-1)?.run()
+  await b.settle()
+}
+
+test('the latest merges of the focused repository are posted, and read again by a full refresh and after a merge there, not by a poll', async () => {
+  const queued = [412]
+  const merged: number[] = []
+  const b = await boot({ queued, merged })
+  await b.settle()
+  assert.deepEqual([journalReads(b), lastShown(b).merged.map(({ number }) => number)], [1, [405]])
+  await tick(b)
+  assert.equal(journalReads(b), 1)
+  await b.worker.command('refresh')
+  await b.settle()
+  assert.equal(journalReads(b), 2)
+  merged.push(...queued.splice(0))
+  await tick(b)
+  assert.deepEqual([b.notifications().at(-1)?.title, journalReads(b)], ['#412 merged', 3])
+  await tick(b)
+  assert.equal(journalReads(b), 3)
+  await b.worker.deactivate()
+})
+
+test('merges are read for a repository with a queue only, once it is in focus', async () => {
+  const b = await boot({ focused: WEB_WORKSPACE.id })
+  await b.settle()
+  await b.worker.command('refresh')
+  await b.settle()
+  assert.ok(!b.fetch.calls.some(({ url }) => url.includes('merge-journal')))
+  await b.focus('identity:ws-412')
+  assert.deepEqual([journalReads(b), lastShown(b).merged.length], [1, 1])
+  await b.worker.deactivate()
+})
+
+test('the merges read for one account are not shown to the next', async () => {
+  const b = await boot()
+  await b.settle()
+  await b.worker.command('disconnect')
+  const before = b.worker.posts.length
+  await b.worker.request('connection.saveToken', { token: TOKEN })
+  await b.settle()
+  const views = b.worker.posts.slice(before).flatMap(({ payload }) => {
+    const snapshot = payload as Snapshot
+    return snapshot.status === 'connected' && typeof snapshot.repository === 'object' ? [snapshot.repository.merged.length] : []
+  })
+  assert.deepEqual([views[0], views.at(-1)], [0, 1])
+  await b.worker.deactivate()
+})
+
+test('Mergify refusing to tell what was merged is nowhere a problem, whatever the reason', async () => {
+  for (const journalAnswers of [401, 403, 404, 429, 500]) {
+    const b = await boot({ journalAnswers, userAnswers: 401 })
+    await b.settle()
+    assert.deepEqual([journalReads(b), lastConnected(b).notes, lastShown(b).merged, b.notifications(), b.worker.logs], [1, [], [], [], []])
+    assert.equal(b.clock.scheduled.at(-1)?.delayMs, POLL_ACTIVE_MS)
+    await tick(b)
+    assert.equal(journalReads(b), 1)
+    assert.deepEqual(b.host.data().secrets, { 'mergify.token': TOKEN })
+    await b.worker.deactivate()
+  }
 })
 
 test('state.get leaves the departure of a repository that is not on show unseen', async () => {
