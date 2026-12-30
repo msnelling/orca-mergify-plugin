@@ -1,4 +1,4 @@
-import { hasEnded } from '../domain/fix-dispatch.ts'
+import { type FixDispatch, hasEnded } from '../domain/fix-dispatch.ts'
 import {
   type DepartureEvent,
   diffQueue,
@@ -58,7 +58,14 @@ type UnansweredBranches = Map<string, string>
 type Readings = Map<string, QueueReading & { repository: RepositoryRef; readAt: number }>
 /** By pull request number, the latest departure of each. */
 type Departures = Map<number, DepartureEvent>
-type Resolution = { pullRequests: Rows; lastSeenAt: TrackingState['lastSeenAt']; notices: Notice[] }
+type Resolution = {
+  pullRequests: Rows
+  /** By repository key, how far its departures have now been read. */
+  departuresReadTo: TrackingState['lastSeenAt']
+  /** By pull request key, what to tell once its new standing is saved. */
+  notices: Map<string, Notice>
+}
+type RefreshResults = Resolution & { endedDispatches: FixDispatch[] }
 
 /** How far back departures are asked for before any have been read. */
 const FIRST_DEPARTURES_WINDOW_MS = 86_400_000
@@ -86,6 +93,45 @@ function standingsOf(rows: Rows): Record<string, QueueStanding> {
 
 function noticeFor(transition: QueueTransition, { ref, branch }: TrackedPullRequest): Notice {
   return transition.kind === 'merged' ? { kind: 'merged', pullRequest: ref, branch } : { kind: 'left', pullRequest: ref, branch, reason: transition.reason }
+}
+
+/** Compares by value, as the store hands out copies; an absent standing equals only another absent one. */
+function sameStanding(a: QueueStanding | undefined, b: QueueStanding | undefined): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/**
+ * Applies what a refresh learnt to the latest state. A row whose standing is no longer the one the
+ * refresh loaded was changed meanwhile, and that change wins: the refresh judged a standing that is gone.
+ */
+function applyRefresh(loaded: TrackingState, latest: TrackingState, results: RefreshResults): { tracking: TrackingState; notices: Notice[] } {
+  const pullRequests: Rows = {}
+  const notices: Notice[] = []
+  const changedMeanwhile = new Set<string>()
+  for (const [key, { ref }] of Object.entries({ ...latest.pullRequests, ...results.pullRequests })) {
+    const stored = latest.pullRequests[key]
+    const refreshed = results.pullRequests[key]
+    if (sameStanding(stored?.standing, loaded.pullRequests[key]?.standing)) {
+      const notice = results.notices.get(key)
+      if (refreshed) pullRequests[key] = refreshed
+      if (notice) notices.push(notice)
+    } else {
+      changedMeanwhile.add(repositoryKey(ref.repository))
+      if (stored) pullRequests[key] = { ...stored, ...refreshed, standing: stored.standing, failedTests: stored.failedTests }
+    }
+  }
+  // A departure that was not applied has to be read again, so its repository's last-seen time stays put.
+  const departuresApplied = Object.entries(results.departuresReadTo).filter(([repository]) => !changedMeanwhile.has(repository))
+  // By workspace, not by key: the same target may have been dispatched again since.
+  const ended = new Set(results.endedDispatches.map(({ workspaceId }) => workspaceId))
+  return {
+    tracking: {
+      pullRequests,
+      lastSeenAt: { ...latest.lastSeenAt, ...Object.fromEntries(departuresApplied) },
+      dispatches: latest.dispatches.filter(({ workspaceId }) => !ended.has(workspaceId))
+    },
+    notices
+  }
 }
 
 export function createQueueWatch(deps: {
@@ -199,7 +245,7 @@ export function createQueueWatch(deps: {
   }
 
   async function resolveStandings(rows: Rows, readings: Readings, local: LocalWorkspace[], lastSeenAt: TrackingState['lastSeenAt'], problems: Problems): Promise<Resolution> {
-    const resolution: Resolution = { pullRequests: { ...rows }, lastSeenAt: { ...lastSeenAt }, notices: [] }
+    const resolution: Resolution = { pullRequests: { ...rows }, departuresReadTo: {}, notices: new Map() }
     const paths = new Map(local.map(({ id, path }) => [id, path]))
     for (const [key, { repository, entries, readAt }] of readings) {
       const own = Object.entries(rows).filter(([, row]) => repositoryKey(row.ref.repository) === key)
@@ -209,7 +255,7 @@ export function createQueueWatch(deps: {
         const events = valueFrom(await mergeQueue.departuresSince(repository, lastSeenAt[key] ?? readAt - FIRST_DEPARTURES_WINDOW_MS), problems)
         departures = events && latestByNumber(events)
         // From the reading, not from now: a pull request it still listed may have left since.
-        if (events) resolution.lastSeenAt[key] = readAt
+        if (events) resolution.departuresReadTo[key] = readAt
       }
       const resolved: Rows = {}
       for (const [rowKey, row] of own) {
@@ -219,27 +265,26 @@ export function createQueueWatch(deps: {
       for (const [rowKey, row] of Object.entries(resolved)) {
         const transition = transitions.get(rowKey)
         resolution.pullRequests[rowKey] = { ...row, failedTests: await failedTestsOf(row, transition?.kind === 'left') }
-        if (transition) resolution.notices.push(noticeFor(transition, row))
+        if (transition) resolution.notices.set(rowKey, noticeFor(transition, row))
       }
     }
     return resolution
   }
 
-  /** Applies a change to the stored rows, saving and telling subscribers only when there is one. */
+  /** Applies a change to the stored rows, telling subscribers only when there is one. */
   async function changeRows(change: (key: string, row: TrackedPullRequest) => TrackedPullRequest): Promise<void> {
-    const tracking = await store.load()
     let changed = false
-    const pullRequests = Object.fromEntries(
-      Object.entries(tracking.pullRequests).map(([key, row]) => {
-        const next = change(key, row)
-        changed ||= next !== row
-        return [key, next]
-      })
-    )
-    if (!changed) return
-    const next = { ...tracking, pullRequests }
-    await store.save(next)
-    publish({ ...current, tracking: next })
+    const tracking = await store.update((latest) => {
+      const pullRequests = Object.fromEntries(
+        Object.entries(latest.pullRequests).map(([key, row]) => {
+          const next = change(key, row)
+          changed ||= next !== row
+          return [key, next]
+        })
+      )
+      return changed ? { ...latest, pullRequests } : latest
+    })
+    if (changed) publish({ ...current, tracking })
   }
 
   return {
@@ -248,25 +293,32 @@ export function createQueueWatch(deps: {
       current = { ...current, connected: true, tracking: await store.load() }
     },
     refresh: async (options) => {
-      if ((await credentials.token()) === null) {
+      const token = await credentials.token()
+      if (token === null) {
         publish(DISCONNECTED)
         return
       }
-      const tracking = await store.load()
+      const loaded = await store.load()
       if (options?.full) locator.forget()
       const local = await workspaces.local()
       const projects = await workspaces.projects()
       const problems: Problems = new Map()
       const located = await locateRepositories([...projects, ...local].map(({ path }) => path), problems)
-      const { found, unanswered } = await locatePullRequests(local, located, tracking.pullRequests, problems)
+      const { found, unanswered } = await locatePullRequests(local, located, loaded.pullRequests, problems)
       const { repositories, readings } = await readQueues(projects, located, problems)
-      const rows = { ...carriedOver(tracking.pullRequests, unanswered), ...found }
-      const { pullRequests, lastSeenAt, notices } = await resolveStandings(rows, readings, local, tracking.lastSeenAt, problems)
+      const rows = { ...carriedOver(loaded.pullRequests, unanswered), ...found }
+      const resolution = await resolveStandings(rows, readings, local, loaded.lastSeenAt, problems)
       const open = new Set(local.map(({ id }) => id))
-      const dispatches = tracking.dispatches.filter((dispatch) => !hasEnded(dispatch, { workspaceExists: open.has(dispatch.workspaceId), health: null }))
-      const next = { pullRequests, lastSeenAt, dispatches }
-      await store.save(next)
-      publish({ connected: true, repositories, tracking: next, refreshedAt: clock.now(), problems: [...problems.values()] })
+      const endedDispatches = loaded.dispatches.filter((dispatch) => hasEnded(dispatch, { workspaceExists: open.has(dispatch.workspaceId), health: null }))
+      // Another account's results. A reset that follows this check is queued behind the update below.
+      if ((await credentials.token()) !== token) return
+      let notices: Notice[] = []
+      const tracking = await store.update((latest) => {
+        const applied = applyRefresh(loaded, latest, { ...resolution, endedDispatches })
+        notices = applied.notices
+        return applied.tracking
+      })
+      publish({ connected: true, repositories, tracking, refreshedAt: clock.now(), problems: [...problems.values()] })
       // Only after saving, so no later refresh can report the same departure again.
       for (const notice of notices) await notifier.notify(notice)
     },

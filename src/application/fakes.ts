@@ -60,8 +60,11 @@ export function fakeStore(initial: TrackingState = EMPTY_TRACKING) {
   let saved = structuredClone(initial)
   const port = recorded<TrackingStore>({
     load: async () => structuredClone(saved),
-    save: async (state) => {
-      saved = structuredClone(state)
+    update: async (change) => {
+      const latest = structuredClone(saved)
+      const next = change(latest)
+      if (next !== latest) saved = structuredClone(next)
+      return structuredClone(saved)
     }
   })
   return Object.assign(port, { current: () => saved })

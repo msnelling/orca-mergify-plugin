@@ -83,7 +83,11 @@ export interface FixAgentLauncher {
 }
 export interface TrackingStore {
   load(): Promise<TrackingState>
-  save(state: TrackingState): Promise<void>
+  /**
+   * The only way to write. Changes run one at a time, each on the state the previous one left;
+   * returns what is now stored. A change that returns the state it was given writes nothing.
+   */
+  update(change: (latest: TrackingState) => TrackingState): Promise<TrackingState>
 }
 export interface Credentials {
   token(): Promise<string | null>

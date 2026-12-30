@@ -20,7 +20,7 @@ export function createConnection(deps: {
 
   // What was tracked belongs to the account that was connected, so it never outlives a change of token.
   async function startAfresh(): Promise<void> {
-    await store.save(EMPTY_TRACKING)
+    await store.update(() => EMPTY_TRACKING)
     await refresh()
   }
 

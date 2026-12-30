@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 
-import { type DepartureEvent, repositoryKey } from '../domain/queue.ts'
-import { EMPTY_TRACKING, ok, refuse } from './ports.ts'
+import { type DepartureEvent, type QueueStanding, repositoryKey } from '../domain/queue.ts'
+import { EMPTY_TRACKING, ok, type QueueReading, type Result, refuse } from './ports.ts'
 import {
   dispatchLogin,
   entry412,
@@ -331,4 +331,173 @@ test('dismiss removes a left row and nothing else', async () => {
   assert.deepEqual(h.store.current().pullRequests['acme/api#409']?.standing, { kind: 'not-queued' })
   assert.equal(h.store.current().pullRequests['acme/api#412']?.standing.kind, 'queued')
   assert.deepEqual(h.watch.state().tracking, h.store.current())
+})
+
+/** Holds the refresh at its queue read: `started` resolves when it gets there, `release` lets it go on. */
+function held(h: Harness) {
+  let start = () => {}
+  let release = (_: Result<QueueReading>) => {}
+  const started = new Promise<void>((resolve) => {
+    start = resolve
+  })
+  const reading = new Promise<Result<QueueReading>>((resolve) => {
+    release = resolve
+  })
+  h.mergeQueue.read = () => {
+    start()
+    return reading
+  }
+  return { started, release }
+}
+
+function setStanding(h: Harness, key: string, standing: QueueStanding) {
+  return h.store.update((latest) => {
+    const row = latest.pullRequests[key]
+    assert.ok(row)
+    return { ...latest, pullRequests: { ...latest.pullRequests, [key]: { ...row, standing } } }
+  })
+}
+
+const emptyQueue = ok({ entries: [], paused: false })
+
+test('a dismiss made while a refresh runs survives it', async () => {
+  const h = harness({ tracking: stored409LeftWithFlakyLogin, verdicts: ok([flakyLogin]) })
+  await h.watch.restore()
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  await h.watch.dismiss('acme/api#409')
+  read.release(emptyQueue)
+  await refresh
+  assert.equal(h.store.current().pullRequests['acme/api#409']?.standing.kind, 'not-queued')
+  assert.deepEqual(h.store.current().pullRequests['acme/api#409']?.failedTests, [])
+  assert.deepEqual(h.watch.state().tracking, h.store.current())
+})
+
+test('a seen mark made while a refresh runs survives it, on a row that still takes the located facts', async () => {
+  const url = 'https://github.com/acme/api/pull/409'
+  const h = harness({ tracking: stored409Left, pullRequests: { 'fix/login-timeout': { number: 409, state: 'draft', headBranch: 'fix/login-timeout', baseBranch: 'main', url } } })
+  await h.watch.restore()
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  await h.watch.markSeen()
+  read.release(emptyQueue)
+  await refresh
+  const row = h.store.current().pullRequests['acme/api#409']
+  assert.equal(row?.standing.kind === 'left' && row.standing.seen, true)
+  assert.equal(row?.state, 'draft')
+  assert.deepEqual(h.watch.state().tracking, h.store.current())
+})
+
+test("a row the user did not touch still takes the refresh's standing", async () => {
+  const h = harness({ tracking: stored409LeftAnd412Queued })
+  await h.watch.restore()
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  await h.watch.dismiss('acme/api#409')
+  const moved = { ...entry412, position: 2 }
+  read.release(ok({ entries: [moved], paused: false }))
+  await refresh
+  assert.deepEqual(h.store.current().pullRequests['acme/api#409']?.standing, { kind: 'not-queued' })
+  assert.deepEqual(h.store.current().pullRequests['acme/api#412']?.standing, { kind: 'queued', entry: moved })
+})
+
+test('a request made while a refresh runs survives it, even when its workspace was not found', async () => {
+  const h = harness({ tracking: stored412, workspaces: [ws418] })
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  const requested: QueueStanding = { kind: 'requested', at: h.clock.now() }
+  await setStanding(h, 'acme/api#412', requested)
+  read.release(emptyQueue)
+  await refresh
+  assert.deepEqual(h.store.current().pullRequests['acme/api#412']?.standing, requested)
+})
+
+test('a row removed while a refresh runs stays removed', async () => {
+  const h = harness({ tracking: stored409Left })
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  await h.store.update(() => EMPTY_TRACKING)
+  read.release(emptyQueue)
+  await refresh
+  assert.equal(h.store.current().pullRequests['acme/api#409'], undefined)
+})
+
+test('a dispatch recorded while a refresh runs survives it, and one the refresh found ended is still removed', async () => {
+  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] } }) // identity:ws-fix is not in the list
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  const again = { ...dispatchLogin, workspaceId: ws412.id }
+  await h.store.update((latest) => ({ ...latest, dispatches: [...latest.dispatches, again] }))
+  read.release(emptyQueue)
+  await refresh
+  assert.deepEqual(h.store.current().dispatches, [again])
+})
+
+test('a dispatch whose workspace was created after the refresh listed them survives it', async () => {
+  const h = harness()
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  await h.store.update((latest) => ({ ...latest, dispatches: [dispatchLogin] }))
+  read.release(emptyQueue)
+  await refresh
+  assert.deepEqual(h.store.current().dispatches, [dispatchLogin])
+})
+
+test('a departure whose row changed meanwhile is not notified and is read again', async () => {
+  const h = harness({ tracking: { ...stored412Queued, lastSeenAt: { 'acme/api': 123 } }, departures: ok([{ ...leave409, number: 412 }]) })
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  const requested: QueueStanding = { kind: 'requested', at: h.clock.now() }
+  await setStanding(h, 'acme/api#412', requested)
+  read.release(emptyQueue)
+  await refresh
+  assert.deepEqual(h.store.current().pullRequests['acme/api#412']?.standing, requested)
+  assert.deepEqual(h.notifier.notices, [])
+  assert.equal(h.store.current().lastSeenAt['acme/api'], 123)
+  await h.watch.refresh()
+  assert.deepEqual(departureReads(h).map((c) => c.args[1]), [123, 123])
+})
+
+const accountChanges: Record<string, (h: Harness) => Promise<unknown>> = {
+  disconnect: (h) => h.credentials.clear(),
+  'connect another token': (h) => h.credentials.store('mut_b')
+}
+for (const [change, apply] of Object.entries(accountChanges)) {
+  test(`${change} while a refresh runs: the old account's results are discarded`, async () => {
+    const h = harness({ tracking: stored409Queued, departures: ok([leave409]) })
+    await h.watch.restore()
+    const read = held(h)
+    const refresh = h.watch.refresh()
+    await read.started
+    await apply(h)
+    await h.store.update(() => EMPTY_TRACKING)
+    const published: string[][] = []
+    h.watch.subscribe((state) => published.push(Object.keys(state.tracking.pullRequests)))
+    read.release(ok({ entries: [entry412], paused: false }))
+    await refresh
+    assert.deepEqual(h.store.current(), EMPTY_TRACKING)
+    assert.deepEqual(h.notifier.notices, [])
+    assert.deepEqual(published, [])
+  })
+}
+
+test('a change that returns the state it was given writes nothing and tells nobody', async () => {
+  const h = harness({ tracking: stored412Queued })
+  await h.watch.restore()
+  let heard = 0
+  h.watch.subscribe(() => {
+    heard += 1
+  })
+  const before = h.store.current()
+  await h.watch.markSeen()
+  assert.equal(h.store.current(), before) // the same object: the store was not written
+  assert.equal(heard, 0)
 })
