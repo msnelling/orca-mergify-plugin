@@ -8,7 +8,7 @@ export type QueueRow = { key: string; number: number; branch: string; url: strin
 export type ReadyRow = { key: string; number: number; branch: string }
 export type TestsSection = { repositories: string[]; selected: string | null; note: string | null; rows: TestRow[] }
 export type Snapshot =
-  | { status: 'disconnected' }
+  | { status: 'disconnected'; notes: string[] }
   | { status: 'connected'; queue: QueueRow[]; ready: ReadyRow[]; notes: string[]; unseenDepartures: number; tests: TestsSection }
 export type FixRequest =
   | { kind: 'test'; repository: string; testName: string; testId: string | null; projectId: string | null }

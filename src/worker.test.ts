@@ -134,10 +134,10 @@ const refused = (code: RefusalCode) => ({ ok: false, message: describeRefusal({ 
 
 test('without a token start-up is inert: no network, no CLI, no workspace read, and the panel is told it is disconnected', async () => {
   const b = await boot({ secrets: {} })
-  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected' })
+  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: [] })
   await b.settle()
   assert.deepEqual([b.fetch.calls.length, b.exec.calls.length, b.host.callsOf('workspace.list').length], [0, 0, 0])
-  assert.deepEqual(b.worker.posts.at(-1), { event: 'state.changed', payload: { status: 'disconnected' } })
+  assert.deepEqual(b.worker.posts.at(-1), { event: 'state.changed', payload: { status: 'disconnected', notes: [] } })
   assert.deepEqual(b.worker.refusals, [])
   await b.worker.deactivate()
 })
@@ -145,7 +145,7 @@ test('without a token start-up is inert: no network, no CLI, no workspace read, 
 test('the real activate is inert too, on a host that answers nothing, and deactivate stops its timer', async () => {
   // A timer left running would keep the test process from ending.
   const worker = await mountWorker(main, { host: mockHost({}) })
-  assert.deepEqual(await worker.request('state.get'), { status: 'disconnected' })
+  assert.deepEqual(await worker.request('state.get'), { status: 'disconnected', notes: [] })
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
@@ -265,7 +265,7 @@ test('the Refresh command forces a full refresh; Disconnect clears the token and
   assert.equal(await b.worker.command('disconnect'), undefined)
   assert.deepEqual(b.host.data().secrets, {})
   assert.deepEqual(b.host.data().storage, { tracking: { pullRequests: {}, lastSeenAt: {}, dispatches: [] } })
-  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected' })
+  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: [] })
   await b.worker.deactivate()
 })
 
@@ -332,11 +332,25 @@ test('connecting from the panel verifies, stores in secrets only, and the panel 
   await b.worker.deactivate()
 })
 
-test('Mergify rejecting the credential during a refresh returns the plugin to not connected', async () => {
+test('Mergify rejecting the stored token disconnects, says why in the panel and once by notification, until the user disconnects', async () => {
   const b = await boot({ statusAnswers: 401, userAnswers: 401 })
   await b.settle()
   assert.deepEqual(b.host.data().secrets, {})
-  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected' })
+  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: ['Mergify rejected the token.'] })
+  assert.deepEqual(b.notifications(), [{ title: 'Disconnected from Mergify', body: 'Mergify rejected the token.' }])
+  await b.worker.command('refresh')
+  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: ['Mergify rejected the token.'] })
+  await b.worker.command('disconnect')
+  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: [] })
+  assert.equal(b.notifications().length, 1)
+  await b.worker.deactivate()
+})
+
+test('a token rejected while the user is connecting is answered in the panel, not by notification', async () => {
+  const b = await boot({ secrets: {}, userAnswers: 401 })
+  assert.deepEqual(await b.worker.request('connection.saveToken', { token: TOKEN }), refused('credential-rejected'))
+  await b.settle()
+  assert.deepEqual(b.notifications(), [])
   await b.worker.deactivate()
 })
 

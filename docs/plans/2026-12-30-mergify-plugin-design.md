@@ -110,13 +110,14 @@ Flaky and broken tests   acme/api ▾
   test_invoice_totals       broken                          [Quarantine] [Fix with agent]
 ```
 
-Not connected, the panel shows only: `[Use Mergify CLI login]  or paste a token  [Save]`.
+Not connected, the panel shows only: `[Use Mergify CLI login]  or paste a token  [Save]`, below the
+reason when there is one, such as Mergify having rejected the stored token.
 
 Palette commands: Queue pull request, Dequeue pull request (both act on the focused workspace),
 Refresh, Disconnect.
 
 Notifications: a tracked pull request merged; a tracked pull request left the queue unmerged
-(with the reason).
+(with the reason); Mergify rejected the stored token, so the plugin disconnected.
 
 ## Structure
 

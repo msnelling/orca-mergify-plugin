@@ -27,6 +27,18 @@ test('not connected shows only the two ways to connect', async () => {
   await view.unmount()
 })
 
+test('not connected because Mergify rejected the token says so once, above the two ways to connect', async () => {
+  const view = await notConnected({ 'state.get': fixtures.rejected, 'connection.saveToken': { ok: false, message: 'Mergify rejected the token.' } })
+  const reasons = () => view.findAll({ type: 'Callout' }).map((callout) => callout.text)
+  assert.deepEqual(reasons(), ['Mergify rejected the token.'])
+  const drawn = JSON.stringify(view.tree())
+  assert.ok(drawn.indexOf('Mergify rejected the token.') < drawn.indexOf('Use Mergify CLI login'))
+  await view.type({ type: 'Input' }, TOKEN)
+  await view.press({ text: 'Save' })
+  assert.deepEqual(reasons(), ['Mergify rejected the token.'])
+  await view.unmount()
+})
+
 test('saving a token sends it to the worker once and clears the field; the token is never persisted or drawn', async () => {
   const sent: string[] = []
   const view = await notConnected({

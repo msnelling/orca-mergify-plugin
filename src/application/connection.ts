@@ -14,6 +14,8 @@ export type Connection = {
   connectWithToken(token: string): Promise<Result<void>>
   connectWithCli(): Promise<Result<void>>
   disconnect(): Promise<Result<void>>
+  /** As `disconnect`, but not asked for by the user, so the reason stays on show. */
+  dropRejectedToken(): Promise<Result<void>>
 }
 
 export function createConnection(deps: {
@@ -22,9 +24,11 @@ export function createConnection(deps: {
   importer: TokenImporter
   store: TrackingStore
   resetBacklog: () => void
+  /** Forgets why Mergify rejected an earlier token. */
+  forgetRejection: () => void
   refresh: () => Promise<void>
 }): Connection {
-  const { credentials, verifier, importer, store, resetBacklog, refresh } = deps
+  const { credentials, verifier, importer, store, resetBacklog, forgetRejection, refresh } = deps
 
   /** What was tracked, or listed, belongs to the account that was connected, so it never outlives a change of token. */
   async function reset(): Promise<void> {
@@ -50,9 +54,16 @@ export function createConnection(deps: {
     if (!(await canReadTracking())) return refuse('host-unavailable')
     const stored = await credentials.store(token)
     if (!stored.ok) return stored
+    forgetRejection()
     await reset()
     await refresh()
     return ok(undefined)
+  }
+
+  /** Without a token nothing tracked is shown, and connecting resets again, so a failed reset can wait. */
+  async function leaveAccount(): Promise<void> {
+    await reset().catch(() => {})
+    await refresh()
   }
 
   return {
@@ -64,10 +75,14 @@ export function createConnection(deps: {
     disconnect: async () => {
       const cleared = await credentials.clear()
       if (!cleared.ok) return cleared
-      // Without a token nothing tracked is shown, and connecting resets again, so a failed reset can wait.
-      await reset().catch(() => {})
-      await refresh()
-      return ok(undefined)
+      forgetRejection()
+      await leaveAccount()
+      return cleared
+    },
+    dropRejectedToken: async () => {
+      const cleared = await credentials.clear()
+      if (cleared.ok) await leaveAccount()
+      return cleared
     }
   }
 }

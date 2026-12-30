@@ -805,7 +805,10 @@ test('another token starts with no repository marks', async () => {
   assert.equal(queueReads(h), 2)
 })
 
-test('a rejected credential disconnects through the callback and stops the refresh', async () => {
+const rejection = { code: 'credential-rejected', detail: null }
+const rejectedState = { connected: false, repositories: [], tracking: EMPTY_TRACKING, problems: [rejection] }
+
+test('a rejected credential disconnects through the callback, says why and stops the refresh', async () => {
   let rejected = 0
   const h = harness({
     tracking: stored412Queued,
@@ -816,9 +819,69 @@ test('a rejected credential disconnects through the callback and stops the refre
   })
   await h.watch.refresh()
   assert.equal(rejected, 1)
-  assert.equal(h.watch.state().connected, false)
-  assert.equal(h.notifier.notices.length, 0)
+  assert.deepEqual(h.watch.state(), rejectedState)
+  assert.deepEqual(h.notifier.notices, [{ kind: 'disconnected', refusal: rejection }])
   assert.deepEqual(h.store.current(), stored412Queued)
+})
+
+test('the reason for a disconnect outlasts the refreshes that follow, until it is forgotten', async () => {
+  const h: Harness = harness({
+    read: refuse('credential-rejected'),
+    credentialRejected: async () => {
+      await h.credentials.clear()
+      await h.watch.refresh({ full: true })
+    }
+  })
+  await h.watch.refresh()
+  await h.watch.refresh()
+  assert.deepEqual(h.watch.state(), rejectedState)
+  let heard = 0
+  h.watch.subscribe(() => {
+    heard += 1
+  })
+  h.watch.forgetRejection()
+  assert.deepEqual([h.watch.state().problems, heard], [[], 1])
+  h.watch.forgetRejection()
+  assert.equal(heard, 1)
+})
+
+test('a rejected token is given up without waiting on the notification, or it could take a newly connected one with it', async () => {
+  let rejected = 0
+  const h = harness({
+    read: refuse('credential-rejected'),
+    credentialRejected: async () => {
+      rejected++
+    }
+  })
+  h.notifier.notify = () => new Promise(() => {})
+  void h.watch.refresh()
+  await settled()
+  assert.equal(rejected, 1)
+})
+
+test('a rejected token that could not be deleted is not used again, nor its rejection told again', async () => {
+  const h = harness({ read: refuse('credential-rejected') })
+  await h.watch.refresh()
+  await h.watch.refresh({ full: true })
+  assert.equal(queueReads(h), 1)
+  assert.equal(h.notifier.notices.length, 1)
+  assert.deepEqual(h.watch.state(), rejectedState)
+})
+
+test('a token connected after a rejection is used, and a first refresh that fails does not bring the old reason back', async () => {
+  const h = harness({ read: refuse('credential-rejected') })
+  await h.watch.refresh()
+  await h.credentials.store('mut_b')
+  h.watch.forgetRejection()
+  const { local } = h.workspaces
+  h.workspaces.local = listingRefused
+  await h.watch.refresh()
+  assert.equal(h.watch.state().connected, true)
+  assert.deepEqual(problemCodes(h), ['host-unavailable'])
+  h.workspaces.local = local
+  h.mergeQueue.read = async () => emptyQueue
+  await h.watch.refresh()
+  assert.deepEqual([h.watch.state().connected, problemCodes(h)], [true, []])
 })
 
 test('a credential rejected while departures are read saves nothing either', async () => {

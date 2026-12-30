@@ -1,7 +1,9 @@
 // Snapshots shared by the panel's tests and its check scenarios.
 import type { Snapshot, TestRow } from './protocol.ts'
 
-export const disconnected: Snapshot = { status: 'disconnected' }
+export const disconnected: Snapshot = { status: 'disconnected', notes: [] }
+
+export const rejected: Snapshot = { status: 'disconnected', notes: ['Mergify rejected the token.'] }
 
 export const empty = {
   status: 'connected',

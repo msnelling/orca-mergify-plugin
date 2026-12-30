@@ -235,13 +235,13 @@ function unseenDeparturesOf(rows: TrackedPullRequest[]): LeftRow[] {
 }
 
 export function present({ watch, backlog, now }: PresenterInput): Snapshot {
-  if (!watch.connected) return { status: 'disconnected' }
+  const notes = notesFor(watch)
+  if (!watch.connected) return { status: 'disconnected', notes }
   const rows = Object.values(watch.tracking.pullRequests)
   const offers: Offers = {
     dispatches: watch.tracking.dispatches,
     noQuarantine: backlog?.availability === 'quarantine-not-in-plan' ? repositoryKey(backlog.repository) : null
   }
-  const notes = notesFor(watch)
   return {
     status: 'connected',
     queue: inQueueOrder(rows).map((row) => queueRow(row, offers, now)),
@@ -281,6 +281,8 @@ export function presentNotice(notice: Notice): { title: string; body?: string } 
       const done = command === 'queue' ? 'Queue requested for' : 'Dequeued'
       return { title: `${done} #${result.value.number}` }
     }
+    case 'disconnected':
+      return { title: 'Disconnected from Mergify', body: describeRefusal(notice.refusal) }
     case 'disconnect-refused':
       return { title: 'Could not disconnect', body: describeRefusal(notice.refusal) }
   }

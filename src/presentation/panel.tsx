@@ -137,9 +137,10 @@ function Notes({ notes }: { notes: string[] }): OrcaNode {
   return notes.filter((note) => note !== said).map((note) => <Callout tone="warning">{note}</Callout>)
 }
 
-function NotConnected(): OrcaNode {
+function NotConnected({ notes }: { notes: string[] }): OrcaNode {
   return (
     <Stack>
+      <Notes notes={notes} />
       <Button onPress={useCliLogin}>Use Mergify CLI login</Button>
       <Text muted>or paste a token</Text>
       <Input
@@ -333,5 +334,5 @@ function Overview({ state }: { state: Connected }): OrcaNode {
 export default function Panel(): OrcaNode {
   const current = read(snapshot)
   if (current === null) return <Loading />
-  return current.status === 'disconnected' ? <NotConnected /> : <Overview state={current} />
+  return current.status === 'disconnected' ? <NotConnected notes={current.notes} /> : <Overview state={current} />
 }

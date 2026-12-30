@@ -46,6 +46,8 @@ export type Notice =
   | { kind: 'merged'; pullRequest: PullRequestRef; branch: string }
   | { kind: 'left'; pullRequest: PullRequestRef; branch: string; reason: string | null }
   | { kind: 'command'; command: 'queue' | 'dequeue'; result: Result<PullRequestRef> }
+  /** Mergify rejected the stored token, so the plugin gave it up. */
+  | { kind: 'disconnected'; refusal: Refusal }
   | { kind: 'disconnect-refused'; refusal: Refusal }
 export type PollIntervals = { activeMs: number; idleMs: number }
 

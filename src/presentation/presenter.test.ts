@@ -63,7 +63,11 @@ function view(availability: TestAvailability, over: Partial<BacklogView> = {}): 
   return { repository: repo, availability, tests: [], truncated: false, problem: null, ...over }
 }
 
-test('disconnected is the whole snapshot', () => assert.deepEqual(present({ watch: { ...state(), connected: false }, backlog: null, now }), { status: 'disconnected' }))
+test('disconnected, the snapshot is that and why, if there is a reason', () => {
+  const disconnected = (problems: WatchState['problems']) => present({ watch: { ...state({ repositories: [], problems }), connected: false }, backlog: null, now })
+  assert.deepEqual(disconnected([]), { status: 'disconnected', notes: [] })
+  assert.deepEqual(disconnected([{ code: 'credential-rejected', detail: null }]), { status: 'disconnected', notes: ['Mergify rejected the token.'] })
+})
 
 test('queue rows read as in the design sketch, ordered by position, then requested, then left', () => {
   const s = shown(state({ rows: [left409, requested(420), queued(415, 2, 412, null, null), queued(412, 1, null, { passed: 45, total: 67 }, now + 11.2 * 60_000)] }))
@@ -234,6 +238,10 @@ test('notices', () => {
   assert.deepEqual(presentNotice({ kind: 'command', command: 'queue', result: ok(ref418) }), { title: 'Queue requested for #418' })
   assert.deepEqual(presentNotice({ kind: 'command', command: 'dequeue', result: ok(ref418) }), { title: 'Dequeued #418' })
   assert.deepEqual(presentNotice({ kind: 'command', command: 'queue', result: refuse('no-workspace') }), { title: 'Could not queue', body: 'No workspace is focused.' })
+  assert.deepEqual(presentNotice({ kind: 'disconnected', refusal: { code: 'credential-rejected', detail: null } }), {
+    title: 'Disconnected from Mergify',
+    body: describeRefusal({ code: 'credential-rejected', detail: null })
+  })
   assert.deepEqual(presentNotice({ kind: 'disconnect-refused', refusal: { code: 'secrets-unavailable', detail: null } }), {
     title: 'Could not disconnect',
     body: describeRefusal({ code: 'secrets-unavailable', detail: null })

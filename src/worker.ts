@@ -51,12 +51,20 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     clock,
     intervals: async () => (await settings.read()).intervals,
     credentialRejected: async () => {
-      await connection.disconnect()
+      await connection.dropRejectedToken()
     }
   })
   const actions = createQueueActions({ mergeQueue: mergify, workspaces, store, clock, refresh: (repository) => refresh({ repository }) })
   const backlog = createTestBacklog({ testHealth: mergify, store, refresh: (repository) => refresh({ repository }) })
-  const connection = createConnection({ credentials, verifier: mergify, importer: cli, store, resetBacklog: backlog.reset, refresh: () => refresh({ full: true }) })
+  const connection = createConnection({
+    credentials,
+    verifier: mergify,
+    importer: cli,
+    store,
+    resetBacklog: backlog.reset,
+    forgetRejection: watch.forgetRejection,
+    refresh: () => refresh({ full: true })
+  })
   const dispatcher = createFixDispatcher({
     testHealth: mergify,
     launcher: createFixAgentLauncher(orca),

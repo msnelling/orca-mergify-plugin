@@ -41,8 +41,14 @@ function make(over: Overrides = {}) {
     assert.equal(refreshes, 0)
     backlogResets += 1
   }
-  const connection = createConnection({ credentials, verifier, importer, store, resetBacklog, refresh })
-  return { connection, credentials, verifier, store, refreshes: () => refreshes, backlogResets: () => backlogResets }
+  let forgotten = 0
+  const forgetRejection = () => {
+    // Too late once the refresh has shown the reason again.
+    assert.equal(refreshes, 0)
+    forgotten += 1
+  }
+  const connection = createConnection({ credentials, verifier, importer, store, resetBacklog, forgetRejection, refresh })
+  return { connection, credentials, verifier, store, refreshes: () => refreshes, backlogResets: () => backlogResets, forgotten: () => forgotten }
 }
 
 const tracked: TrackingState = { ...EMPTY_TRACKING, lastSeenAt: { 'acme/api': 5 } }
@@ -143,4 +149,25 @@ test('connecting replaces a previous account and drops what was tracked for it, 
   await connection.connectWithToken('mut_test_0000')
   assert.deepEqual(store.current(), EMPTY_TRACKING)
   assert.equal(backlogResets(), 1)
+})
+
+test('dropping a token Mergify rejected does what a disconnect does, but keeps the reason', async () => {
+  const { connection, credentials, store, refreshes, backlogResets, forgotten } = make({ token: 'mut_test_0000', tracking: tracked })
+  assert.deepEqual(await connection.dropRejectedToken(), ok(undefined))
+  assert.deepEqual(await credentials.token(), ok(null))
+  assert.deepEqual(store.current(), EMPTY_TRACKING)
+  assert.deepEqual([refreshes(), backlogResets(), forgotten()], [1, 1, 0])
+})
+
+test('the reason of an earlier rejection is forgotten once the user has connected or disconnected, not when either is refused', async () => {
+  const done = make({ token: 'mut_test_0000' })
+  await done.connection.disconnect()
+  assert.equal(done.forgotten(), 1)
+  const connected = make()
+  await connected.connection.connectWithToken('mut_test_0000')
+  assert.equal(connected.forgotten(), 1)
+  const refused = make({ clear: async () => refuse('secrets-unavailable'), store: async () => refuse('secrets-unavailable') })
+  await refused.connection.disconnect()
+  await refused.connection.connectWithToken('mut_test_0000')
+  assert.equal(refused.forgotten(), 0)
 })

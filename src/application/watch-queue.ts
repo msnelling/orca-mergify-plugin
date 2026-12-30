@@ -43,6 +43,7 @@ import { isEmptyState } from './test-backlog.ts'
 export type RepositoryStatus = 'ok' | 'no-queue' | 'inaccessible' | 'failing'
 /** A repository, how reading it last went (`refusal` is why it failed), and when to read it again. */
 export type WatchedRepository = { ref: RepositoryRef; status: RepositoryStatus; dueAt: number; failures: number; refusal: Refusal | null }
+/** While disconnected, `problems` says why, if there is a reason. */
 export type WatchState = { connected: boolean; repositories: WatchedRepository[]; tracking: TrackingState; problems: Refusal[] }
 export type QueueWatch = {
   /**
@@ -57,6 +58,8 @@ export type QueueWatch = {
    */
   refresh(options?: { full?: boolean; repository?: RepositoryRef }): Promise<void>
   state(): WatchState
+  /** For when the user has connected or disconnected: the stored token, if any, is used again. */
+  forgetRejection(): void
   markSeen(): Promise<void>
   /** Refused when nothing is tracked under the key. */
   dismiss(key: string): Promise<Result<void>>
@@ -92,7 +95,7 @@ type Repositories = Map<string, WatchedRepository>
 type Demand = { full: boolean; repositories: ReadonlySet<string> }
 
 /** How one run ended. A failed one saved nothing after the failure; `thrown` is set when it did not end by itself. */
-type Outcome = { kind: 'completed' } | { kind: 'credential-rejected' } | { kind: 'failed'; thrown: { error: unknown } | null }
+type Outcome = { kind: 'completed' } | { kind: 'credential-rejected'; refusal: Refusal } | { kind: 'failed'; thrown: { error: unknown } | null }
 /** The runs that have failed in a row, and the last of them. */
 type Failure = { runs: number; at: number; refusal: Refusal }
 
@@ -216,6 +219,8 @@ export function createQueueWatch(deps: {
   let intervals: PollIntervals = { activeMs: MIN_SCHEDULE_DELAY_MS, idleMs: MIN_SCHEDULE_DELAY_MS }
   /** Null from the start of a run until it fails. */
   let failure: Failure | null = null
+  /** Why Mergify rejected the stored token. Until it is forgotten the plugin is disconnected, even if that token could not be deleted. */
+  let rejection: Refusal | null = null
   let flight: Promise<void> | null = null
   /** What the callers who arrived during a run ask of the run that follows it. */
   let waiting: Demand | null = null
@@ -225,6 +230,10 @@ export function createQueueWatch(deps: {
   function publish(next: WatchState): void {
     current = next
     for (const listener of listeners) listener(next)
+  }
+
+  function publishDisconnected(): void {
+    publish(rejection ? { ...DISCONNECTED, problems: [rejection] } : DISCONNECTED)
   }
 
   /** Asked once per project: its workspaces are checkouts of the same repository. A workspace that no listed project holds is asked about by itself. */
@@ -493,7 +502,7 @@ export function createQueueWatch(deps: {
 
   async function runWith(token: string | null, demand: Demand): Promise<Result<void>> {
     if (token !== null) return run(token, demand)
-    publish(DISCONNECTED)
+    publishDisconnected()
     return ok(undefined)
   }
 
@@ -501,15 +510,14 @@ export function createQueueWatch(deps: {
     const previous = failure
     // Before anything is published: subscribers who ask for the schedule must not see a failure this run makes good.
     failure = null
-    const stored = await credentials.token()
+    const stored = rejection ? ok(null) : await credentials.token()
     try {
       intervals = await deps.intervals()
       const result = stored.ok ? await runWith(stored.value, demand) : stored
-      if (!result.ok && result.refusal.code !== 'credential-rejected') {
-        await recordFailure(result.refusal, stored, previous)
-        return { kind: 'failed', thrown: null }
-      }
-      return { kind: result.ok ? 'completed' : 'credential-rejected' }
+      if (result.ok) return { kind: 'completed' }
+      if (result.refusal.code === 'credential-rejected') return { kind: 'credential-rejected', refusal: result.refusal }
+      await recordFailure(result.refusal, stored, previous)
+      return { kind: 'failed', thrown: null }
     } catch (error) {
       await recordFailure({ code: 'unknown', detail: null }, stored, previous)
       return { kind: 'failed', thrown: { error } }
@@ -538,8 +546,10 @@ export function createQueueWatch(deps: {
       waiting = null
     }
     if (outcome.kind === 'credential-rejected') {
-      publish(DISCONNECTED)
-      await deps.credentialRejected()
+      rejection = outcome.refusal
+      publishDisconnected()
+      // Together: a token connected while the notification is awaited must not be the one that is dropped.
+      await Promise.all([deps.credentialRejected(), notifier.notify({ kind: 'disconnected', refusal: outcome.refusal })])
     }
     if (outcome.kind === 'failed' && outcome.thrown) throw outcome.thrown.error
   }
@@ -563,6 +573,11 @@ export function createQueueWatch(deps: {
       return flight
     },
     state: () => current,
+    forgetRejection: () => {
+      if (!rejection) return
+      rejection = null
+      publishDisconnected()
+    },
     nextDelayMs: () => {
       // The whole run is what has to be repeated, whenever its repositories are due.
       if (failure) return Math.max(MIN_SCHEDULE_DELAY_MS, failure.at + pollDelayMs({ baseMs: intervals.activeMs, failures: failure.runs }) - clock.now())
