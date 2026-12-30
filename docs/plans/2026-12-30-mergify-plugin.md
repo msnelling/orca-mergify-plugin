@@ -39,7 +39,7 @@
 ## File Structure
 
 ```
-package.json, package-lock.json         dev-only Node typings
+package.json, package-lock.json         dev-only TypeScript and Node typings
 tsconfig.json                           adds node to the generated Orca types
 orca-plugin.json                        manifest
 src/manifest.test.ts                    pins the manifest facts the code relies on
@@ -337,12 +337,12 @@ test('rejects with ExecTimeoutError, carrying no output, when the program outliv
 })
 ```
 
-- [ ] **Step 2: Run the tests and the type-check; see both fail for the right reason**
+- [ ] **Step 2: Run the tests and the type-check; see both fail for the right reason.** First create `package.json` with exactly `{ "name": "orca-mergify-plugin", "private": true, "devDependencies": {} }` and run `npm install --save-dev typescript`: without a local TypeScript, `npx tsc` offers to download an unrelated npm package named `tsc` and checks nothing.
 
 Run: `orca plugin test .` — Expected: the four new tests FAIL (after stubbing, with `not implemented`); the scaffold tests pass.
 Run: `npx tsc -p .` — Expected: FAIL with `Cannot find module 'node:process'` (and `node:child_process` once imported). This is the failure the typings fix.
 
-- [ ] **Step 3: Add the Node typings.** Create `package.json` with exactly `{ "name": "orca-mergify-plugin", "private": true, "devDependencies": {} }`, then run `npm install --save-dev @types/node` (writes the version and `package-lock.json`; `node_modules/` is already ignored). Replace `tsconfig.json` with:
+- [ ] **Step 3: Add the Node typings.** Run `npm install --save-dev @types/node` (writes the version and `package-lock.json`; `node_modules/` is already ignored). Replace `tsconfig.json` with:
 
 ```json
 {
