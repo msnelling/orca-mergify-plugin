@@ -243,11 +243,10 @@ for (const [means, code, program, title, remedy, canRetry] of [
   })
 }
 
-test('of the repositories that are not on show it tells how long their queue is, and which pull requests are the user\'s', () => {
+test('of the repositories that are not on show it tells their queue, and which pull requests are the user\'s', () => {
   const watch = state({ rows: [queued(412, 1, null, null), open(418)] })
   const [api] = snapshotOf(watch, { current: null }).watching
   assert.deepEqual([api.name, api.pullRequests.map(({ number, kind, isFocused }) => [number, kind, isFocused])], ['acme/api', [[412, 'queued', false], [418, 'open', false]]])
-  assert.equal(api.inLine, 0)
 })
 
 test('without a GitHub repository in focus, or while that is not known, no repository is shown', () => {

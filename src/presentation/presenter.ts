@@ -281,6 +281,16 @@ function isUnseen({ standing }: LeftRow): boolean {
   return !standing.seen
 }
 
+/** The queue as it was last read; empty while it has not been. */
+function queueOf(watch: WatchState, repository: RepositoryRef): Pick<RepositoryView, 'line' | 'pause'> {
+  const queue = watchedOf(watch, repository)?.queue ?? null
+  const own = new Set(Object.keys(watch.tracking.pullRequests))
+  return {
+    line: (queue?.places ?? []).map((place) => placeInLine(place, repository, own)),
+    pause: queue?.pause ? { reason: reasonOf(queue.pause.reason) } : null
+  }
+}
+
 function repositoryView({ watch, backlog, merged }: PresenterInput, { repository: current, defaultBranch, workspace }: FocusedRepository, notes: readonly string[]): RepositoryView {
   const status = statusOf(watch, current)
   const queue = watchedOf(watch, current)?.queue ?? null
@@ -290,13 +300,11 @@ function repositoryView({ watch, backlog, merged }: PresenterInput, { repository
   const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held?.availability !== 'quarantine-not-in-plan' }
   // Without a queue nothing is in it, whatever was last heard; what has left it still wants an answer.
   const pullRequests = pullRequestRows(hasQueue ? rows : rows.filter(hasLeft), pullRequestOf(workspace, rows), offers)
-  const own = new Set(Object.keys(watch.tracking.pullRequests))
   return {
     name: repositoryKey(current),
     defaultBranch,
     pullRequests,
-    line: (queue?.places ?? []).map((place) => placeInLine(place, current, own)),
-    pause: queue?.pause ? { reason: reasonOf(queue.pause.reason) } : null,
+    ...queueOf(watch, current),
     merged: hasQueue ? merged : [],
     placeholder: placeholderFor(status, queue),
     tests: hasQueue && status !== null ? testsSection(held, status, notes, offers) : null,
@@ -314,7 +322,7 @@ function watchedBeside(watch: WatchState, current: Shown): WatchedSummary[] {
   const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: true }
   return watch.repositories
     .filter(({ ref, status }) => status === 'ok' && !isOf(ref, current))
-    .map(({ ref, queue }) => ({ name: repositoryKey(ref), inLine: queue?.places.length ?? 0, pullRequests: pullRequestRows(rowsOf(watch, ref), undefined, offers) }))
+    .map(({ ref }) => ({ name: repositoryKey(ref), ...queueOf(watch, ref), pullRequests: pullRequestRows(rowsOf(watch, ref), undefined, offers) }))
 }
 
 function remedyFor({ means, refusal }: { means: Attempt['means']; refusal: Refusal }): string {

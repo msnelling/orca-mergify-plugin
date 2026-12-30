@@ -4,7 +4,7 @@ import { attemptScreen, connectScreen, LOOKING, scanSteps, spokenAttempt } from 
 import { type Html, html } from './html.ts'
 import { CONNECTION, type PanelModel, type Press } from './model.ts'
 import { busyLine, button, iconButton, listed, notesOf, refusalAt } from './parts.ts'
-import { loadTests, overview, repositoryScreen } from './repository-view.ts'
+import { loadTests, otherQueues, overview, repositoryScreen } from './repository-view.ts'
 import { accountOf, settingsScreen } from './settings-view.ts'
 
 type Connected = Extract<Snapshot, { status: 'connected' }>
@@ -31,8 +31,11 @@ function toolbar(model: PanelModel, { repository }: Connected): Html {
 function connectedScreen(model: PanelModel, snapshot: Connected, now: number): Html {
   const { notes, watching, repository } = snapshot
   const content = () => {
-    if (typeof repository === 'object') return repositoryScreen(model, repository, stillWatching(watching), notes.length > 0, now)
-    if (repository === 'none') return overview(model, watching)
+    if (typeof repository === 'object') {
+      const isOnQueue = repository.tests === null || model.tab === 'queue'
+      return html`${repositoryScreen(model, repository, stillWatching(watching), notes.length > 0, now)}${isOnQueue && otherQueues(model, watching, now)}`
+    }
+    if (repository === 'none') return overview(model, watching, now)
     return notes.length === 0 && scanSteps(accountOf(snapshot))
   }
   return html`${toolbar(model, snapshot)}${refusalAt(model, CONNECTION)}${notesOf(notes)}${content()}`

@@ -78,8 +78,8 @@ export type RepositoryView = {
   tests: TestsSection | null
   unseenDepartures: number
 }
-/** A repository that is watched but not on show: how many pull requests are in its queue, and the user's own, queued or not. */
-export type WatchedSummary = { name: string; inLine: number; pullRequests: PullRequestRow[] }
+/** A repository that is watched but not on show: its queue, as in `RepositoryView`, and the user's own pull requests, queued or not. */
+export type WatchedSummary = Pick<RepositoryView, 'name' | 'line' | 'pause' | 'pullRequests'>
 /** Why a connection stopped: what happened, and what to do about it, where backquotes mark a command. */
 export type ConnectFailure = { title: string; remedy: string; canRetry: boolean }
 /** Getting hold of a token, then asking Mergify whose it is; under way until there is a `failure`. */

@@ -89,7 +89,7 @@ button.tab[aria-current] { background: var(--orca-accent); color: var(--orca-acc
 .badge.plain { --tone: var(--quiet); }
 .badge { color: var(--tone); border-color: color-mix(in srgb, var(--tone) 30%, transparent); background: color-mix(in srgb, var(--tone) 12%, transparent); }
 
-section + section, .toolbar + .note { border-top: 1px solid var(--line); }
+section + section, .block + section, .toolbar + .note { border-top: 1px solid var(--line); }
 .section { display: flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 8px 0 12px; color: var(--quiet); }
 .section h2 { font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
 .section .fact { padding-right: 4px; }
@@ -102,6 +102,8 @@ section + section, .toolbar + .note { border-top: 1px solid var(--line); }
 .tally { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--quiet); font-size: 12px; }
 .tally span { display: flex; align-items: center; gap: 5px; }
 
+/* What is not in the queue stands apart from what is. */
+ul:has(> .batch) + ul, ul:has(> .batch) + .row { border-top: 1px solid var(--line); }
 .batch + .batch { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
 /* Pull requests of one batch hang on one line. */
 .batch li + li > .row::before { content: ''; position: absolute; left: 18.5px; top: -10px; width: 1px; height: 20px; background: var(--line); }

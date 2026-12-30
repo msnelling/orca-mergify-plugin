@@ -139,15 +139,6 @@ function waitingToJoin({ model }: Shown, rows: readonly PullRequestRow[]): Part 
   return rows.length > 0 && section('own', 'git-pull-request', 'Your other pull requests', rows.length, null, html`<ul>${rows.map((row) => ownRow(model, row))}</ul>`)
 }
 
-/** With no repository in focus: how things stand in each that is watched. */
-export function overview(model: PanelModel, watching: readonly WatchedSummary[]): Html {
-  if (watching.length === 0) return html`<p class="block quiet">None of your local repositories has a merge queue.</p>`
-  return html`${watching.map(({ name, inLine, pullRequests }) => {
-    const rows = pullRequests.length > 0 ? html`<ul>${pullRequests.map((row) => ownRow(model, row))}</ul>` : html`<p class="row"><span class="quiet">No pull requests of yours</span></p>`
-    return section(`repository ${name}`, 'list-ordered', name.slice(name.indexOf('/') + 1), null, html`<span class="fact">${inLine === 0 ? 'Queue empty' : `${inLine} in queue`}</span>`, rows)
-  })}`
-}
-
 // The line
 
 /** The focused pull request has a card above, which takes its presses and their refusals. */
@@ -179,6 +170,38 @@ function inBatches(line: readonly QueuePlace[]): QueuePlace[][] {
   return batches
 }
 
+function batches(shown: Shown, line: readonly QueuePlace[], focused: string | null): Html {
+  return html`<ul>${inBatches(line).map((places) => batch(shown, places, focused))}</ul>`
+}
+
+function pauseNote(pause: RepositoryView['pause']): Part {
+  return pause !== null && pause.reason !== null && html`<p class="note">${icon('pause')}<span>${pause.reason}</span></p>`
+}
+
+/** The queue of a repository that is not on show, in the same detail; `rest` is what stands below it. */
+function otherQueue(shown: Shown, { name, line, pause }: WatchedSummary, rest: Part): Html {
+  const length = line.length === 0 ? 'Queue empty' : `${line.length} in queue`
+  const aside = html`${pause !== null && badge('warn', 'Paused')}<span class="fact">${length}</span>`
+  return section(`repository ${name}`, 'list-ordered', name.slice(name.indexOf('/') + 1), null, aside, html`${pauseNote(pause)}${line.length > 0 && batches(shown, line, null)}${rest}`)
+}
+
+/** Below the repository on show: the others that have something in their queue. */
+export function otherQueues(model: PanelModel, watching: readonly WatchedSummary[], now: number): Part {
+  return watching.filter(({ line }) => line.length > 0).map((summary) => otherQueue({ model, now }, summary, null))
+}
+
+/** With no repository in focus: how things stand in each that is watched. */
+export function overview(model: PanelModel, watching: readonly WatchedSummary[], now: number): Html {
+  if (watching.length === 0) return html`<p class="block quiet">None of your local repositories has a merge queue.</p>`
+  return html`${watching.map((summary) => {
+    const { line, pullRequests } = summary
+    const inLine = new Set(line.map(({ key }) => key))
+    const others = pullRequests.filter(({ key }) => !inLine.has(key))
+    const rest = pullRequests.length === 0 ? html`<p class="row"><span class="quiet">No pull requests of yours</span></p>` : others.length > 0 && html`<ul>${others.map((row) => ownRow(model, row))}</ul>`
+    return otherQueue({ model, now }, summary, rest)
+  })}`
+}
+
 /** `isUnread`: the queue could not be read, and a note says why. */
 function lineSection(shown: Shown, { line, pause, defaultBranch, placeholder }: RepositoryView, focused: string | null, isUnread: boolean): Html {
   const into = pause ? badge('warn', 'Paused') : defaultBranch !== '' && html`<span class="fact">into ${defaultBranch}</span>`
@@ -186,9 +209,9 @@ function lineSection(shown: Shown, { line, pause, defaultBranch, placeholder }: 
     if (isUnread) return html`<p class="row"><span class="quiet">The queue could not be read</span></p>`
     if (placeholder === 'loading') return busyLine('Reading the queue')
     if (line.length === 0) return html`<p class="row">${icon('circle-check', 'good')}<span class="grow quiet">Nothing is waiting to merge</span></p>`
-    return html`<ul>${inBatches(line).map((places) => batch(shown, places, focused))}</ul>`
+    return batches(shown, line, focused)
   }
-  return section('line', 'list-ordered', 'Merge queue', null, into, html`${pause !== null && pause.reason !== null && html`<p class="note">${icon('pause')}<span>${pause.reason}</span></p>`}${content()}`)
+  return section('line', 'list-ordered', 'Merge queue', null, into, html`${pauseNote(pause)}${content()}`)
 }
 
 // The tests, and what has merged

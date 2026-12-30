@@ -257,9 +257,20 @@ test('without a queue it says so calmly and what is still watched', () => {
 
 test('with no repository in focus it shows how things stand in each, with what can be queued there', () => {
   const { text, buttons } = draw(fixtures.noRepository)
-  assert.match(text, /^Mergify \| api \| 4 in queue \| #409 \| Time out slow logins \| Left queue \| #412 .* 1st in queue \| #415 .* 4th in queue \| #418 \| Drop the unused queue settings \| Queue \| web \| 1 in queue \| No pull requests of yours$/)
+  // In the detail its own view has, then those of the user that are not in the queue; each is there once.
+  assert.match(text, /^Mergify \| api \| 4 in queue \| #412 \| Evict cache entries by age \| You \| ~12m \| #414 .* 45 of 67 checks \| #416 .* 3 of 67 checks \| #415 .* You \| #409 \| Time out slow logins \| Left queue \| #418 \| Drop the unused queue settings \| Queue \| web \| Queue empty \| No pull requests of yours$/)
+  assert.equal(count(text, 'Evict cache entries by age'), 1)
+  assert.ok(buttons.some(({ label }) => label === 'Take #412 out of the merge queue'))
   assert.ok(buttons.some(({ label, press }) => label === 'Queue' && 'subject' in press && press.subject === 'acme/api#418'))
   assert.ok(draw({ ...fixtures.noRepository, watching: [] } as Snapshot).text.includes('None of your local repositories has a merge queue'))
+})
+
+test('below the repository on show, others with something in their queue are shown in detail; empty ones are not', () => {
+  const web = fixtures.watched('acme/web', { pause: { reason: 'Release freeze' }, line: [{ ...fixtures.place(1, 77, 'Redraw the header'), key: 'acme/web#77', batch: 'b-9', checks: { passed: 1, total: 4, failed: 0 } }] })
+  const snapshot = fixtures.connectedTo(fixtures.readyView, [web, fixtures.watched('acme/ops')])
+  assert.match(draw(snapshot).text, /1d ago \| web \| Paused \| 1 in queue \| Release freeze \| #77 \| Redraw the header \| mona \| 1 of 4 checks$/)
+  assert.ok(!draw(snapshot, { tab: 'tests' }).text.includes('Redraw the header'))
+  assert.match(draw({ ...fixtures.noQueue, watching: [web] } as Snapshot).text, /This repository has no merge queue.* Redraw the header/)
 })
 
 test('notes are shown with the repository, and in place of looking for one', () => {

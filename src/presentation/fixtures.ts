@@ -14,7 +14,7 @@ export function connecting(attempt: ConnectAttempt): Snapshot {
 }
 
 export function watched(name: string, over: Partial<WatchedSummary> = {}): WatchedSummary {
-  return { name, inLine: 0, pullRequests: [], ...over }
+  return { name, line: [], pause: null, pullRequests: [], ...over }
 }
 
 /** The connected snapshot that shows this repository. */
@@ -115,7 +115,7 @@ export const noQueue = connectedTo({ ...emptyView, name: 'acme/docs', pullReques
 /** None in focus: what is going on in all of them. */
 export const noRepository: Snapshot = {
   status: 'connected', notes: [], login: 'octo-dev',
-  watching: [watched('acme/api', { inLine: 4, pullRequests: [left409, ...queuedView.pullRequests].map((row) => ({ ...row, isFocused: false })) }), watched('acme/web', { inLine: 1 })],
+  watching: [watched('acme/api', { line: queuedView.line, pullRequests: [left409, ...queuedView.pullRequests].map((row) => ({ ...row, isFocused: false })) }), watched('acme/web')],
   settings: DEFAULT_SETTINGS, repository: 'none'
 }
 export const scanning: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: [], settings: DEFAULT_SETTINGS, repository: 'unknown' }
