@@ -133,6 +133,45 @@ test('a state.changed post replaces what is shown', async () => {
   await view.unmount()
 })
 
+test("a press's refusal and an unsaved token go when the connection changes", async () => {
+  const view = await notConnected({
+    'connection.saveToken': () => {
+      throw hostError('timeout')
+    }
+  })
+  await view.type({ type: 'Input' }, TOKEN)
+  await view.press({ text: 'Save' })
+  assert.ok(view.find({ type: 'Callout' }))
+  await view.post('state.changed', fixtures.empty)
+  assert.equal(view.find({ type: 'Callout' }), null)
+  await view.post('state.changed', fixtures.disconnected)
+  assert.equal(view.find({ type: 'Callout' }), null)
+  assert.equal(view.valueOf({ type: 'Input' }), '')
+  await view.unmount()
+})
+
+test('they stay while the connection does', async () => {
+  const view = await notConnected({ 'connection.saveToken': { ok: false, message: 'Mergify rejected this token.' } })
+  await view.type({ type: 'Input' }, TOKEN)
+  await view.press({ text: 'Save' })
+  await view.post('state.changed', fixtures.disconnected)
+  assert.ok(view.find({ type: 'Callout' }))
+  assert.equal(view.valueOf({ type: 'Input' }), TOKEN)
+  await view.unmount()
+})
+
+test('a changed connection learnt from state.get takes the refusal away too', async () => {
+  let answer: Snapshot = fixtures.failed
+  const view = await connected(fixtures.failed, { 'state.get': () => answer, 'queue.add': { ok: false, message: 'Mergify cannot queue this pull request.' } })
+  await view.press({ testId: 'queue:acme/api#418' })
+  assert.ok(view.find({ type: 'Callout', text: /cannot queue/ }))
+  answer = fixtures.disconnected
+  await view.post('state.changed', fixtures.failed)
+  assert.ok(view.find({ text: 'Save' }))
+  assert.equal(view.find({ type: 'Callout' }), null)
+  await view.unmount()
+})
+
 const connected = (snapshot: Snapshot, requests: MockRequests = {}) => mount(panel, { host: mockHost({ requests: { 'state.get': snapshot, ...requests } }) })
 
 type Sent = { name: string; input?: unknown; timeoutMs?: number }
@@ -207,7 +246,7 @@ test("a failed row shows Mergify's verdict beside Quarantine, and offers Fix onl
   await view.unmount()
 })
 
-test('Quarantine and Fix with agent send the row; Fix waits up to the host maximum', async () => {
+test('Quarantine and Fix with agent send the row', async () => {
   const host = mockHost({ requests: { 'state.get': fixtures.failed, 'test.quarantine': { ok: true }, 'fix.dispatch': { ok: true } } })
   const view = await mount(panel, { host })
   await view.press({ testId: 'quarantine:test:acme/api:test_login_timeout' })
@@ -215,8 +254,30 @@ test('Quarantine and Fix with agent send the row; Fix waits up to the host maxim
   const sent = sentBy(host)
   const fix = sent.find((call) => call.name === 'fix.dispatch')
   assert.deepEqual(sent.find((call) => call.name === 'test.quarantine')?.input, { repository: 'acme/api', testName: 'test_login_timeout' })
-  assert.deepEqual([fix?.input, fix?.timeoutMs], [{ kind: 'test', repository: 'acme/api', testName: 'test_login_timeout', testId: 't-1', projectId: 'p-api' }, 120_000])
+  assert.deepEqual(fix?.input, { kind: 'test', repository: 'acme/api', testName: 'test_login_timeout', testId: 't-1', projectId: 'p-api' })
   await view.unmount()
+})
+
+test('every press waits up to the host maximum for the worker', async () => {
+  const accepted = { ok: true } as const
+  const login = mockHost({ requests: { 'state.get': fixtures.disconnected, 'connection.useCli': accepted, 'connection.saveToken': accepted } })
+  const notConnectedView = await mount(panel, { host: login })
+  await notConnectedView.press({ text: 'Use Mergify CLI login' })
+  await notConnectedView.type({ type: 'Input' }, TOKEN)
+  await notConnectedView.press({ text: 'Save' })
+  await notConnectedView.unmount()
+  const work = mockHost({ requests: { 'state.get': fixtures.failed, 'queue.add': accepted, 'queue.remove': accepted, 'test.quarantine': accepted, 'fix.dispatch': accepted } })
+  const connectedView = await mount(panel, { host: work })
+  await connectedView.press({ testId: 'queue:acme/api#418' })
+  await connectedView.press({ testId: 'dequeue:acme/api#412' })
+  await connectedView.press({ testId: 'quarantine:test:acme/api:test_login_timeout' })
+  await connectedView.press({ testId: 'fix:test:acme/api:test_login_timeout' })
+  await connectedView.unmount()
+  const presses = [...sentBy(login), ...sentBy(work)].filter(({ name }) => name !== 'state.get')
+  assert.deepEqual(
+    presses.map(({ name, timeoutMs }) => [name, timeoutMs]),
+    ['connection.useCli', 'connection.saveToken', 'queue.add', 'queue.remove', 'test.quarantine', 'fix.dispatch'].map((name) => [name, 120_000])
+  )
 })
 
 test('Fix with agent on a check names its pull request and the check', async () => {

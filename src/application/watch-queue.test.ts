@@ -1021,3 +1021,32 @@ test('a repository named by a run that fails is read by the one a waiting caller
   await Promise.all([named, plain])
   assert.equal(queueReads(h), 3)
 })
+
+/** A run that names `repository` fails before it reads any queue, with nobody waiting for the next one. */
+async function failNaming(h: Harness, repository: typeof repo) {
+  const { local } = h.workspaces
+  h.workspaces.local = listingRefused
+  await h.watch.refresh({ repository })
+  h.workspaces.local = local
+}
+
+test('a repository named by a run that failed is read by the next plain one, once, and no other is', async () => {
+  const h = twoRepositories()
+  await h.watch.refresh()
+  await failNaming(h, web)
+  await failNaming(h, web)
+  assert.equal(queueReads(h), 2)
+  await h.watch.refresh()
+  assert.deepEqual(reposRead(h).slice(2), [web])
+  assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 0)
+  await h.watch.refresh()
+  assert.equal(queueReads(h), 3)
+})
+
+test('a repository named by a run that failed keeps its back-off', async () => {
+  const h = harness({ read: refuse('unavailable') })
+  await h.watch.refresh()
+  await failNaming(h, repo)
+  await h.watch.refresh()
+  assert.equal(queueReads(h), 1)
+})

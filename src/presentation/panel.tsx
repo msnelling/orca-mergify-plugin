@@ -10,6 +10,7 @@ import {
   ListItem,
   type OrcaNode,
   type PanelContext,
+  type PluginRequestOptions,
   plugin,
   Row,
   read,
@@ -25,31 +26,43 @@ import type { ActionResult, CheckRow, FixRequest, FixState, QueueRow, ReadyRow, 
 type Connected = Extract<Snapshot, { status: 'connected' }>
 
 const WORKER_UNREACHABLE = "Orca could not reach the plugin's worker."
-/** Starting an agent creates a workspace first, so it gets the longest wait Orca allows. */
-const DISPATCH_TIMEOUT_MS = 120_000
+/** The longest wait Orca allows: most presses end with a refresh, which runs `gh` for each workspace. */
+const PRESS_OPTIONS: PluginRequestOptions = { timeoutMs: 120_000 }
 
 /** What the worker last reported; null until it answers. */
 const snapshot = atom<Snapshot | null>(null)
 const loadFailed = atom(false)
-/** Held in memory only, and dropped once Mergify is connected. */
+/** Held in memory only, and dropped once the connection changes. */
 const tokenDraft = atom('')
 /** Why the last action was refused. */
 const notice = atom<string | null>(null)
 
+/** What a press left behind belongs to the connection it was made on, so it goes when that changes. */
+function show(next: Snapshot): void {
+  if (next.status !== read(snapshot)?.status) {
+    set(notice, null)
+    set(tokenDraft, '')
+  }
+  set(snapshot, next)
+}
+
 async function load(): Promise<void> {
   set(loadFailed, false)
   try {
-    set(snapshot, await plugin.request('state.get'))
+    show(await plugin.request('state.get'))
   } catch {
     set(loadFailed, true)
   }
 }
 
+/** A request to the worker, sent with the options it is given. */
+type Send = (options: PluginRequestOptions) => Promise<ActionResult>
+
 /** Every press goes through here, so a refusal or an unreachable worker is shown and never thrown. */
-async function act(run: () => Promise<ActionResult>): Promise<void> {
+async function act(send: Send): Promise<void> {
   set(notice, null)
   try {
-    const result = await run()
+    const result = await send(PRESS_OPTIONS)
     if (!result.ok) set(notice, result.message)
   } catch {
     set(notice, WORKER_UNREACHABLE)
@@ -57,25 +70,25 @@ async function act(run: () => Promise<ActionResult>): Promise<void> {
 }
 
 /** The connected screen arrives as a `state.changed` post. */
-function connect(request: () => Promise<ActionResult>): Promise<void> {
-  return act(async () => {
-    const result = await request()
+function connect(send: Send): Promise<void> {
+  return act(async (options) => {
+    const result = await send(options)
     if (result.ok) set(tokenDraft, '')
     return result
   })
 }
 
-const useCliLogin = () => connect(() => plugin.request('connection.useCli'))
-const saveToken = (token: string) => connect(() => plugin.request('connection.saveToken', { token }))
+const useCliLogin = () => connect((options) => plugin.request('connection.useCli', undefined, options))
+const saveToken = (token: string) => connect((options) => plugin.request('connection.saveToken', { token }, options))
 
-const queuePullRequest = (pullRequest: string) => act(() => plugin.request('queue.add', { pullRequest }))
-const dequeuePullRequest = (pullRequest: string) => act(() => plugin.request('queue.remove', { pullRequest }))
-const dismissDeparture = (pullRequest: string) => act(() => plugin.request('departure.dismiss', { pullRequest }))
-const selectBacklog = (repository: string) => act(() => plugin.request('backlog.select', { repository }))
-const quarantine = ({ repository, testName }: TestRow) => act(() => plugin.request('test.quarantine', { repository, testName }))
-const dispatchFix = (request: FixRequest) => act(() => plugin.request('fix.dispatch', request, { timeoutMs: DISPATCH_TIMEOUT_MS }))
-const openWorkspace = (workspaceId: string) => act(() => plugin.request('fix.open', { workspaceId }))
-const clearFix = (key: string) => act(() => plugin.request('fix.clear', { key }))
+const queuePullRequest = (pullRequest: string) => act((options) => plugin.request('queue.add', { pullRequest }, options))
+const dequeuePullRequest = (pullRequest: string) => act((options) => plugin.request('queue.remove', { pullRequest }, options))
+const dismissDeparture = (pullRequest: string) => act((options) => plugin.request('departure.dismiss', { pullRequest }, options))
+const selectBacklog = (repository: string) => act((options) => plugin.request('backlog.select', { repository }, options))
+const quarantine = ({ repository, testName }: TestRow) => act((options) => plugin.request('test.quarantine', { repository, testName }, options))
+const dispatchFix = (request: FixRequest) => act((options) => plugin.request('fix.dispatch', request, options))
+const openWorkspace = (workspaceId: string) => act((options) => plugin.request('fix.open', { workspaceId }, options))
+const clearFix = (key: string) => act((options) => plugin.request('fix.clear', { key }, options))
 
 /** Orca allows this only while the press is being handled, so it is called before anything else. */
 async function openPullRequest(url: string): Promise<void> {
@@ -96,7 +109,7 @@ function isSeenNow(next: Snapshot, ctx: PanelContext): boolean {
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on('state.changed', (next) => {
-      set(snapshot, next)
+      show(next)
       if (isSeenNow(next, ctx)) void load()
     })
   )

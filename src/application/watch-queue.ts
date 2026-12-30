@@ -44,7 +44,8 @@ export type QueueWatch = {
   restore(): Promise<void>
   /**
    * Never overlaps itself. A plain refresh reads only the repositories that are due, and `repository`
-   * unless it is backing off; a full one reads them all and forgets the lookups.
+   * unless it is backing off; a full one reads them all and forgets the lookups. After a failed run
+   * the next one still reads the repositories named for it.
    */
   refresh(options?: { full?: boolean; repository?: RepositoryRef }): Promise<void>
   state(): WatchState
@@ -135,8 +136,7 @@ function isDue(poll: Poll, named: boolean, now: number): boolean {
 }
 
 /** What one run has to do to answer both. */
-function combined(first: Demand | null, second: Demand): Demand {
-  if (first === null) return second
+function combined(first: Demand, second: Demand): Demand {
   return { full: first.full || second.full, repositories: new Set([...first.repositories, ...second.repositories]) }
 }
 
@@ -219,6 +219,8 @@ export function createQueueWatch(deps: {
   let flight: Promise<void> | null = null
   /** What the callers who arrived during a run ask of the run that follows it. */
   let waiting: Demand | null = null
+  /** By key, the repositories named for runs that have not completed since. */
+  let owed: Demand['repositories'] = new Set()
 
   function publish(next: WatchState): void {
     current = next
@@ -488,10 +490,12 @@ export function createQueueWatch(deps: {
     try {
       let next: Demand | null = first
       do {
-        const asked: Demand = next
+        const asked: Demand = combined({ full: false, repositories: owed }, next)
         outcome = await attempt(asked)
-        // The next run also answers whoever asked for the failed one, so it reads no less.
-        next = waiting && (outcome.kind === 'failed' ? combined(asked, waiting) : waiting)
+        const failed = outcome.kind === 'failed'
+        owed = failed ? asked.repositories : new Set()
+        // The next run also answers whoever asked for the failed one, so it is no less full.
+        next = waiting && { ...waiting, full: waiting.full || (failed && asked.full) }
         waiting = null
       } while (next && outcome.kind !== 'credential-rejected')
     } finally {
@@ -514,7 +518,7 @@ export function createQueueWatch(deps: {
       const repository = options?.repository
       const demand: Demand = { full: options?.full ?? false, repositories: new Set(repository ? [repositoryKey(repository)] : []) }
       if (flight) {
-        waiting = combined(waiting, demand)
+        waiting = waiting ? combined(waiting, demand) : demand
         return flight
       }
       flight = fly(demand)

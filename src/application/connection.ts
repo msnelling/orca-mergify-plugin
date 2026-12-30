@@ -26,10 +26,14 @@ export function createConnection(deps: {
 }): Connection {
   const { credentials, verifier, importer, store, refresh } = deps
 
-  /** What was tracked belongs to the account that was connected, so it never outlives a change of token. Answers whether it is gone. */
-  async function reset(): Promise<boolean> {
+  /** What was tracked belongs to the account that was connected, so it never outlives a change of token. */
+  async function reset(): Promise<void> {
+    await store.update(() => EMPTY_TRACKING)
+  }
+
+  async function canReadTracking(): Promise<boolean> {
     try {
-      await store.update(() => EMPTY_TRACKING)
+      await store.load()
       return true
     } catch {
       return false
@@ -41,16 +45,13 @@ export function createConnection(deps: {
     if (!USER_TOKEN.test(token)) return refuse('invalid-token')
     const verified = await verifier.verify(token)
     if (!verified.ok) return verified
+    // Before anything changes: the new token must never run over another account's state, and what has been read once can be reset.
+    if (!(await canReadTracking())) return refuse('host-unavailable')
     const stored = await credentials.store(token)
     if (!stored.ok) return stored
-    if (await reset()) {
-      await refresh()
-      return ok(undefined)
-    }
-    // The new token must not run over another account's state. A refresh shows that neither account is connected.
-    const cleared = await credentials.clear()
-    if (cleared.ok) await refresh()
-    return refuse('host-unavailable')
+    await reset()
+    await refresh()
+    return ok(undefined)
   }
 
   return {
@@ -64,7 +65,7 @@ export function createConnection(deps: {
       const cleared = await credentials.clear()
       if (!cleared.ok) return cleared
       // Without a token nothing tracked is shown, and connecting resets again, so a failed reset can wait.
-      await reset()
+      await reset().catch(() => {})
       await refresh()
       return ok(undefined)
     }

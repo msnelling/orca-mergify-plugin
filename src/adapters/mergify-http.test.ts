@@ -376,6 +376,21 @@ test('a long list of names goes out in several requests of bounded length, merge
   assert.deepEqual(c.fetch.calls.flatMap(({ url }) => askedNames(url)), longNames)
 })
 
+test('the length that is bounded is the one sent, in which an apostrophe takes three characters', async () => {
+  const c = client([['GET', SEARCH, testPage([])]])
+  const names = Array.from({ length: 50 }, (_, index) => `test_${index}`.padEnd(300, "'"))
+  await c.api.verdicts(repo, names)
+  const sent = c.fetch.calls.map(({ url }) => new URL(url).href)
+  assert.deepEqual(sent.filter((href) => href.length > 6000), [])
+  assert.deepEqual(sent.flatMap(askedNames), names)
+})
+
+test('a name that is not well-formed Unicode is asked for with a replacement character', async () => {
+  const c = client([['GET', SEARCH, testPage([])]])
+  assert.deepEqual(await c.api.verdicts(repo, ['test_\ud800_login']), ok([]))
+  assert.deepEqual(c.fetch.calls.flatMap(({ url }) => askedNames(url)), ['test_\ufffd_login'])
+})
+
 test('one refused batch of names refuses all the verdicts', async () => {
   const c = client([
     batchStartingWith(longName(0), testPage([testRow('t-1')])),

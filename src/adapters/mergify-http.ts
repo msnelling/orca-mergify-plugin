@@ -1,3 +1,4 @@
+/// <reference lib="es2024.string" />
 import {
   BACKLOG_LIMIT,
   type MergeQueue,
@@ -259,9 +260,12 @@ function parseRetryAfter(header: string | null): number | undefined {
   return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now())
 }
 
+/** Encodes a query value as `fetch` sends it, so that its length can be measured. Unlike `encodeURIComponent`, never throws. */
+const encodeQueryValue = (value: string) => encodeURIComponent(value.toWellFormed()).replaceAll("'", '%27')
+
 function queryString(query: Record<string, string | readonly string[]>): string {
   const pairs = Object.entries(query).flatMap(([name, value]) =>
-    [value].flat().map((one) => `${name}=${encodeURIComponent(one)}`)
+    [value].flat().map((one) => `${name}=${encodeQueryValue(one)}`)
   )
   return pairs.length === 0 ? '' : `?${pairs.join('&')}`
 }
