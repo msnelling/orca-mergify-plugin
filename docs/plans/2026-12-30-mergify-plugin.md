@@ -134,7 +134,7 @@ export type RefusalCode =
   | 'not-queued' | 'pull-request-not-found' | 'command-restricted' | 'write-role-required' | 'configuration-invalid'
   | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked' | 'already-quarantined' | 'ambiguous-test-name'
   | 'rate-limited' | 'unavailable' | 'unexpected-response' | 'no-pull-request' | 'no-workspace' | 'no-project'
-  | 'no-default-branch' | 'duplicate-dispatch' | 'setup-failed' | 'brief-too-long' | 'unknown'
+  | 'no-default-branch' | 'duplicate-dispatch' | 'setup-failed' | 'brief-too-long' | 'host-unavailable' | 'unknown'
 export type Refusal = { code: RefusalCode; detail: string | null; retryAfterMs?: number }
 export type Result<T> = { ok: true; value: T } | { ok: false; refusal: Refusal }
 export function ok<T>(value: T): Result<T>
@@ -153,6 +153,7 @@ export type Notice =
   | { kind: 'merged'; pullRequest: PullRequestRef; branch: string }
   | { kind: 'left'; pullRequest: PullRequestRef; branch: string; reason: string | null }
   | { kind: 'command'; command: 'queue' | 'dequeue'; result: Result<PullRequestRef> }
+  | { kind: 'disconnect-refused'; refusal: Refusal }
 export type PollIntervals = { activeMs: number; idleMs: number }
 
 export interface MergeQueue {
@@ -176,26 +177,27 @@ export interface PullRequestLocator {
   forget(): void
 }
 export interface Workspaces {
-  local(): Promise<LocalWorkspace[]>
-  projects(): Promise<LocalProject[]>
-  focused(): Promise<LocalWorkspace | null>
+  // Refused with 'host-unavailable' when Orca does not answer: never an empty list, which means there are none.
+  local(): Promise<Result<LocalWorkspace[]>>
+  projects(): Promise<Result<LocalProject[]>>
+  focused(): Promise<Result<LocalWorkspace | null>>
   open(workspaceId: string): Promise<Result<void>>
   subscribe(listener: () => void): () => void
 }
 export interface FixAgentLauncher { launch(request: { projectId: string; name: string; baseBranch: string; agent: string; brief: string }): Promise<Result<LaunchedFix>> }
 export interface TrackingStore {
   load(): Promise<TrackingState>
-  /** The only way to write. Changes run one at a time, each on the state the previous one left; returns what is now stored. A change that returns the state it was given writes nothing. */
+  /** The only way to write. Changes run one at a time, each on the state the previous one left; returns what is now stored. A change that returns the state it was given writes nothing. Like load, rejects when the stored state cannot be read. */
   update(change: (latest: TrackingState) => TrackingState): Promise<TrackingState>
 }
-export interface Credentials { token(): Promise<string | null>; store(token: string): Promise<Result<void>>; clear(): Promise<void> }
+export interface Credentials { token(): Promise<string | null>; store(token: string): Promise<Result<void>>; clear(): Promise<Result<void>> }
 export interface Notifier { notify(notice: Notice): Promise<void> }
 export interface Clock { now(): number }
 export type StatusBarModel = { text: string; tone: 'neutral' | 'danger'; tooltip: string }
 export interface StatusBar { show(model: StatusBarModel): Promise<void> }
 
 // src/application/connection.ts
-export type Connection = { isConnected(): Promise<boolean>; connectWithToken(token: string): Promise<Result<void>>; connectWithCli(): Promise<Result<void>>; disconnect(): Promise<void> }
+export type Connection = { isConnected(): Promise<boolean>; connectWithToken(token: string): Promise<Result<void>>; connectWithCli(): Promise<Result<void>>; disconnect(): Promise<Result<void>> }
 export function createConnection(deps: { credentials: Credentials; verifier: TokenVerifier; importer: TokenImporter; store: TrackingStore; refresh: () => Promise<void> }): Connection
 
 // src/application/watch-queue.ts
@@ -204,7 +206,7 @@ export type WatchedRepository = { ref: RepositoryRef; defaultBranch: string; pro
 export type WatchState = { connected: boolean; repositories: WatchedRepository[]; tracking: TrackingState; refreshedAt: number | null; problems: Refusal[] }
 export type QueueWatch = {
   restore(): Promise<void>                       // credentials + stored tracking, no network, no CLI
-  refresh(options?: { full?: boolean }): Promise<void>
+  refresh(options?: { full?: boolean; repository?: RepositoryRef }): Promise<void>   // repository: read its queue now unless it is backing off
   state(): WatchState
   markSeen(): Promise<void>
   dismiss(key: string): Promise<void>
@@ -216,12 +218,12 @@ export function createQueueWatch(deps: { credentials: Credentials; mergeQueue: M
 
 // src/application/queue-pull-request.ts
 export type QueueActions = { queue(key: string): Promise<Result<void>>; dequeue(key: string): Promise<Result<void>>; queueFocused(): Promise<void>; dequeueFocused(): Promise<void> }
-export function createQueueActions(deps: { mergeQueue: MergeQueue; workspaces: Workspaces; store: TrackingStore; notifier: Notifier; clock: Clock; refresh: () => Promise<void> }): QueueActions
+export function createQueueActions(deps: { mergeQueue: MergeQueue; workspaces: Workspaces; store: TrackingStore; notifier: Notifier; clock: Clock; refresh: (repository: RepositoryRef) => Promise<void> }): QueueActions
 
 // src/application/test-backlog.ts
 export type BacklogView = { repository: RepositoryRef; availability: TestAvailability; tests: TestVerdict[]; truncated: boolean; problem: Refusal | null }
 export type TestBacklog = { select(repository: RepositoryRef): Promise<void>; current(): BacklogView | null; quarantine(repository: RepositoryRef, testName: string): Promise<Result<void>>; reset(): void }
-export function createTestBacklog(deps: { testHealth: TestHealth; store: TrackingStore; refresh: () => Promise<void> }): TestBacklog
+export function createTestBacklog(deps: { testHealth: TestHealth; store: TrackingStore; refresh: (repository: RepositoryRef) => Promise<void> }): TestBacklog
 
 // src/application/dispatch-fix.ts
 export type FixDispatcher = { dispatch(target: FixTarget, projectId: string | null): Promise<Result<FixDispatch>>; clear(key: string): Promise<void> }
@@ -1703,8 +1705,164 @@ git add src/adapters/orca/tracking-store.ts src/adapters/orca/tracking-store.tes
 git commit -m "feat(adapters): persist tracking state in plugin storage"
 ```
 
+### Task 19a: A host that does not answer is a failure, not an empty list
+**Risk:** high
+
+Approved change to a shared contract. A failed `workspace.list` came back as `[]`, so one hiccup in a refresh read as "every workspace was removed": it ended every fix dispatch (allowing a second agent at the same target) and dropped every queued row. **Tasks 7–12 and 20's code is already on the branch**; this task changes it as it stands.
+
+**Files:**
+- Modify: `src/application/ports.ts`, `src/application/fakes.ts`, `src/application/watch-harness.ts`, `src/application/watch-queue.ts`, `src/application/queue-pull-request.ts`, `src/application/dispatch-fix.ts`, `src/adapters/orca/workspaces.ts`
+- Test: the test file beside each changed module
+
+**Interfaces:**
+- Produces: `Workspaces.local`, `projects` and `focused` answer a `Result` (Shared Contracts); the refusal code `host-unavailable`; a failed run that saves nothing and is retried later, not every second.
+
+**Rules.**
+- A refresh whose workspace or project listing is refused stops there: no lookup, no Mergify call, nothing saved, no notice. It publishes the state it already had with that refusal in `problems`, provided the token is still the one it started with, and it resolves.
+- A run that throws likewise saves nothing further, publishes the state it had with the `unknown` refusal, and rejects.
+- Both count as failed runs. After `n` failed runs in a row `nextDelayMs()` is at least what is left of `pollDelayMs({ baseMs: activeMs, failures: n })` since the last one; a run that completes resets the count. An explicit `refresh()` still runs at once.
+- A caller who asked during a run gets the run that follows even when the first one failed; the flight rejects only when its last run did.
+- `queueFocused`/`dequeueFocused` and `dispatch` relay the refusal instead of answering `no-workspace` or `no-project`.
+
+- [ ] **Step 1: Write the failing tests.** `harness` gains `localRefusal` and `projectsRefusal`.
+
+```ts
+for (const over of [{ localRefusal: 'host-unavailable' }, { projectsRefusal: 'host-unavailable' }] as const)
+  test(`a refused listing (${Object.keys(over)[0]}) changes nothing that is stored and says why`, async () => {
+    const before = { ...stored409LeftAnd412Queued, dispatches: [dispatchLogin] }
+    const h = harness({ tracking: before, ...over }); await h.watch.restore(); await h.watch.refresh()
+    assert.deepEqual(h.store.current(), before); assert.deepEqual(h.watch.state().tracking, before); assert.equal(h.watch.state().connected, true)
+    assert.deepEqual(h.watch.state().problems, [{ code: 'host-unavailable', detail: null }]); assert.deepEqual([h.mergeQueue.calls.length, h.notifier.notices.length], [0, 0])
+  })
+test('failed runs back off and a completed one resets them', async () => {
+  /* localRefusal: after 1 failed run nextDelayMs is 60_000, after 2 it is 120_000; advancing the clock 20_000 takes 20_000 off; once local answers again, nextDelayMs is the repository's own delay */
+})
+test('a run that throws backs off too, keeps the state it had, and rejects', async () => { /* mergeQueue.read throws → rejects; problems [unknown]; nextDelayMs 60_000 */ })
+test('a caller waiting on a run that fails still gets the next one', async () => {
+  /* hold the first read; call refresh({ full: true }) meanwhile; make the held read throw, then answer → both promises resolve, and the queue was read twice */
+})
+test('the focused commands and a dispatch relay a host that does not answer', async () => { /* notice result refuse('host-unavailable'); dispatch → refuse('host-unavailable'), nothing launched */ })
+// workspaces adapter
+test('a host that does not answer is a refusal; a truncated list is logged once', async () => { /* local, projects and focused each → refuse('host-unavailable'); focused also when only readContext fails */ })
+```
+
+Write the sketched bodies out in full. In the workspaces adapter test, the lists now arrive in `ok(…)`.
+
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions (change the port and the fakes first, so that nothing fails for a missing name).
+- [ ] **Step 3: Implement** the rules above. A failure is never turned into an empty value on the way.
+- [ ] **Step 4: Run the gate.**
+- [ ] **Step 5: Commit** the files above with `fix: treat a host that does not answer as a failure`.
+
+### Task 19b: The tracking store and the token — failures are reported, not deferred
+**Risk:** high
+
+`createTrackingStore` keeps every change made while storage cannot be read, without limit, and replays them later. Now that a refresh can fail and be retried (Task 19a), the store has no need to.
+
+**Files:**
+- Modify: `src/application/ports.ts`, `src/application/fakes.ts`, `src/application/connection.ts`, `src/application/watch-queue.ts`, `src/adapters/orca/tracking-store.ts`, `src/adapters/orca/credentials.ts`
+- Test: the test file beside each changed module
+
+**Interfaces:**
+- Produces: `load` and `update` reject while the stored state cannot be read; `Credentials.clear` and `Connection.disconnect` answer a `Result`; the `disconnect-refused` notice kind (type only; presented in Task 23, sent in Task 27).
+
+**Rules.**
+- While the key cannot be read, `load` and `update` reject with a plain `Error('tracking state could not be read')` and change nothing; the next call reads again. Remove the deferral. A failed **write** still keeps the new state in memory, as now.
+- `restore()` never rejects: when the state cannot be read it reports connected with nothing tracked, and the next refresh loads it.
+- `clear` answers `refuse('secrets-unavailable')` when Orca cannot delete the secret. `disconnect` then stops and relays it: the token is still stored, so nothing else is reset.
+- Once the token is cleared, a failed reset does not stop `disconnect`: with no token nothing is shown, and connecting resets again before it uses anything.
+- When the reset fails while **connecting**, the new token is cleared again and the answer is `refuse('host-unavailable')`, so one account's token never runs over another's tracked state.
+
+- [ ] **Step 1: Write the failing tests**, one per rule. In `tracking-store.test.ts` replace the three tests that pin the deferral ('an unavailable host loads the empty state and a failed write does not throw', 'an update whose read fails keeps what was stored', 'changes made while storage cannot be read are all applied, in order, once it can') with: a failed read rejects both calls and leaves storage untouched; the call after a failed read reads again and succeeds; a failed write does not reject and later loads return the new state.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run the gate.**
+- [ ] **Step 5: Commit** the files above with `fix: report unreadable tracking state and an undeleted token`.
+
+### Task 19c: A queued pull request stays tracked until it settles
+**Risk:** high
+
+Approved change to the design's tracking rule. A row was dropped as soon as its branch was no longer checked out, so requeueing from a workspace that had moved on, or switching branch while queued, lost the pull request and its outcome. This supersedes Task 7's drop rule for `requested` and `queued` rows.
+
+**Files:**
+- Modify: `src/application/watch-queue.ts`, `src/application/watch-harness.ts`
+- Test: `src/application/watch-queue.test.ts`
+
+**Rules.**
+- A row whose standing is `requested`, `queued` or `left` is kept whatever became of its workspace. `not-queued` and `merged` rows follow the existing rule.
+- A repository is covered while a `requested` or `queued` row belongs to it, even when no project or workspace of it is left: `{ defaultBranch: '', projectIds: [] }`. Otherwise its queue would never be read and the row never settle.
+- When a queued row is missing from the reading with no departure event, its fresh lookup uses its own workspace's path if that workspace still exists, else the path of any local project or workspace of the same repository. An answer for another pull request number is not its state. When there is nowhere to ask, or no pull request of that number answers, its last known state decides, so the row settles as `left` with no reason and does not stay queued for ever. A **refused** lookup still keeps the standing.
+
+- [ ] **Step 1: Write the failing tests.** Change 'a pull request whose workspace is gone is dropped unless its row is a left row' to expect both #412 (left) and #415 (queued, in the reading) to be kept and a `not-queued` row to be dropped. Add:
+
+```ts
+test('a requeued pull request whose workspace moved to another branch is tracked until it merges, and that is notified', async () => { /* #409 requested, ws409 on 'fix/other'; refresh with it in the reading → queued; then a merged leave event → merged and one notice; the refresh after that drops the row */ })
+test('the queue of a repository with a queued row is read even when none of its projects or workspaces is left', async () => { /* workspaces [], projects [] → one read; repositories has acme/api with no projects and an empty default branch */ })
+test('a queued row that vanished without an event is looked up from another checkout of its repository', async () => { /* workspace gone, project left; freshState merged → merged, and the lookup used /work/api */ })
+test('with nowhere to ask, or another number under its branch, it settles as left without a reason', async () => {})
+test('a refused lookup keeps it queued', async () => {})
+```
+
+Write the bodies out in full.
+
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run the gate.**
+- [ ] **Step 5: Commit** the files above with `feat(application): track a queued pull request until it settles`.
+
+### Task 19d: Refresh one repository after an action
+**Risk:** normal
+
+A repository's next read was fixed at its last one, so after Queue on an idle repository a plain refresh read nothing for up to five minutes. Using a full refresh instead would drop the lookup cache and ignore a rate limit on every press.
+
+**Files:**
+- Modify: `src/application/watch-queue.ts`, `src/application/queue-pull-request.ts`, `src/application/test-backlog.ts`
+- Test: the test file beside each
+
+**Rules.**
+- `refresh({ repository })` reads that repository's queue now when its status is `ok`; one that is `failing` keeps its backoff, and one marked `no-queue` or `inaccessible` stays marked. Other repositories are read only when due, and the lookup cache is kept.
+- Callers who arrive during a run are served by the one run that follows: `full` if any asked for it, and every repository any of them named.
+- Queue, dequeue, quarantine and a backlog load that ended a dispatch pass the repository they acted on.
+
+- [ ] **Step 1: Write the failing tests**, one per rule, plus: after `queue` on an idle repository, `nextDelayMs()` is the active interval; two named repositories asked for during one run are both read by the next.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run the gate.**
+- [ ] **Step 5: Commit** the files above with `fix(application): read a repository's queue right after acting on it`.
+
+### Task 19e: The backlog forgets everything on reset
+**Risk:** normal
+
+**Files:**
+- Modify: `src/application/test-backlog.ts`
+- Test: `src/application/test-backlog.test.ts`
+
+A `quarantine-not-in-plan` answer asked for before `reset()` and arriving after it marks the repository again, so the next account sees the last one's plan note.
+
+- [ ] **Step 1: Write the failing tests:** for `select` and for `quarantine`, hold the answer, call `reset()`, release `refuse('quarantine-not-in-plan')`, then `select` the same repository again → `backlog` is asked and its tests are shown.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
+- [ ] **Step 3: Implement** with a count of resets, taken before each call and compared before marking; `turn` also advances on every load, so it cannot serve.
+- [ ] **Step 4: Run the gate.**
+- [ ] **Step 5: Commit** the files above with `fix(application): drop plan answers that arrive after a reset`.
+
+### Task 19f: Verdicts are searched in batches
+**Risk:** normal
+
+**Files:**
+- Modify: `src/adapters/mergify-http.ts`
+- Test: `src/adapters/mergify-http.test.ts`
+
+`verdicts` puts every name in one query string; 50 names of 300 characters pass 15 KB, which a server or proxy may refuse.
+
+- [ ] **Step 1: Write the failing tests:** 50 names of 300 characters go out in several requests, each URL at most 6,000 characters, every name asked for exactly once, and the verdicts merged as one answer; one refused batch refuses the whole; a single name longer than the limit still goes out, alone; a few short names are one request.
+- [ ] **Step 2: Run `bun run test`** — Expected: FAIL on these assertions.
+- [ ] **Step 3: Implement** by splitting the names on their encoded length and merging all pages through the existing `toVerdicts`; keep the answer all or nothing.
+- [ ] **Step 4: Run the gate.**
+- [ ] **Step 5: Commit** the files above with `fix(adapters): keep verdict searches within a safe URL length`.
+
 ### Task 20: Orca adapter — workspaces
 **Risk:** normal
+
+**Already on the branch** as commit `cd2cf18`, changed by Task 19a to answer results. Verify that the tests below exist and the gate passes; change nothing that already meets them.
 
 **Files:**
 - Create: `src/adapters/orca/workspaces.ts`
@@ -1714,30 +1872,30 @@ git commit -m "feat(adapters): persist tracking state in plugin storage"
 - Consumes: `Workspaces`, `LocalWorkspace`, `LocalProject`; `mountOrca` (pass `events: ['workspace.created', 'workspace.removed', 'workspace.changed']` through to `mountWorker`).
 - Produces: `createWorkspaces`. This is the only file that knows workspace events carry two ids.
 
-- [ ] **Step 1: Write the failing tests.** `list = { workspaces: [row('identity:ws-412', 'local', 'fix/cache-eviction'), row('identity:ws-418', null, 'chore/bump-deps'), row('identity:ws-ssh', 'ssh:build-box', 'feat/x'), row('identity:ws-rt', 'runtime:pair', 'feat/y')], truncated: false }`.
+- [ ] **Step 1: Write the failing tests.** `list = { workspaces: [row('identity:ws-412', 'local', 'fix/cache-eviction'), row('identity:ws-418', null, 'chore/bump-deps'), row('identity:ws-ssh', 'ssh:build-box', 'feat/x'), row('identity:ws-rt', 'runtime:pair', 'feat/y')], truncated: false }`; `ids(w)` is the ids `w.local()` lists.
 
 ```ts
 test('only workspaces on this machine are listed, mapped field by field', async () => {
   const m = await mountOrca({ results: { 'workspace.list': list } })
-  assert.deepEqual(await createWorkspaces(m.orca).local(), [
+  assert.deepEqual(await createWorkspaces(m.orca).local(), ok([
     { id: 'identity:ws-412', projectId: 'p-api', name: 'api-cache', path: '/work/api-cache', branch: 'fix/cache-eviction' },
-    { id: 'identity:ws-418', projectId: 'p-api', name: 'api-deps', path: '/work/api-deps', branch: 'chore/bump-deps' }])
+    { id: 'identity:ws-418', projectId: 'p-api', name: 'api-deps', path: '/work/api-deps', branch: 'chore/bump-deps' }]))
 })
 test('only local git projects are listed', async () => {
   const m = await mountOrca({ results: { 'project.list': { projects: [{ id: 'p-api', name: 'api', kind: 'git', hostId: 'local', path: '/work/api' }, { id: 'p-notes', name: 'notes', kind: 'folder', hostId: 'local', path: '/work/notes' }, { id: 'p-far', name: 'far', kind: 'git', hostId: 'ssh:build-box', path: '/srv/far' }], truncated: false } } })
-  assert.deepEqual(await createWorkspaces(m.orca).projects(), [{ id: 'p-api', name: 'api', path: '/work/api' }])
+  assert.deepEqual(await createWorkspaces(m.orca).projects(), ok([{ id: 'p-api', name: 'api', path: '/work/api' }]))
 })
 test('the focused workspace is joined to its list row; a remote or unknown one is null', async () => {
-  const at = async (context: unknown) => createWorkspaces((await mountOrca({ results: { 'workspace.list': list, 'workspace.readContext': context } })).orca).focused()
+  const at = async (context: unknown) => createWorkspaces((await mountOrca({ results: { 'workspace.list': list, 'workspace.readContext': context } })).orca).focused().then((r) => (r.ok ? r.value : assert.fail('refused')))
   assert.equal((await at({ workspaceId: 'identity:ws-418', branch: 'chore/bump-deps', displayName: 'api-deps', terminals: [] }))?.path, '/work/api-deps')
   for (const context of [null, { branch: 'x', displayName: 'x', terminals: [] }, { workspaceId: 'identity:ws-ssh', branch: 'feat/x', displayName: 'x', terminals: [] }]) assert.equal(await at(context), null)
 })
 test('a removed event hides the workspace by its list id, never by its raw id, until the list agrees', async () => {
   const m = await mountOrca({ results: { 'workspace.list': list } }); const w = createWorkspaces(m.orca); w.subscribe(() => {})
   await m.worker.emit('workspace.removed', { workspaceId: 'raw-ws-412', workspaceListId: 'identity:ws-412', kind: 'worktree', path: '/work/api-cache' })
-  assert.deepEqual((await w.local()).map((x) => x.id), ['identity:ws-418'])
+  assert.deepEqual(await ids(w), ['identity:ws-418'])
   await m.worker.emit('workspace.removed', { workspaceId: 'identity:ws-418', kind: 'worktree', path: '/work/elsewhere' })   // a raw id that happens to equal a list id
-  assert.deepEqual((await w.local()).map((x) => x.id), ['identity:ws-418'])
+  assert.deepEqual(await ids(w), ['identity:ws-418'])
 })
 test('subscribers hear created and removed, and changed only when the focused branch differs from the listed one', async () => {
   const m = await mountOrca({ results: { 'workspace.list': list } }); const w = createWorkspaces(m.orca); let heard = 0; const stop = w.subscribe(() => heard++); await w.local()
@@ -1747,9 +1905,9 @@ test('subscribers hear created and removed, and changed only when the focused br
   await m.worker.emit('workspace.changed', { context: null }); assert.equal(heard, 2)
   stop(); await m.worker.emit('workspace.removed', { workspaceId: 'raw-ws-412', workspaceListId: 'identity:ws-412', kind: 'worktree', path: '/work/api-cache' }); assert.equal(heard, 2)
 })
-test('an unavailable host lists nothing instead of throwing; a truncated list is logged once', async () => {
+test('a host that does not answer is a refusal; a truncated list is logged once', async () => {
   const down = await mountOrca({}); const w = createWorkspaces(down.orca)        // the mock answers workspace.list with unavailable by default
-  assert.deepEqual([await w.local(), await w.projects(), await w.focused()], [[], [], null])
+  for (const answer of [await w.local(), await w.projects(), await w.focused()]) assert.deepEqual(answer, refuse('host-unavailable'))
   const big = await mountOrca({ results: { 'workspace.list': { ...list, truncated: true } } }); const b = createWorkspaces(big.orca); await b.local(); await b.local()
   assert.deepEqual(big.worker.logs, ['workspace.list was truncated at 500 rows; some workspaces are not watched'])
 })
@@ -1926,6 +2084,10 @@ test('unseen departures are counted; repository and CLI problems become notes, e
   assert.equal(s.unseenDepartures, 1)
   assert.deepEqual(s.notes, ['acme/web has no Mergify queue.', 'acme/ops is not accessible with this token.', 'Mergify is not answering for acme/api; retrying.', 'The gh CLI was not found, so pull requests cannot be matched to workspaces.'])
 })
+test('a host that does not answer is a note, and what is held stays on show', () => {
+  const s = present({ watch: state({ rows: [left409], problems: [{ code: 'host-unavailable', detail: null }] }), backlog: null, now }) as any
+  assert.deepEqual([s.notes, s.queue.length], [['Orca is not answering; retrying.'], 1])
+})
 test('the tests section offers every covered repository and shows the selected backlog', () => {
   const s = present({ watch: state({}), backlog: { repository: repo, availability: 'available', tests: [flakyLogin, brokenInvoice], truncated: true, problem: null }, now }) as any
   assert.deepEqual([s.tests.repositories, s.tests.selected, s.tests.note], [['acme/api'], 'acme/api', 'Showing the first 200 tests.'])
@@ -1955,6 +2117,7 @@ test('notices', () => {
   assert.deepEqual(presentNotice({ kind: 'command', command: 'queue', result: ok(ref418) }), { title: 'Queue requested for #418' })
   assert.deepEqual(presentNotice({ kind: 'command', command: 'dequeue', result: ok(ref418) }), { title: 'Dequeued #418' })
   assert.deepEqual(presentNotice({ kind: 'command', command: 'queue', result: refuse('no-workspace') }), { title: 'Could not queue', body: 'No workspace is focused.' })
+  assert.deepEqual(presentNotice({ kind: 'disconnect-refused', refusal: { code: 'secrets-unavailable', detail: null } }), { title: 'Could not disconnect', body: describeRefusal({ code: 'secrets-unavailable', detail: null }) })
 })
 test('every refusal code has its own sentence, and Mergify\'s detail follows when there is one', () => {
   const codes: RefusalCode[] = [/* every member of RefusalCode */]
@@ -2215,6 +2378,14 @@ test('the Refresh command forces a full refresh; Disconnect clears the token and
   const b = await boot(); await b.settle(); const before = b.exec.calls.length; await b.worker.command('refresh'); assert.ok(b.exec.calls.length > before)
   await b.worker.command('disconnect'); assert.deepEqual(b.host.data().secrets, {}); assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected' }); await b.worker.deactivate()
 })
+test('Disconnect that cannot delete the token says so and stays connected', async () => {
+  const b = await boot({ results: { 'secrets.delete': () => { throw hostError('unavailable') } } }); await b.settle(); assert.equal(await b.worker.command('disconnect'), undefined)
+  assert.equal((b.host.callsOf('notifications.show').at(-1) as any).title, 'Could not disconnect'); assert.equal((await b.worker.request('state.get')).status, 'connected'); await b.worker.deactivate()
+})
+test('a tick that fails is rescheduled with a backoff, and what was tracked survives it', async () => {
+  const b = await boot({ storage: { tracking: stored409Left }, results: { 'workspace.list': () => { throw hostError('unavailable') } } }); await b.settle()
+  assert.equal(b.clock.scheduled.at(-1)!.delayMs, 60_000); assert.deepEqual(b.host.data().storage, { tracking: stored409Left }); await b.worker.deactivate()
+})
 test('panel requests reach their use cases and answer with a typed result', async () => {
   const b = await boot(); await b.settle()
   assert.deepEqual(await b.worker.request('queue.add', { pullRequest: 'acme/api#418' }), { ok: true })
@@ -2257,7 +2428,7 @@ test('an unexpected throw inside a handler becomes a typed refusal and a log lin
 
 - [ ] **Step 4: Add `commands` and `statusBarItems` to `orca-plugin.json`** exactly as the manifest test states.
 
-- [ ] **Step 5: Rewrite `src/worker.ts`.** `wire` only constructs and connects; every decision lives in a use case, an adapter or the presenter. In order: build adapters (`createMergifyClient({ fetch: edge.fetch, token: () => credentials.token() })`, `createLocalCli({ execFile: edge.execFile })`, the Orca adapters, `createNotifier(orca, presentNotice)`); build `watch` with `intervals: async () => (await settings.read()).intervals` and `credentialRejected: () => connection.disconnect()`; build `connection`, `actions`, `backlog`, `dispatcher` with `refresh: () => watch.refresh({ full: true })` (and `agent: async () => (await settings.read()).agent`); `connection.disconnect` is followed by `backlog.reset()`; `watch.subscribe` posts `state.changed` and shows the status bar from one `PresenterInput`; register the twelve `orca.panels.handle` handlers, each through one `answer(run)` wrapper that returns `toActionResult(result)` and turns an unexpected throw into the `unknown` refusal plus `orca.log(error.name)`; `state.get` awaits the `restore()` promise, calls `watch.markSeen()`, and returns `present(…)`; repository and pull-request keys from the panel are parsed with `parseRepositoryKey`/tracked-row lookup and refused when unknown; register the four commands (each returns `undefined`); `workspaces.subscribe(() => void watch.refresh({ full: true }))`; start `restore()` then one `watch.refresh()`; run the timer loop with `edge.clock.schedule(tick, watch.nextDelayMs())`, rescheduling after every tick. `deactivate` cancels the pending timer and the subscriptions. The default `activate` calls `wire` with `globalThis.fetch`, `nodeExecFile` and a clock over `Date.now`/`setTimeout`. Registration is synchronous: nothing in `wire` is awaited before the handlers are registered.
+- [ ] **Step 5: Rewrite `src/worker.ts`.** `wire` only constructs and connects; every decision lives in a use case, an adapter or the presenter. In order: build adapters (`createMergifyClient({ fetch: edge.fetch, token: () => credentials.token() })`, `createLocalCli({ execFile: edge.execFile })`, the Orca adapters, `createNotifier(orca, presentNotice)`); build `watch` with `intervals: async () => (await settings.read()).intervals` and `credentialRejected: () => connection.disconnect()`; build `connection` with `refresh: () => watch.refresh({ full: true })`, `actions` and `backlog` with `refresh: (repository) => watch.refresh({ repository })`, and `dispatcher` with `refresh: () => watch.refresh()` (and `agent: async () => (await settings.read()).agent`); a `connection.disconnect` that succeeds is followed by `backlog.reset()`, and the Disconnect command sends a `disconnect-refused` notice for one that does not; `createWorkspaces` and `createTrackingStore` are each called once, synchronously, as the first registers event handlers and the second holds the state; every refresh nobody awaits (the timer, start-up, workspace events) goes through one helper that logs only `error.name` on a rejection, so a failed tick is always rescheduled; `watch.subscribe` posts `state.changed` and shows the status bar from one `PresenterInput`; register the twelve `orca.panels.handle` handlers, each through one `answer(run)` wrapper that returns `toActionResult(result)` and turns an unexpected throw into the `unknown` refusal plus `orca.log(error.name)`; `state.get` awaits the `restore()` promise, calls `watch.markSeen()`, and returns `present(…)`; repository and pull-request keys from the panel are parsed with `parseRepositoryKey`/tracked-row lookup and refused when unknown; register the four commands (each returns `undefined`); `workspaces.subscribe(() => void watch.refresh({ full: true }))`; start `restore()` then one `watch.refresh()`; run the timer loop with `edge.clock.schedule(tick, watch.nextDelayMs())`, rescheduling after every tick. `deactivate` cancels the pending timer and the subscriptions. The default `activate` calls `wire` with `globalThis.fetch`, `nodeExecFile` and a clock over `Date.now`/`setTimeout`. Registration is synchronous: nothing in `wire` is awaited before the handlers are registered.
 
 - [ ] **Step 6: Run the gate** (with validate and check; `check` now runs the new `activate` on a tokenless mock host for all six scenarios).
 - [ ] **Step 7: Commit**

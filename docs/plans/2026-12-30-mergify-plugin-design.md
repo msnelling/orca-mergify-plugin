@@ -26,7 +26,8 @@ whether a failure is flaky.
 
 - Statistics dashboards, Stacks, freezes, Mergify configuration editing.
 - Workspaces on SSH or paired hosts. Version 1 covers workspaces on the local host only.
-- The whole repository's queue. Only pull requests tied to a local Orca workspace are tracked.
+- The whole repository's queue. Only pull requests that are, or were when queued, checked out in a
+  local Orca workspace are tracked.
 - Automatic quarantine or automatic agent launch. Both are always a press. (Mergify's own
   auto-quarantine is a repository setting and is unaffected.)
 - Publishing to a plugin catalogue. The source repository is public, so nothing committed may
@@ -206,7 +207,12 @@ Behaviour decided here:
   that answers `MERGE_QUEUE_DISABLED` or 404 is marked "no Mergify queue" and not polled again
   until Refresh or restart.
 - **Which pull requests are "mine":** those whose head branch is checked out in a local Orca
-  workspace. This includes pull requests opened by agents in those workspaces.
+  workspace. This includes pull requests opened by agents in those workspaces. Once a queue request
+  is accepted, or the pull request is seen in the queue, it stays tracked until it merges or
+  leaves, even if its workspace moves to another branch or is removed.
+- **Failures are not empty answers:** when Orca, `gh` or storage does not answer, the refresh says so,
+  saves nothing it could not learn, and retries with a backoff. It never reads silence as "there
+  are no workspaces".
 - **Polling:** every 30 s for a repository with a tracked pull request in the queue, every 5 min
   otherwise; both are settings. One status call per repository per tick. Back off on 429 and 5xx.
 - **Quarantine:** always sent with `unquarantine_when_healthy: true` and a reason naming the plugin
