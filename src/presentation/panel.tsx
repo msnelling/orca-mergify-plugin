@@ -1,7 +1,32 @@
-import { atom, Button, Callout, Input, type OrcaNode, type PanelContext, plugin, read, set, Skeleton, Stack, Text } from 'orca'
-import type { ActionResult, Snapshot } from './protocol.ts'
+import {
+  atom,
+  Badge,
+  Button,
+  Callout,
+  EmptyState,
+  Heading,
+  Input,
+  List,
+  ListItem,
+  type OrcaNode,
+  type PanelContext,
+  plugin,
+  Row,
+  read,
+  Select,
+  Skeleton,
+  Stack,
+  set,
+  shell,
+  Text
+} from 'orca'
+import type { ActionResult, CheckRow, FixRequest, FixState, QueueRow, ReadyRow, Snapshot, TestRow, TestsSection } from './protocol.ts'
+
+type Connected = Extract<Snapshot, { status: 'connected' }>
 
 const WORKER_UNREACHABLE = "Orca could not reach the plugin's worker."
+/** Starting an agent creates a workspace first, so it gets the longest wait Orca allows. */
+const DISPATCH_TIMEOUT_MS = 120_000
 
 /** What the worker last reported; null until it answers. */
 const snapshot = atom<Snapshot | null>(null)
@@ -43,8 +68,38 @@ function connect(request: () => Promise<ActionResult>): Promise<void> {
 const useCliLogin = () => connect(() => plugin.request('connection.useCli'))
 const saveToken = (token: string) => connect(() => plugin.request('connection.saveToken', { token }))
 
+const queuePullRequest = (pullRequest: string) => act(() => plugin.request('queue.add', { pullRequest }))
+const dequeuePullRequest = (pullRequest: string) => act(() => plugin.request('queue.remove', { pullRequest }))
+const dismissDeparture = (pullRequest: string) => act(() => plugin.request('departure.dismiss', { pullRequest }))
+const selectBacklog = (repository: string) => act(() => plugin.request('backlog.select', { repository }))
+const quarantine = ({ repository, testName }: TestRow) => act(() => plugin.request('test.quarantine', { repository, testName }))
+const dispatchFix = (request: FixRequest) => act(() => plugin.request('fix.dispatch', request, { timeoutMs: DISPATCH_TIMEOUT_MS }))
+const openWorkspace = (workspaceId: string) => act(() => plugin.request('fix.open', { workspaceId }))
+const clearFix = (key: string) => act(() => plugin.request('fix.clear', { key }))
+
+/** Orca allows this only while the press is being handled, so it is called before anything else. */
+async function openPullRequest(url: string): Promise<void> {
+  const opened = shell.openExternal(url)
+  set(notice, null)
+  try {
+    await opened
+  } catch {
+    set(notice, 'Orca could not open the pull request.')
+  }
+}
+
+/** The worker takes `state.get` to mean the person has seen what it answers. */
+function isSeenNow(next: Snapshot, ctx: PanelContext): boolean {
+  return next.status === 'connected' && next.unseenDepartures > 0 && read(ctx.visible)
+}
+
 export function setup(ctx: PanelContext): void {
-  ctx.subscriptions.push(plugin.on('state.changed', (next) => set(snapshot, next)))
+  ctx.subscriptions.push(
+    plugin.on('state.changed', (next) => {
+      set(snapshot, next)
+      if (isSeenNow(next, ctx)) void load()
+    })
+  )
   void load()
 }
 
@@ -82,8 +137,184 @@ function NotConnected(): OrcaNode {
   )
 }
 
+type FixControlsProps = { rowKey: string; canFix: boolean; fix: FixState; request: FixRequest }
+
+/**
+ * Offers an agent for a failure, or says one is on it. The buttons sit in a Row of its own because
+ * Orca drops the `key` of an element a component returns at its root.
+ */
+function FixControls({ rowKey, canFix, fix, request }: FixControlsProps): OrcaNode {
+  if (fix) {
+    return (
+      <Row wrap align="center">
+        <Badge tone="accent">agent working</Badge>
+        <Button key={`open-ws:${fix.key}`} onPress={() => openWorkspace(fix.workspaceId)}>
+          Open workspace
+        </Button>
+        <Button key={`clear:${fix.key}`} variant="ghost" onPress={() => clearFix(fix.key)}>
+          Clear
+        </Button>
+      </Row>
+    )
+  }
+  if (!canFix) return null
+  return (
+    <Row>
+      <Button key={`fix:${rowKey}`} onPress={() => dispatchFix(request)}>
+        Fix with agent
+      </Button>
+    </Row>
+  )
+}
+
+/** `projectId` is the project of the row's pull request; null leaves the choice to the worker. */
+function TestItem({ row, projectId }: { row: TestRow; projectId: string | null }): OrcaNode {
+  const { repository, testName, testId } = row
+  return (
+    <ListItem title={testName}>
+      <Row wrap align="center">
+        <Text muted>{row.verdict}</Text>
+        {row.canQuarantine && (
+          <Button key={`quarantine:${row.key}`} onPress={() => quarantine(row)}>
+            Quarantine
+          </Button>
+        )}
+        {row.quarantined && <Badge>quarantined</Badge>}
+        <FixControls rowKey={row.key} canFix={row.canFix} fix={row.fix} request={{ kind: 'test', repository, testName, testId, projectId }} />
+      </Row>
+    </ListItem>
+  )
+}
+
+function CheckItem({ check, pullRequest, projectId }: { check: CheckRow; pullRequest: string; projectId: string | null }): OrcaNode {
+  return (
+    <ListItem title={check.name}>
+      <FixControls rowKey={check.key} canFix={check.canFix} fix={check.fix} request={{ kind: 'check', pullRequest, checkName: check.name, projectId }} />
+    </ListItem>
+  )
+}
+
+function Failures({ row }: { row: QueueRow }): OrcaNode {
+  const { key, projectId, tests, checks } = row
+  if (tests.length === 0 && checks.length === 0) return null
+  return (
+    <List label={`Failures of #${row.number}`}>
+      {tests.map((test) => (
+        <TestItem row={test} projectId={projectId} />
+      ))}
+      {checks.map((check) => (
+        <CheckItem check={check} pullRequest={key} projectId={projectId} />
+      ))}
+    </List>
+  )
+}
+
+function QueueItem({ row }: { row: QueueRow }): OrcaNode {
+  return (
+    <ListItem title={`#${row.number} ${row.branch}`} description={row.summary}>
+      <Row wrap align="center">
+        {row.canDequeue && (
+          <Button key={`dequeue:${row.key}`} onPress={() => dequeuePullRequest(row.key)}>
+            Dequeue
+          </Button>
+        )}
+        {row.canRequeue && (
+          <Button key={`requeue:${row.key}`} onPress={() => queuePullRequest(row.key)}>
+            Requeue
+          </Button>
+        )}
+        {row.kind === 'left' && (
+          <Button key={`open-pr:${row.key}`} onPress={() => openPullRequest(row.url)}>
+            Open PR
+          </Button>
+        )}
+        {row.kind === 'left' && (
+          <Button key={`dismiss:${row.key}`} variant="ghost" onPress={() => dismissDeparture(row.key)}>
+            Dismiss
+          </Button>
+        )}
+      </Row>
+      <Failures row={row} />
+    </ListItem>
+  )
+}
+
+function QueueSection({ rows }: { rows: QueueRow[] }): OrcaNode {
+  if (rows.length === 0) return null
+  return (
+    <Stack>
+      <Heading level={2}>Queue</Heading>
+      <List>
+        {rows.map((row) => (
+          <QueueItem key={row.key} row={row} />
+        ))}
+      </List>
+    </Stack>
+  )
+}
+
+function ReadySection({ rows }: { rows: ReadyRow[] }): OrcaNode {
+  if (rows.length === 0) return null
+  return (
+    <Stack>
+      <Heading level={2}>Ready to queue</Heading>
+      <List>
+        {rows.map((row) => (
+          <ListItem key={row.key} title={`#${row.number} ${row.branch}`}>
+            <Button key={`queue:${row.key}`} onPress={() => queuePullRequest(row.key)}>
+              Queue
+            </Button>
+          </ListItem>
+        ))}
+      </List>
+    </Stack>
+  )
+}
+
+function Backlog({ section }: { section: TestsSection }): OrcaNode {
+  const { repositories, selected, note, rows } = section
+  if (repositories.length === 0) return null
+  return (
+    <Stack>
+      <Heading level={2}>Flaky and broken tests</Heading>
+      <Select
+        label="Repository"
+        labelHidden
+        placeholder="Choose a repository"
+        value={selected ?? undefined}
+        options={repositories.map((repository) => ({ value: repository, label: repository }))}
+        onChange={selectBacklog}
+      />
+      {note !== null && <Text muted>{note}</Text>}
+      {rows.length > 0 && (
+        <List>
+          {rows.map((row) => (
+            <TestItem row={row} projectId={null} />
+          ))}
+        </List>
+      )}
+    </Stack>
+  )
+}
+
+function Overview({ state }: { state: Connected }): OrcaNode {
+  const { queue, ready, notes, tests } = state
+  return (
+    <Stack gap="lg">
+      <Notice />
+      {notes.map((note) => (
+        <Callout tone="warning">{note}</Callout>
+      ))}
+      {queue.length === 0 && ready.length === 0 && <EmptyState title="No pull requests in local workspaces" />}
+      <QueueSection rows={queue} />
+      <ReadySection rows={ready} />
+      <Backlog section={tests} />
+    </Stack>
+  )
+}
+
 export default function Panel(): OrcaNode {
   const current = read(snapshot)
   if (current === null) return <Loading />
-  return current.status === 'disconnected' ? <NotConnected /> : null
+  return current.status === 'disconnected' ? <NotConnected /> : <Overview state={current} />
 }
