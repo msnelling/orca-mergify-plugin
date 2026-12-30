@@ -256,11 +256,18 @@ test('departures are asked for by event type with an explicit received_from', as
   assert.equal(c.fetch.calls[0].url, 'https://api.mergify.com/v1/repos/acme/api/logs?event_type=action.queue.leave&received_from=2026-12-29T09%3A00%3A00.000Z&per_page=100')
 })
 
-test('a leave event maps to a departure; events without a pull request are skipped; an unknown dequeue code is kept as is', async () => {
+test('a leave event maps to a departure; events without a pull request are skipped', async () => {
   const c = client([['GET', LOGS, { status: 200, body: { events: [
-    leaveEvent(409, { reason: 'The check `ci / test` failed', dequeue_code: 'SOMETHING_NEW', batch_id: 'b-1', unsuccessful_checks: [{ name: 'ci / test' }] }),
+    leaveEvent(409, { reason: 'The check `ci / test` failed', dequeue_code: 'CHECKS_FAILED', batch_id: 'b-1', unsuccessful_checks: [{ name: 'ci / test' }] }),
     leaveEvent(null)] } }]])
-  assert.deepEqual(await c.api.departuresSince(repo, 0), ok([{ number: 409, at: Date.parse('2026-12-30T09:59:50Z'), merged: false, code: 'SOMETHING_NEW', reason: 'The check `ci / test` failed', batchId: 'b-1', failedChecks: ['ci / test'] }]))
+  assert.deepEqual(await c.api.departuresSince(repo, 0), ok([{ number: 409, at: Date.parse('2026-12-30T09:59:50Z'), merged: false, checksFailed: true, reason: 'The check `ci / test` failed', batchId: 'b-1', failedChecks: ['ci / test'] }]))
+})
+
+test('of the dequeue codes, known or not, only CHECKS_FAILED says that checks failed', async () => {
+  const codes = ['CHECKS_FAILED', 'CHECKS_TIMEOUT', 'CONFLICT_WITH_BASE_BRANCH', 'PR_MANUALLY_DEQUEUED', 'SOMETHING_NEW']
+  const c = client([['GET', LOGS, { status: 200, body: { events: codes.map((dequeue_code) => leaveEvent(409, { dequeue_code })) } }]])
+  const departures = await c.api.departuresSince(repo, 0)
+  assert.deepEqual(departures.ok && departures.value.map(({ checksFailed }) => checksFailed), [true, false, false, false, false])
 })
 
 test('a log body that is not the expected shape is unexpected-response', async () => {

@@ -1,6 +1,5 @@
 import { type BriefInput, canDispatch, composeBrief, type FixDispatch, type FixTarget, fixTargetKey, fixWorkspaceName } from '../domain/fix-dispatch.ts'
 import { type RepositoryRef, repositoryKey } from '../domain/queue.ts'
-import { mergeVerdicts } from '../domain/test-health.ts'
 import {
   type FixAgentLauncher,
   type LocalProject,
@@ -58,7 +57,7 @@ export function createFixDispatcher(deps: {
     const { repository, testName, testId } = target
     const verdicts = await testHealth.verdicts(repository, [testName])
     const samples = testId === null ? null : await testHealth.failures(repository, testId)
-    const tests = verdicts.ok ? mergeVerdicts(verdicts.value) : []
+    const tests = verdicts.ok ? verdicts.value : []
     return { verdict: tests.find((test) => test.testId === testId) ?? tests[0] ?? null, failures: samples?.ok ? samples.value : [] }
   }
 

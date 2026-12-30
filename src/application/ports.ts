@@ -57,6 +57,7 @@ export interface MergeQueue {
 export const BACKLOG_LIMIT = 200
 export interface TestHealth {
   backlog(repository: RepositoryRef): Promise<Result<{ tests: TestVerdict[]; truncated: boolean }>>
+  /** One verdict per test id. */
   verdicts(repository: RepositoryRef, testNames: readonly string[]): Promise<Result<TestVerdict[]>>
   failedTests(repository: RepositoryRef, batchId: string): Promise<Result<string[]>>
   failures(repository: RepositoryRef, testId: string): Promise<Result<FailureSample[]>>

@@ -79,7 +79,7 @@ const isStanding = byKind<QueueStanding>({
   left: shape<Standing<'left'>>({
     kind: literal('left'),
     at: isNumber,
-    code: nullable(isString),
+    checksFailed: isBoolean,
     reason: nullable(isString),
     batchId: nullable(isString),
     failedChecks: arrayOf(isString),

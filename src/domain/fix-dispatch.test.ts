@@ -27,10 +27,16 @@ test('no two agents at the same target', () => {
 })
 
 test('a record ends when its workspace is gone or Mergify calls the test healthy', () => {
-  assert.equal(hasEnded(d(t), { workspaceExists: true, health: 'flaky' }), false)
-  assert.equal(hasEnded(d(t), { workspaceExists: true, health: null }), false)
-  assert.equal(hasEnded(d(t), { workspaceExists: false, health: 'flaky' }), true)
-  assert.equal(hasEnded(d(t), { workspaceExists: true, health: 'healthy' }), true)
+  assert.equal(hasEnded({ workspaceExists: true, testHealthy: false }), false)
+  assert.equal(hasEnded({ workspaceExists: false, testHealthy: false }), true)
+  assert.equal(hasEnded({ workspaceExists: true, testHealthy: true }), true)
+})
+
+test('a fact that is not known ends nothing', () => {
+  assert.equal(hasEnded({ workspaceExists: true }), false)
+  assert.equal(hasEnded({ testHealthy: false }), false)
+  assert.equal(hasEnded({ workspaceExists: false }), true)
+  assert.equal(hasEnded({ testHealthy: true }), true)
 })
 
 test('slugs are lower-case, hyphenated, at most 40 characters, never empty', () => {

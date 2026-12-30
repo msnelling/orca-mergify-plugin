@@ -16,6 +16,17 @@ export function offersFix(v: TestVerdict, context: RowContext): boolean {
   return context === 'backlog' ? isFailing(v.health) : v.health === 'flaky'
 }
 
+/** A failed check is offered a fix only when its failure has no named tests to offer one instead. */
+export function offersCheckFix({ checksFailed, failedTests }: { checksFailed: boolean; failedTests: readonly TestVerdict[] }): boolean {
+  return checksFailed && failedTests.length === 0
+}
+
+/** Healthy only if every verdict under the name is: one name can be several tests, one per job. */
+export function isHealthyTest(testName: string, verdicts: readonly TestVerdict[]): boolean {
+  const named = verdicts.filter(({ name }) => name === testName)
+  return named.length > 0 && named.every(({ health }) => health === 'healthy')
+}
+
 export function mergeVerdicts(rows: readonly TestVerdict[]): TestVerdict[] {
   const byTest = new Map<string, TestVerdict>()
   for (const row of rows) {

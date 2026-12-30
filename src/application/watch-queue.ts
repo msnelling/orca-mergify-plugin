@@ -1,7 +1,9 @@
 import { type FixDispatch, hasEnded } from '../domain/fix-dispatch.ts'
 import {
+  awaitsDeparture,
   type DepartureEvent,
   diffQueue,
+  hasStay,
   nextStanding,
   type PullRequestState,
   pullRequestKey,
@@ -100,10 +102,6 @@ function valueFrom<T>(result: Result<T>, problems: Problems): T | null {
   const { code } = result.refusal
   if (!problems.has(code)) problems.set(code, result.refusal)
   return null
-}
-
-function awaitsDeparture({ kind }: QueueStanding): boolean {
-  return kind === 'queued' || kind === 'requested'
 }
 
 /** Whether the path is known to hold the repository with this key. */
@@ -283,7 +281,7 @@ export function createQueueWatch(deps: {
    */
   function carriedOver(rows: Rows, unanswered: UnansweredBranches): Rows {
     return Object.fromEntries(
-      Object.entries(rows).filter(([, { standing, workspaceId, branch }]) => awaitsDeparture(standing) || standing.kind === 'left' || unanswered.get(workspaceId) === branch)
+      Object.entries(rows).filter(([, { standing, workspaceId, branch }]) => hasStay(standing) || unanswered.get(workspaceId) === branch)
     )
   }
 
@@ -423,7 +421,7 @@ export function createQueueWatch(deps: {
     const { readings, asked } = await readQueues(covered, previous, named, problems)
     const resolution = await resolveStandings(rows, readings, local, located, loaded.lastSeenAt, problems)
     const open = new Set(local.map(({ id }) => id))
-    const endedDispatches = loaded.dispatches.filter((dispatch) => hasEnded(dispatch, { workspaceExists: open.has(dispatch.workspaceId), health: null }))
+    const endedDispatches = loaded.dispatches.filter(({ workspaceId }) => hasEnded({ workspaceExists: open.has(workspaceId) }))
     // Another account's results. A reset that follows this check is queued behind the update below.
     if ((await credentials.token()) !== token) return ok(undefined)
     const rejection = problems.get('credential-rejected')

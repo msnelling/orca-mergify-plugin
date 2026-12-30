@@ -1,6 +1,6 @@
 import { type FixDispatch, fixTargetKey, hasEnded } from '../domain/fix-dispatch.ts'
 import { type RepositoryRef, repositoryKey } from '../domain/queue.ts'
-import { type Health, quarantineReason, type TestAvailability, type TestVerdict } from '../domain/test-health.ts'
+import { isHealthyTest, quarantineReason, type TestAvailability, type TestVerdict } from '../domain/test-health.ts'
 import { type Refusal, type RefusalCode, type Result, refuse, type TestHealth, type TrackingStore } from './ports.ts'
 
 export type BacklogView = { repository: RepositoryRef; availability: TestAvailability; tests: TestVerdict[]; truncated: boolean; problem: Refusal | null }
@@ -23,12 +23,6 @@ function viewOf(repository: RepositoryRef, result: Result<{ tests: TestVerdict[]
   if (result.ok) return { repository, availability: 'available', ...result.value, problem: null }
   const emptyState = EMPTY_STATES[result.refusal.code]
   return { repository, availability: emptyState ?? 'available', tests: [], truncated: false, problem: emptyState ? null : result.refusal }
-}
-
-/** Healthy only if every verdict under the name is: one name can be several tests, one per job. */
-function healthOf(testName: string, verdicts: TestVerdict[]): Health | null {
-  const named = verdicts.filter((verdict) => verdict.name === testName)
-  return named.length > 0 && named.every((verdict) => verdict.health === 'healthy') ? 'healthy' : null
 }
 
 export function createTestBacklog(deps: { testHealth: TestHealth; store: TrackingStore; refresh: (repository: RepositoryRef) => Promise<void> }): TestBacklog {
@@ -68,11 +62,7 @@ export function createTestBacklog(deps: { testHealth: TestHealth; store: Trackin
     if (own.length === 0) return false
     const verdicts = await testHealth.verdicts(repository, own.map(({ testName }) => testName))
     if (!verdicts.ok) return false
-    const ended = new Set(
-      own
-        .filter(({ dispatch, testName }) => hasEnded(dispatch, { workspaceExists: true, health: healthOf(testName, verdicts.value) }))
-        .map(({ dispatch }) => dispatch.key)
-    )
+    const ended = new Set(own.filter(({ testName }) => hasEnded({ testHealthy: isHealthyTest(testName, verdicts.value) })).map(({ dispatch }) => dispatch.key))
     if (ended.size === 0) return false
     await store.update((latest) => ({ ...latest, dispatches: latest.dispatches.filter(({ key }) => !ended.has(key)) }))
     return true

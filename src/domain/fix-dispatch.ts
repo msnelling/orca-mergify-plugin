@@ -26,8 +26,9 @@ export function canDispatch(active: readonly FixDispatch[], target: FixTarget): 
   return !active.some((d) => d.key === key)
 }
 
-export function hasEnded(_d: FixDispatch, facts: { workspaceExists: boolean; health: Health | null }): boolean {
-  return !facts.workspaceExists || facts.health === 'healthy'
+/** Whether a dispatch is over, by what is known: a fact left out ends nothing. */
+export function hasEnded({ workspaceExists = true, testHealthy = false }: { workspaceExists?: boolean; testHealthy?: boolean }): boolean {
+  return !workspaceExists || testHealthy
 }
 
 export function testSlug(name: string): string {

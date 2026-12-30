@@ -174,7 +174,7 @@ test('a requeued pull request whose workspace moved to another branch is tracked
   await h.watch.refresh()
   assert.equal(standingOf(h, 'acme/api#409')?.kind, 'queued')
   h.mergeQueue.read = async () => ok({ entries: [] })
-  h.mergeQueue.departuresSince = async () => ok([{ ...leave409, at: h.clock.now(), merged: true, code: 'PR_MERGED' }])
+  h.mergeQueue.departuresSince = async () => ok([{ ...leave409, at: h.clock.now(), merged: true, checksFailed: false }])
   h.clock.advance(30_000)
   await h.watch.refresh()
   assert.deepEqual(standingOf(h, 'acme/api#409'), { kind: 'merged' })
@@ -324,7 +324,7 @@ test('when departures cannot be read, a pull request missing from the reading ke
 })
 
 test('a merged departure notifies once and the standing becomes merged', async () => {
-  const h = harness({ tracking: stored412Queued, departures: ok([{ ...leave409, number: 412, merged: true, code: 'PR_MERGED' }]) })
+  const h = harness({ tracking: stored412Queued, departures: ok([{ ...leave409, number: 412, merged: true, checksFailed: false }]) })
   await h.watch.refresh()
   h.clock.advance(300_000)
   await h.watch.refresh()
@@ -336,14 +336,14 @@ test('an unmerged departure notifies with the reason and lists the failed tests 
   const h = harness({ tracking: stored409Queued, departures: ok([leave409]), failedTests: ok(['test_login_timeout']), verdicts: ok([flakyLogin]) })
   await h.watch.refresh()
   const row = h.watch.state().tracking.pullRequests['acme/api#409']
-  assert.deepEqual(row?.standing, { kind: 'left', at: leave409.at, code: 'CHECKS_FAILED', reason: 'checks failed', batchId: 'b-1', failedChecks: ['ci / test'], seen: false })
+  assert.deepEqual(row?.standing, { kind: 'left', at: leave409.at, checksFailed: true, reason: 'checks failed', batchId: 'b-1', failedChecks: ['ci / test'], seen: false })
   assert.deepEqual(row?.failedTests, [flakyLogin])
   assert.deepEqual(h.notifier.notices, [{ kind: 'left', pullRequest: ref409, branch: 'fix/login-timeout', reason: 'checks failed' }])
   assert.deepEqual(h.testHealth.calls.find((c) => c.method === 'failedTests')?.args, [repo, 'b-1'])
 })
 
 test('of several departures for one pull request the latest wins', async () => {
-  const later = { ...leave409, at: leave409.at + 5, reason: 'conflict', code: 'CONFLICT_WITH_BASE_BRANCH' }
+  const later = { ...leave409, at: leave409.at + 5, reason: 'conflict', checksFailed: false }
   for (const events of [[leave409, later], [later, leave409]]) {
     const h = harness({ tracking: stored409Queued, departures: ok(events) })
     await h.watch.refresh()
@@ -413,7 +413,7 @@ test('with nowhere to ask, or another number under its branch, it settles as lef
   })
   for (const h of [nowhere, none, another]) {
     await h.watch.refresh()
-    assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'left', at: h.clock.now(), code: null, reason: null, batchId: null, failedChecks: [], seen: false })
+    assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'left', at: h.clock.now(), checksFailed: false, reason: null, batchId: null, failedChecks: [], seen: false })
     assert.deepEqual(h.notifier.notices, [{ kind: 'left', pullRequest: ref412, branch: 'fix/cache-eviction', reason: null }])
   }
 })

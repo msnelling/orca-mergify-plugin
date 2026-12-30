@@ -204,7 +204,7 @@ const toDepartures = ({ events }: WireLogs): DepartureEvent[] =>
             number: pull_request,
             at: Date.parse(received_at),
             merged: metadata.merged,
-            code: metadata.dequeue_code,
+            checksFailed: metadata.dequeue_code === 'CHECKS_FAILED',
             reason: metadata.reason,
             batchId: metadata.batch_id,
             failedChecks: metadata.unsuccessful_checks.map((check) => check.name)

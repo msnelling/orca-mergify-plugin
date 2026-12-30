@@ -35,7 +35,7 @@ const open = (number: number) => row(number, { kind: 'not-queued' })
 const draft = (number: number) => row(number, { kind: 'not-queued' }, 'draft')
 
 function departed(number: number) {
-  const standing = { kind: 'left' as const, at: now - 60_000, code: 'CHECKS_FAILED', reason: 'checks failed', batchId: null, failedChecks: ['ci / test'], seen: false }
+  const standing = { kind: 'left' as const, at: now - 60_000, checksFailed: true, reason: 'checks failed', batchId: null, failedChecks: ['ci / test'], seen: false }
   return { ...row(number, standing), standing }
 }
 const left409 = departed(409)
@@ -106,9 +106,9 @@ test('a failed row lists tests with verdict and impact, and offers Fix for flaky
 })
 
 test('with no failed tests, a checks-failed row offers Fix per check; any other departure offers Requeue only', () => {
-  const checks = (code: string | null) => shown(state({ rows: [{ ...left409, standing: { ...left409.standing, code } }] })).queue[0].checks
-  assert.deepEqual(checks('CHECKS_FAILED').map((c) => [c.key, c.canFix]), [['check:acme/api#409:ci / test', true]])
-  for (const code of ['CHECKS_TIMEOUT', 'CONFLICT_WITH_BASE_BRANCH', 'PR_MANUALLY_DEQUEUED', null]) assert.deepEqual(checks(code).map((c) => c.canFix), [false])
+  const checks = (checksFailed: boolean) => shown(state({ rows: [{ ...left409, standing: { ...left409.standing, checksFailed } }] })).queue[0].checks
+  assert.deepEqual(checks(true).map((c) => [c.key, c.canFix]), [['check:acme/api#409:ci / test', true]])
+  assert.deepEqual(checks(false).map((c) => c.canFix), [false])
 })
 
 test('a target with an agent at work shows the workspace instead of the Fix offer', () => {

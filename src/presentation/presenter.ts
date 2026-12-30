@@ -2,15 +2,14 @@ import { BACKLOG_LIMIT, type Notice, type Refusal, type RefusalCode, type Result
 import type { BacklogView } from '../application/test-backlog.ts'
 import type { RepositoryStatus, WatchState } from '../application/watch-queue.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
-import { isReadyToQueue, pullRequestKey, type QueueEntry, type QueueStanding, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
-import { offersFix, offersQuarantine, type RowContext, type TestAvailability, type TestVerdict } from '../domain/test-health.ts'
+import { hasStay, isReadyToQueue, pullRequestKey, type QueueEntry, type QueueStanding, type QueueStay, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
+import { offersCheckFix, offersFix, offersQuarantine, type RowContext, type TestAvailability, type TestVerdict } from '../domain/test-health.ts'
 import type { ActionResult, CheckRow, FixState, QueueRow, ReadyRow, Snapshot, TestRow, TestsSection } from './protocol.ts'
 
 export type PresenterInput = { watch: WatchState; backlog: BacklogView | null; now: number }
 
 type Left = Extract<QueueStanding, { kind: 'left' }>
-type ShownStanding = Exclude<QueueStanding, { kind: 'not-queued' | 'merged' }>
-type ShownRow = TrackedPullRequest & { standing: ShownStanding }
+type ShownRow = TrackedPullRequest & { standing: QueueStay }
 type LeftRow = TrackedPullRequest & { standing: Left }
 
 /** What the rows that can be acted on share. */
@@ -23,7 +22,7 @@ type Offers = {
 const REASON_LIMIT = 120
 const TOOLTIP_REFRESH = 'Mergify: press to refresh'
 const TRUNCATED_NOTE = `Showing the first ${BACKLOG_LIMIT} tests.`
-const KIND_ORDER: Record<ShownStanding['kind'], number> = { queued: 0, requested: 1, left: 2 }
+const KIND_ORDER: Record<QueueStay['kind'], number> = { queued: 0, requested: 1, left: 2 }
 
 const SENTENCES: Record<RefusalCode, string> = {
   'not-connected': 'Mergify is not connected.',
@@ -122,7 +121,7 @@ function queuedSummary({ position, ahead, checks, estimatedMergeAt }: QueueEntry
   return parts.join(' · ')
 }
 
-function summaryOf(standing: ShownStanding, now: number): string {
+function summaryOf(standing: QueueStay, now: number): string {
   switch (standing.kind) {
     case 'queued':
       return queuedSummary(standing.entry, now)
@@ -136,7 +135,7 @@ function summaryOf(standing: ShownStanding, now: number): string {
 }
 
 function isShown(row: TrackedPullRequest): row is ShownRow {
-  return row.standing.kind !== 'not-queued' && row.standing.kind !== 'merged'
+  return hasStay(row.standing)
 }
 
 function hasLeft(row: TrackedPullRequest): row is LeftRow {
@@ -174,10 +173,10 @@ function testRow(repository: RepositoryRef, verdict: TestVerdict, context: RowCo
   }
 }
 
-/** A check is offered a fix only when its failure has no named tests to offer one instead. */
 function checkRows(row: LeftRow, offers: Offers): CheckRow[] {
-  const offered = row.standing.code === 'CHECKS_FAILED' && row.failedTests.length === 0
-  return row.standing.failedChecks.map((name) => ({ ...fixOffer({ kind: 'check', pullRequest: row.ref, checkName: name }, offered, offers), name }))
+  const { checksFailed, failedChecks } = row.standing
+  const offered = offersCheckFix({ checksFailed, failedTests: row.failedTests })
+  return failedChecks.map((name) => ({ ...fixOffer({ kind: 'check', pullRequest: row.ref, checkName: name }, offered, offers), name }))
 }
 
 function queueRow(row: ShownRow, offers: Offers, now: number): QueueRow {

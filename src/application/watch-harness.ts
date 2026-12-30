@@ -38,11 +38,11 @@ function tracking(...rows: TrackedPullRequest[]): TrackingState {
 }
 
 function left(number: number, branch: string, check: string): TrackedPullRequest {
-  return row(number, branch, { kind: 'left', at: 1_699_999_000_000, code: 'CHECKS_FAILED', reason: 'checks failed', batchId: null, failedChecks: [check], seen: false })
+  return row(number, branch, { kind: 'left', at: 1_699_999_000_000, checksFailed: true, reason: 'checks failed', batchId: null, failedChecks: [check], seen: false })
 }
 
 export const entry412: QueueEntry = { number: 412, position: 1, ahead: null, checks: { passed: 45, total: 67 }, estimatedMergeAt: 2000 }
-export const leave409: DepartureEvent = { number: 409, at: 1_699_999_990_000, merged: false, code: 'CHECKS_FAILED', reason: 'checks failed', batchId: 'b-1', failedChecks: ['ci / test'] }
+export const leave409: DepartureEvent = { number: 409, at: 1_699_999_990_000, merged: false, checksFailed: true, reason: 'checks failed', batchId: 'b-1', failedChecks: ['ci / test'] }
 export const flakyLogin: TestVerdict = { testId: 't-login', name: 'test_login_timeout', health: 'flaky', impact: 'high', quarantined: false }
 
 const fixLogin: FixTarget = { kind: 'test', repository: repo, testName: flakyLogin.name, testId: flakyLogin.testId }

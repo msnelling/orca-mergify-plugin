@@ -3,13 +3,15 @@ export type PullRequestRef = { repository: RepositoryRef; number: number }
 export type PullRequestState = 'open' | 'draft' | 'merged' | 'closed'
 export type ChecksProgress = { passed: number; total: number }
 export type QueueEntry = { number: number; position: number; ahead: number | null; checks: ChecksProgress | null; estimatedMergeAt: number | null }
-export type DepartureEvent = { number: number; at: number; merged: boolean; code: string; reason: string; batchId: string | null; failedChecks: string[] }
+export type DepartureEvent = { number: number; at: number; merged: boolean; checksFailed: boolean; reason: string; batchId: string | null; failedChecks: string[] }
 export type QueueStanding =
   | { kind: 'not-queued' }
   | { kind: 'requested'; at: number }
   | { kind: 'queued'; entry: QueueEntry }
   | { kind: 'merged' }
-  | { kind: 'left'; at: number; code: string | null; reason: string | null; batchId: string | null; failedChecks: string[]; seen: boolean }
+  | { kind: 'left'; at: number; checksFailed: boolean; reason: string | null; batchId: string | null; failedChecks: string[]; seen: boolean }
+/** A standing that has to do with the queue: on its way in, in it, or on show after leaving it. */
+export type QueueStay = Exclude<QueueStanding, { kind: 'not-queued' | 'merged' }>
 export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; now: number }
 export type QueueTransition = { key: string; kind: 'merged' } | { key: string; kind: 'left'; reason: string | null }
 
@@ -28,6 +30,15 @@ export function pullRequestKey(p: PullRequestRef): string {
   return `${repositoryKey(p.repository)}#${p.number}`
 }
 
+/** Whether only the queue can tell what becomes of the pull request. */
+export function awaitsDeparture({ kind }: QueueStanding): boolean {
+  return kind === 'queued' || kind === 'requested'
+}
+
+export function hasStay(standing: QueueStanding): standing is QueueStay {
+  return awaitsDeparture(standing) || standing.kind === 'left'
+}
+
 export function nextStanding(previous: QueueStanding, seen: QueueObservation): QueueStanding {
   const { entry, departure, state, now } = seen
   if (entry) return { kind: 'queued', entry }
@@ -43,7 +54,7 @@ export function nextStanding(previous: QueueStanding, seen: QueueObservation): Q
     case 'requested':
       return now - previous.at < QUEUE_REQUEST_GRACE_MS ? previous : { kind: 'not-queued' }
     case 'queued':
-      return closed ? { kind: 'not-queued' } : { kind: 'left', at: now, code: null, reason: null, batchId: null, failedChecks: [], seen: false }
+      return closed ? { kind: 'not-queued' } : { kind: 'left', at: now, checksFailed: false, reason: null, batchId: null, failedChecks: [], seen: false }
     case 'merged':
     case 'not-queued':
       return previous
@@ -55,7 +66,7 @@ export function diffQueue(previous: Record<string, QueueStanding>, next: Record<
     const before = previous[key]
     // Only a pull request that had a stay in the queue can be reported as merged out of it.
     if (standing.kind === 'merged') {
-      return before && before.kind !== 'merged' && before.kind !== 'not-queued' ? [{ key, kind: 'merged' }] : []
+      return before && hasStay(before) ? [{ key, kind: 'merged' }] : []
     }
     if (standing.kind === 'left' && !(before?.kind === 'left' && before.at === standing.at)) {
       return [{ key, kind: 'left', reason: standing.reason }]
@@ -71,6 +82,6 @@ export function isReadyToQueue(state: PullRequestState, standing: QueueStanding)
 function afterDeparture(previous: QueueStanding, departure: DepartureEvent): QueueStanding {
   if (departure.merged) return { kind: 'merged' }
   if (previous.kind === 'left' && previous.at === departure.at) return previous
-  const { at, code, reason, batchId, failedChecks } = departure
-  return { kind: 'left', at, code, reason, batchId, failedChecks, seen: false }
+  const { at, checksFailed, reason, batchId, failedChecks } = departure
+  return { kind: 'left', at, checksFailed, reason, batchId, failedChecks, seen: false }
 }
