@@ -851,7 +851,7 @@ test('a rejected credential disconnects through the callback, says why and stops
   assert.deepEqual(h.store.current(), stored412Queued)
 })
 
-test('the reason for a disconnect outlasts the refreshes that follow, until it is forgotten', async () => {
+test('the reason for a disconnect outlasts the refreshes that follow, until the user disconnects', async () => {
   const h: Harness = harness({
     read: refuse('credential-rejected'),
     credentialRejected: async () => {
@@ -862,14 +862,9 @@ test('the reason for a disconnect outlasts the refreshes that follow, until it i
   await h.watch.refresh()
   await h.watch.refresh()
   assert.deepEqual(h.watch.state(), rejectedState)
-  let heard = 0
-  h.watch.subscribe(() => {
-    heard += 1
-  })
-  h.watch.forgetRejection()
-  assert.deepEqual([h.watch.state().problems, heard], [[], 1])
-  h.watch.forgetRejection()
-  assert.equal(heard, 1)
+  h.watch.accountChanged(false)
+  await h.watch.refresh()
+  assert.deepEqual(h.watch.state(), { ...rejectedState, problems: [] })
 })
 
 test('a rejected token is given up without waiting on the notification, or it could take a newly connected one with it', async () => {
@@ -899,7 +894,7 @@ test('a token connected after a rejection is used, and a first refresh that fail
   const h = harness({ read: refuse('credential-rejected') })
   await h.watch.refresh()
   await h.credentials.store('mut_b')
-  h.watch.forgetRejection()
+  h.watch.accountChanged(true)
   const { local } = h.workspaces
   h.workspaces.local = listingRefused
   await h.watch.refresh()
@@ -1031,6 +1026,32 @@ test('a token that cannot be read does not connect a disconnected plugin', async
   h.credentials.token = tokenUnreadable
   await h.watch.refresh()
   assert.equal(h.watch.state().connected, false)
+})
+
+const unreadableProblem = [{ code: 'secrets-unavailable', detail: null }]
+
+test('an account just connected shows as connected though its token cannot be read back', async () => {
+  const h = harness({ token: null })
+  await h.watch.refresh()
+  h.watch.accountChanged(true)
+  h.credentials.token = tokenUnreadable
+  await h.watch.refresh()
+  assert.deepEqual(h.watch.state(), { connected: true, repositories: [], tracking: EMPTY_TRACKING, problems: unreadableProblem })
+})
+
+test('an account just left shows nothing more, though whether its token is gone cannot be read, a run under way included', async () => {
+  for (const underWay of [false, true]) {
+    const h = harness({ tracking: stored409Left })
+    await h.watch.refresh()
+    const read = held(h)
+    const refresh = underWay ? h.watch.refresh({ full: true }) : null
+    if (refresh) await read.started
+    h.watch.accountChanged(false)
+    h.credentials.token = tokenUnreadable
+    read.release(emptyQueue)
+    await (refresh ?? h.watch.refresh())
+    assert.deepEqual(h.watch.state(), { connected: false, repositories: [], tracking: EMPTY_TRACKING, problems: unreadableProblem })
+  }
 })
 
 test("the reason restore gave goes with the first run, even one that fails for another", async () => {

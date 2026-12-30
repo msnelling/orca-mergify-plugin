@@ -58,8 +58,11 @@ export type QueueWatch = {
    */
   refresh(options?: { full?: boolean; repository?: RepositoryRef }): Promise<void>
   state(): WatchState
-  /** For when the user has connected or disconnected: the stored token, if any, is used again. */
-  forgetRejection(): void
+  /**
+   * For when the user has connected or disconnected: nothing of the account before, nor why its token was
+   * rejected, is held any longer. The refresh that has to follow tells subscribers.
+   */
+  accountChanged(connected: boolean): void
   markSeen(): Promise<void>
   /** Removes a row that left the queue, then refreshes, as its branch may still be checked out. Refused when nothing is tracked under the key. */
   dismiss(key: string): Promise<Result<void>>
@@ -219,7 +222,7 @@ export function createQueueWatch(deps: {
   let intervals: PollIntervals = { activeMs: MIN_SCHEDULE_DELAY_MS, idleMs: MIN_SCHEDULE_DELAY_MS }
   /** Null from the start of a run until it fails. */
   let failure: Failure | null = null
-  /** Why Mergify rejected the stored token. Until it is forgotten the plugin is disconnected, even if that token could not be deleted. */
+  /** Why Mergify rejected the stored token. Until the account changes the plugin is disconnected, even if that token could not be deleted. */
   let rejection: Refusal | null = null
   let flight: Promise<void> | null = null
   /** What the callers who arrived during a run ask of the run that follows it. */
@@ -492,9 +495,10 @@ export function createQueueWatch(deps: {
   async function recordFailure(refusal: Refusal, used: Result<string | null>, previous: Failure | null): Promise<void> {
     failure = { runs: (previous?.runs ?? 0) + 1, at: clock.now(), refusal }
     const stored = await credentials.token()
-    // Only two tokens that were read can differ.
-    if (used.ok && stored.ok && stored.value !== used.value) return
-    const connected = used.ok ? used.value !== null : current.connected
+    // Only two tokens that were read can be compared; otherwise what is held is the last that is known of the account.
+    const compared = used.ok && stored.ok
+    if (compared && stored.value !== used.value) return
+    const connected = compared ? stored.value !== null : current.connected
     // The reason of the previous failed run gives way; what the last completed one found still stands.
     const standing = current.problems.filter((problem) => problem !== previous?.refusal && problem.code !== refusal.code)
     publish({ ...current, connected, problems: [...standing, refusal] })
@@ -575,10 +579,9 @@ export function createQueueWatch(deps: {
     },
     refresh,
     state: () => current,
-    forgetRejection: () => {
-      if (!rejection) return
+    accountChanged: (connected) => {
       rejection = null
-      publishDisconnected()
+      current = { ...DISCONNECTED, connected }
     },
     nextDelayMs: () => {
       // The whole run is what has to be repeated, whenever its repositories are due.

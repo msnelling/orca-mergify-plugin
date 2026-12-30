@@ -24,11 +24,11 @@ export function createConnection(deps: {
   importer: TokenImporter
   store: TrackingStore
   resetBacklog: () => void
-  /** Forgets why Mergify rejected an earlier token. */
-  forgetRejection: () => void
+  /** Tells the watch of an account the user has connected, or left. */
+  accountChanged: (connected: boolean) => void
   refresh: () => Promise<void>
 }): Connection {
-  const { credentials, verifier, importer, store, resetBacklog, forgetRejection, refresh } = deps
+  const { credentials, verifier, importer, store, resetBacklog, accountChanged, refresh } = deps
 
   /** What was tracked, or listed, belongs to the account that was connected, so it never outlives a change of token. */
   async function reset(): Promise<void> {
@@ -54,16 +54,16 @@ export function createConnection(deps: {
     if (!(await canReadTracking())) return refuse('host-unavailable')
     const stored = await credentials.store(token)
     if (!stored.ok) return stored
-    forgetRejection()
     await reset()
+    // Only now: until the reset is through, the watch can still take up rows of the previous account.
+    accountChanged(true)
     await refresh()
     return ok(undefined)
   }
 
   /** Without a token nothing tracked is shown, and connecting resets again, so a failed reset can wait. */
-  async function leaveAccount(): Promise<void> {
-    await reset().catch(() => {})
-    await refresh()
+  function resetOnLeaving(): Promise<void> {
+    return reset().catch(() => {})
   }
 
   return {
@@ -75,14 +75,16 @@ export function createConnection(deps: {
     disconnect: async () => {
       const cleared = await credentials.clear()
       if (!cleared.ok) return cleared
-      forgetRejection()
-      await leaveAccount()
+      await resetOnLeaving()
+      accountChanged(false)
+      await refresh()
       return cleared
     },
     dropRejectedToken: async () => {
       const cleared = await credentials.clear()
       // Even when it is still stored: the account is over, and a row left behind could still be asked about with it.
-      await leaveAccount()
+      await resetOnLeaving()
+      await refresh()
       return cleared
     }
   }

@@ -62,7 +62,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     importer: cli,
     store,
     resetBacklog: backlog.reset,
-    forgetRejection: watch.forgetRejection,
+    accountChanged: watch.accountChanged,
     refresh: () => refresh({ full: true })
   })
   const dispatcher = createFixDispatcher({

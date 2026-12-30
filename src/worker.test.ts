@@ -191,6 +191,23 @@ test('a token that cannot be read shows what is stored with the reason, not the 
   await b.worker.deactivate()
 })
 
+test('a token that cannot be read back right after connecting or disconnecting does not undo either on screen', async () => {
+  let read: () => { value: string | null } = () => ({ value: null })
+  const b = await boot({ results: { 'secrets.get': () => read() } })
+  await b.settle()
+  const notes = ['Orca cannot reach its secret storage.']
+  read = unavailable
+  assert.deepEqual(await b.worker.request('connection.saveToken', { token: TOKEN }), { ok: true })
+  assert.deepEqual(lastConnected(b).notes, notes)
+  read = () => ({ value: TOKEN })
+  await b.worker.command('refresh')
+  assert.deepEqual(lastConnected(b).queue.map(({ number }) => number), [412])
+  read = unavailable
+  await b.worker.command('disconnect')
+  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes })
+  await b.worker.deactivate()
+})
+
 test('the poll timer follows the watch: active while a pull request is queued, rescheduled after each tick, cancelled on deactivate', async () => {
   const b = await boot()
   await b.settle()
