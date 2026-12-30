@@ -1,13 +1,15 @@
 import { assert, test } from 'orca/testing'
 
 import { type DepartureEvent, type QueueStanding, repositoryKey } from '../domain/queue.ts'
-import { EMPTY_TRACKING, ok, type QueueReading, type Result, refuse } from './ports.ts'
+import { EMPTY_TRACKING, type LocalWorkspace, ok, type QueueReading, type Result, refuse } from './ports.ts'
 import {
   dispatchLogin,
   entry412,
   flakyLogin,
   harness,
   leave409,
+  openPullRequest,
+  project,
   ref409,
   ref412,
   repo,
@@ -15,10 +17,13 @@ import {
   stored409LeftAnd412Queued,
   stored409LeftWithFlakyLogin,
   stored409Queued,
+  stored409Requested,
   stored412,
   stored412Left,
   stored412LeftAnd415Queued,
   stored412Queued,
+  stored418Ready,
+  ws409,
   ws412,
   ws418,
   wsGhFails,
@@ -109,10 +114,43 @@ test('a workspace without a pull request is simply not tracked', async () => {
   assert.deepEqual(Object.keys(h.watch.state().tracking.pullRequests), ['acme/api#418'])
 })
 
-test('a pull request whose workspace is gone is dropped unless its row is a left row', async () => {
-  const h = harness({ tracking: stored412LeftAnd415Queued, workspaces: [] })
+test('of the pull requests whose workspace is gone, one that left or is still queued is kept and any other is dropped', async () => {
+  const pullRequests = { ...stored412LeftAnd415Queued.pullRequests, ...stored418Ready.pullRequests }
+  const h = harness({ tracking: { ...EMPTY_TRACKING, pullRequests }, workspaces: [], reading: { entries: [{ ...entry412, number: 415 }], paused: false } })
   await h.watch.refresh()
-  assert.deepEqual(Object.keys(h.watch.state().tracking.pullRequests), ['acme/api#412'])
+  assert.deepEqual(Object.entries(h.watch.state().tracking.pullRequests).map(([key, row]) => [key, row.standing.kind]), [['acme/api#412', 'left'], ['acme/api#415', 'queued']])
+})
+
+test('a requeued pull request whose workspace moved to another branch is tracked until it merges, and that is notified', async () => {
+  const h = harness({ tracking: stored409Requested, workspaces: [{ ...ws409, branch: 'fix/other' }], reading: { entries: [{ ...entry412, number: 409 }], paused: false } })
+  await h.watch.refresh()
+  assert.equal(standingOf(h, 'acme/api#409')?.kind, 'queued')
+  h.mergeQueue.read = async () => ok({ entries: [], paused: false })
+  h.mergeQueue.departuresSince = async () => ok([{ ...leave409, at: h.clock.now(), merged: true, code: 'PR_MERGED' }])
+  h.clock.advance(30_000)
+  await h.watch.refresh()
+  assert.deepEqual(standingOf(h, 'acme/api#409'), { kind: 'merged' })
+  h.clock.advance(300_000)
+  await h.watch.refresh()
+  assert.deepEqual(h.watch.state().tracking.pullRequests, {})
+  assert.deepEqual(h.notifier.notices, [{ kind: 'merged', pullRequest: ref409, branch: 'fix/login-timeout' }])
+})
+
+test('the queue of a repository with a requested or queued row is read even when none of its projects or workspaces is left', async () => {
+  for (const tracking of [stored409Requested, stored409Queued]) {
+    const h = harness({ tracking, workspaces: [], projects: [], reading: { entries: [{ ...entry412, number: 409 }], paused: false } })
+    await h.watch.refresh()
+    assert.deepEqual(h.mergeQueue.calls.filter((c) => c.method === 'read').map((c) => c.args), [[repo]])
+    assert.deepEqual(h.watch.state().repositories.map((r) => [r.ref, r.defaultBranch, r.projectIds, r.status]), [[repo, '', [], 'ok']])
+    assert.equal(standingOf(h, 'acme/api#409')?.kind, 'queued')
+  }
+})
+
+test('a repository that only a departed row still belongs to is not read', async () => {
+  const h = harness({ tracking: stored409Left, workspaces: [], projects: [] })
+  await h.watch.refresh()
+  assert.deepEqual(h.watch.state().repositories, [])
+  assert.equal(h.mergeQueue.calls.length, 0)
 })
 
 test('a pull request whose workspace moved to another branch is dropped, even when gh cannot answer for that branch', async () => {
@@ -173,6 +211,8 @@ test('a token removed between refreshes leaves nothing of the old account in the
 
 type Harness = ReturnType<typeof harness>
 const departureReads = (h: Harness) => h.mergeQueue.calls.filter((c) => c.method === 'departuresSince')
+const freshLookups = (h: Harness) =>
+  h.locator.calls.filter((c) => c.method === 'pullRequest' && (c.args[2] as { fresh?: boolean } | undefined)?.fresh).map((c) => c.args)
 const standingOf = (h: Harness, key: string) => h.watch.state().tracking.pullRequests[key]?.standing
 
 test('a pull request in the reading is queued', async () => {
@@ -283,8 +323,7 @@ test('a left pull request found on start-up is still reported', async () => {
 test('a queued pull request gone with no event is checked afresh on GitHub', async () => {
   const h = harness({ tracking: stored412Queued, freshState: { 'fix/cache-eviction': 'merged' } })
   await h.watch.refresh()
-  const fresh = h.locator.calls.filter((c) => c.method === 'pullRequest' && (c.args[2] as { fresh?: boolean } | undefined)?.fresh)
-  assert.equal(fresh.length, 1)
+  assert.equal(freshLookups(h).length, 1)
   assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'merged' })
   assert.equal(h.watch.state().tracking.pullRequests['acme/api#412']?.state, 'merged')
 })
@@ -294,6 +333,53 @@ test('a queued pull request gone with no event keeps its standing when GitHub ca
   await h.watch.refresh()
   assert.deepEqual(standingOf(h, 'acme/api#412'), stored412Queued.pullRequests['acme/api#412']?.standing)
   assert.deepEqual(h.notifier.notices, [])
+})
+
+test('a queued row that vanished without an event is looked up from another checkout of its repository', async () => {
+  const gone: LocalWorkspace[] = []
+  const nowElsewhere = [{ ...ws412, path: wsNotGitHub.path }]
+  for (const workspaces of [gone, nowElsewhere]) {
+    const h = harness({ tracking: stored412Queued, workspaces, freshState: { 'fix/cache-eviction': 'merged' } })
+    await h.watch.refresh()
+    assert.deepEqual(freshLookups(h), [[project.path, 'fix/cache-eviction', { fresh: true }]])
+    assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'merged' })
+    assert.deepEqual(h.notifier.notices, [{ kind: 'merged', pullRequest: ref412, branch: 'fix/cache-eviction' }])
+  }
+})
+
+test('a queued row that vanished without an event is looked up from its own workspace while that exists, whatever its branch', async () => {
+  const h = harness({ tracking: stored412Queued, workspaces: [ws418, { ...ws412, branch: 'fix/other' }], freshState: { 'fix/cache-eviction': 'merged' } })
+  await h.watch.refresh()
+  assert.deepEqual(freshLookups(h), [[ws412.path, 'fix/cache-eviction', { fresh: true }]])
+  assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'merged' })
+})
+
+test('with nowhere to ask, or another number under its branch, it settles as left without a reason', async () => {
+  const nowhere = harness({ tracking: stored412Queued, workspaces: [], projects: [] })
+  const none = harness({ tracking: stored412Queued, workspaces: [], pullRequests: { 'fix/cache-eviction': null } })
+  const another = harness({
+    tracking: stored412Queued,
+    workspaces: [],
+    pullRequests: { 'fix/cache-eviction': openPullRequest(420, 'fix/cache-eviction') },
+    freshState: { 'fix/cache-eviction': 'merged' }
+  })
+  for (const h of [nowhere, none, another]) {
+    await h.watch.refresh()
+    assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'left', at: h.clock.now(), code: null, reason: null, batchId: null, failedChecks: [], seen: false })
+    assert.deepEqual(h.notifier.notices, [{ kind: 'left', pullRequest: ref412, branch: 'fix/cache-eviction', reason: null }])
+  }
+})
+
+test('a refused lookup keeps it queued', async () => {
+  const pullRequestRefused = harness({ tracking: stored412Queued, workspaces: [], projects: [{ ...project, path: wsGhFails.path }] })
+  // Which repository the project belongs to is unknown, so it may be the one to ask.
+  const repositoryRefused = harness({ tracking: stored412Queued, workspaces: [], locatorRefusal: 'cli-not-logged-in' })
+  for (const h of [pullRequestRefused, repositoryRefused]) {
+    await h.watch.refresh()
+    assert.deepEqual(standingOf(h, 'acme/api#412'), stored412Queued.pullRequests['acme/api#412']?.standing)
+    assert.deepEqual(h.watch.state().problems.map((p) => p.code), ['cli-not-logged-in'])
+    assert.deepEqual(h.notifier.notices, [])
+  }
 })
 
 test('verdicts of a left row are re-read on each refresh, keeping the last known ones on failure', async () => {

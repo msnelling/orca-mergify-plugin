@@ -9,7 +9,7 @@ export const repo = { owner: 'acme', name: 'api' }
 export const ref409 = { repository: repo, number: 409 }
 export const ref412 = { repository: repo, number: 412 }
 export const ref418 = { repository: repo, number: 418 }
-const project: LocalProject = { id: 'p-api', name: 'api', path: '/work/api' }
+export const project: LocalProject = { id: 'p-api', name: 'api', path: '/work/api' }
 
 function workspace(number: number, path: string, branch: string): LocalWorkspace {
   return { id: `identity:ws-${number}`, projectId: project.id, name: path.slice('/work/'.length), path, branch }
@@ -24,7 +24,7 @@ export const wsNotGitHub = workspace(1, '/work/notes', 'main')
 /** `gh` is not logged in for its pull request lookup. */
 export const wsGhFails = workspace(409, '/work/api-login', 'fix/login-timeout')
 
-function openPullRequest(number: number, branch: string): LocatedPullRequest {
+export function openPullRequest(number: number, branch: string): LocatedPullRequest {
   return { number, state: 'open', headBranch: branch, baseBranch: 'main', url: `https://github.com/acme/api/pull/${number}` }
 }
 
@@ -51,6 +51,7 @@ export const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target:
 const left409 = left(409, 'fix/login-timeout', 'ci / test')
 const left412 = left(412, 'fix/cache-eviction', 'ci')
 const queued409 = row(409, 'fix/login-timeout', { kind: 'queued', entry: { number: 409, position: 2, ahead: 1, checks: null, estimatedMergeAt: null } })
+const requested409 = row(409, 'fix/login-timeout', { kind: 'requested', at: 1_699_999_999_000 })
 const queued412 = row(412, 'fix/cache-eviction', { kind: 'queued', entry: entry412 })
 const queued415 = row(415, 'feat/export-csv', { kind: 'queued', entry: { number: 415, position: 1, ahead: 0, checks: null, estimatedMergeAt: null } })
 
@@ -59,6 +60,7 @@ export const stored412Queued = tracking(queued412)
 export const stored418Ready = tracking(row(418, 'chore/bump-deps', { kind: 'not-queued' }))
 export const stored412Left = tracking(left412)
 export const stored412LeftAnd415Queued = tracking(left412, queued415)
+export const stored409Requested = tracking(requested409)
 export const stored409Queued = tracking(queued409)
 export const stored409Left = tracking(left409)
 export const stored409LeftWithFlakyLogin = tracking({ ...left409, failedTests: [flakyLogin] })
@@ -68,6 +70,7 @@ type Overrides = {
   token?: string | null
   tracking?: TrackingState
   workspaces?: LocalWorkspace[]
+  projects?: LocalProject[]
   /** Makes the listing of workspaces, or of projects, refuse with this code. */
   localRefusal?: RefusalCode
   projectsRefusal?: RefusalCode
@@ -107,7 +110,7 @@ export function harness(over: Overrides = {}) {
   }
   const holds409 = over.tracking?.pullRequests['acme/api#409'] !== undefined
   workspaces.local = async () => (over.localRefusal ? refuse(over.localRefusal) : ok(over.workspaces ?? (holds409 ? [ws412, ws418, ws409] : [ws412, ws418])))
-  workspaces.projects = async () => (over.projectsRefusal ? refuse(over.projectsRefusal) : ok([project]))
+  workspaces.projects = async () => (over.projectsRefusal ? refuse(over.projectsRefusal) : ok(over.projects ?? [project]))
   locator.repository = async (path) => {
     if (over.locatorRefusal) return refuse(over.locatorRefusal)
     return ok(path === wsNotGitHub.path ? null : { repository: repo, defaultBranch: 'main' })
