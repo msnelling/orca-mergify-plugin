@@ -31,7 +31,7 @@ function healthOf(testName: string, verdicts: TestVerdict[]): Health | null {
   return named.length > 0 && named.every((verdict) => verdict.health === 'healthy') ? 'healthy' : null
 }
 
-export function createTestBacklog(deps: { testHealth: TestHealth; store: TrackingStore; refresh: () => Promise<void> }): TestBacklog {
+export function createTestBacklog(deps: { testHealth: TestHealth; store: TrackingStore; refresh: (repository: RepositoryRef) => Promise<void> }): TestBacklog {
   const { testHealth, store, refresh } = deps
   let view: BacklogView | null = null
   /** Counts the loads and resets, so that only the answer to the latest one is kept. */
@@ -82,7 +82,7 @@ export function createTestBacklog(deps: { testHealth: TestHealth; store: Trackin
       selected = repository
       await load(repository)
       // What is on show still has the ended dispatches until a refresh.
-      if (await endHealthyDispatches(repository)) await refresh()
+      if (await endHealthyDispatches(repository)) await refresh(repository)
     },
     current: () => view,
     quarantine: async (repository, testName) => {
@@ -94,7 +94,7 @@ export function createTestBacklog(deps: { testHealth: TestHealth; store: Trackin
         await load(repository)
         await endHealthyDispatches(repository)
       }
-      await refresh()
+      await refresh(repository)
       return result
     },
     reset: () => {

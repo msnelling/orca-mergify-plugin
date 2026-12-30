@@ -953,3 +953,71 @@ test('runs that throw after publishing count as failed in a row too', async () =
   await assert.rejects(h.watch.refresh({ full: true }))
   assert.equal(h.watch.nextDelayMs(), 120_000)
 })
+
+const web = { owner: 'acme', name: 'web' }
+const reposRead = (h: Harness) => h.mergeQueue.calls.filter((c) => c.method === 'read').map((c) => c.args[0])
+
+/** As `harness`, with the #418 workspace checked out from a second repository. */
+function twoRepositories(over: Parameters<typeof harness>[0] = {}) {
+  const h = harness(over)
+  h.locator.repository = async (path) => ok({ repository: path === ws418.path ? web : repo, defaultBranch: 'main' })
+  return h
+}
+
+test('a named repository is read now though it is not due, and the lookup cache is kept', async () => {
+  const h = harness()
+  await h.watch.refresh()
+  h.clock.advance(10_000)
+  await h.watch.refresh({ repository: repo })
+  assert.equal(queueReads(h), 2)
+  assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 0)
+})
+
+test('naming a repository that is backing off does not read it', async () => {
+  const h = harness({ read: refuse('unavailable') })
+  await h.watch.refresh()
+  await h.watch.refresh({ repository: repo })
+  assert.equal(queueReads(h), 1)
+  h.clock.advance(600_000)
+  await h.watch.refresh({ repository: repo })
+  assert.equal(queueReads(h), 2)
+})
+
+test('naming a repository that has no queue, or is out of reach, leaves it marked', async () => {
+  for (const code of ['no-merge-queue', 'repository-inaccessible'] as const) {
+    const h = harness({ read: refuse(code) })
+    await h.watch.refresh()
+    h.clock.advance(600_000)
+    await h.watch.refresh({ repository: repo })
+    assert.equal(queueReads(h), 1)
+  }
+})
+
+test('naming a repository leaves the others to their own schedule', async () => {
+  const h = twoRepositories()
+  await h.watch.refresh()
+  h.clock.advance(10_000)
+  await h.watch.refresh({ repository: web })
+  assert.deepEqual(reposRead(h).slice(2), [web])
+})
+
+test('repositories named during a run are all read by the one run that follows', async () => {
+  const h = twoRepositories({ slowRead: true })
+  const calls = [h.watch.refresh(), h.watch.refresh({ repository: repo }), h.watch.refresh({ repository: web }), h.watch.refresh()]
+  h.release()
+  await Promise.all(calls)
+  assert.deepEqual(reposRead(h).slice(2).map((r) => repositoryKey(r as typeof repo)).sort(), ['acme/api', 'acme/web'])
+})
+
+test('a repository named by a run that fails is read by the one a waiting caller gets', async () => {
+  const h = harness()
+  await h.watch.refresh()
+  const read = held(h)
+  const named = h.watch.refresh({ repository: repo })
+  await read.started
+  const plain = h.watch.refresh()
+  h.mergeQueue.read = async () => emptyQueue
+  read.release(Promise.reject(new Error('socket closed')))
+  await Promise.all([named, plain])
+  assert.equal(queueReads(h), 3)
+})

@@ -1,4 +1,4 @@
-import { pullRequestKey, type PullRequestRef } from '../domain/queue.ts'
+import { pullRequestKey, type PullRequestRef, type RepositoryRef } from '../domain/queue.ts'
 import { type Clock, type MergeQueue, type Notifier, ok, type Result, refuse, type TrackedPullRequest, type TrackingStore, type Workspaces } from './ports.ts'
 
 export type QueueActions = {
@@ -24,7 +24,7 @@ export function createQueueActions(deps: {
   store: TrackingStore
   notifier: Notifier
   clock: Clock
-  refresh: () => Promise<void>
+  refresh: (repository: RepositoryRef) => Promise<void>
 }): QueueActions {
   const { mergeQueue, workspaces, store, notifier, clock, refresh } = deps
 
@@ -33,7 +33,7 @@ export function createQueueActions(deps: {
     const row = (await store.load()).pullRequests[key]
     if (!row) return refuse('no-pull-request')
     const result = await command(row.ref)
-    await refresh()
+    await refresh(row.ref.repository)
     return result
   }
 

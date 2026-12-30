@@ -1,5 +1,6 @@
 import { assert, test } from 'orca/testing'
 
+import type { RepositoryRef } from '../domain/queue.ts'
 import type { TestVerdict } from '../domain/test-health.ts'
 import { fakeStore, fakeTestHealth } from './fakes.ts'
 import { EMPTY_TRACKING, ok, refuse, type TestHealth, type TrackingState } from './ports.ts'
@@ -18,16 +19,16 @@ function make(over: { tracking?: TrackingState; backlog?: Answer<'backlog'>; ver
   if (backlogAnswer) testHealth.backlog = async () => backlogAnswer
   if (verdicts) testHealth.verdicts = async () => verdicts
   if (quarantine) testHealth.quarantine = async () => quarantine
-  let refreshes = 0
+  const refreshed: RepositoryRef[] = []
   const backlog = createTestBacklog({
     testHealth,
     store,
-    refresh: async () => {
-      refreshes += 1
+    refresh: async (repository) => {
+      refreshed.push(repository)
     }
   })
   const callsTo = (method: string) => testHealth.calls.filter((c) => c.method === method)
-  return { backlog, testHealth, store, callsTo, refreshes: () => refreshes }
+  return { backlog, testHealth, store, callsTo, refreshed }
 }
 
 test('nothing is loaded until a repository is selected', () => {
@@ -66,7 +67,7 @@ test('quarantine sends the plugin reason, reloads the backlog and refreshes', as
   assert.deepEqual(await m.backlog.quarantine(repo, 'test_login_timeout'), ok(undefined))
   assert.deepEqual(m.callsTo('quarantine')[0]?.args, [repo, 'test_login_timeout', 'Quarantined from the Mergify plugin for Orca.'])
   assert.equal(m.callsTo('backlog').length, 2)
-  assert.equal(m.refreshes(), 1)
+  assert.deepEqual(m.refreshed, [repo])
 })
 
 test('the reason names the branch of an agent already dispatched at that test', async () => {
@@ -98,7 +99,7 @@ test('loading a backlog ends the dispatches whose test Mergify now calls healthy
   assert.deepEqual(m.store.current().dispatches, [])
   assert.deepEqual(m.callsTo('verdicts')[0]?.args, [repo, ['test_login_timeout']])
   // So that what is on show loses the ended dispatch too.
-  assert.equal(m.refreshes(), 1)
+  assert.deepEqual(m.refreshed, [repo])
 })
 
 test('a test still failing under one of its identities keeps its dispatch', async () => {
@@ -106,7 +107,7 @@ test('a test still failing under one of its identities keeps its dispatch', asyn
   const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] }, verdicts: ok([healthy, flakyLogin]) })
   await m.backlog.select(repo)
   assert.deepEqual(m.store.current().dispatches, [dispatchLogin])
-  assert.equal(m.refreshes(), 0)
+  assert.deepEqual(m.refreshed, [])
 })
 
 test('no verdict call is made when the repository has no dispatch', async () => {

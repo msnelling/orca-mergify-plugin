@@ -1,9 +1,10 @@
 import { assert, test } from 'orca/testing'
 
+import type { RepositoryRef } from '../domain/queue.ts'
 import { fakeClock, fakeMergeQueue, fakeNotifier, fakeStore, fakeWorkspaces } from './fakes.ts'
 import { EMPTY_TRACKING, type LocalWorkspace, type MergeQueue, ok, type Result, refuse, type TrackingState } from './ports.ts'
 import { createQueueActions } from './queue-pull-request.ts'
-import { ref409, ref412, ref418, stored409Left, stored409Queued, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
+import { harness, ref409, ref412, ref418, repo, stored409Left, stored409Queued, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
 
 function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; focusedRefusal?: Result<never>; queue?: MergeQueue['queue'] } = {}) {
   const mergeQueue = fakeMergeQueue()
@@ -13,18 +14,18 @@ function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; 
   const clock = fakeClock()
   if (over.queue) mergeQueue.queue = over.queue
   workspaces.focused = async () => over.focusedRefusal ?? ok(over.focused ?? null)
-  let refreshes = 0
+  const refreshed: RepositoryRef[] = []
   const actions = createQueueActions({
     mergeQueue,
     workspaces,
     store,
     notifier,
     clock,
-    refresh: async () => {
-      refreshes += 1
+    refresh: async (repository) => {
+      refreshed.push(repository)
     }
   })
-  return { actions, mergeQueue, store, notifier, clock, refreshes: () => refreshes }
+  return { actions, mergeQueue, store, notifier, clock, refreshed }
 }
 
 test('queue asks Mergify, records the pending request, and refreshes', async () => {
@@ -32,7 +33,7 @@ test('queue asks Mergify, records the pending request, and refreshes', async () 
   assert.deepEqual(await m.actions.queue('acme/api#418'), ok(undefined))
   assert.deepEqual(m.mergeQueue.calls, [{ method: 'queue', args: [ref418] }])
   assert.deepEqual(m.store.current().pullRequests['acme/api#418']?.standing, { kind: 'requested', at: m.clock.now() })
-  assert.equal(m.refreshes(), 1)
+  assert.deepEqual(m.refreshed, [repo])
 })
 
 test('a request the store saves later keeps the time it was made', async () => {
@@ -49,6 +50,16 @@ test('a request the store saves later keeps the time it was made', async () => {
   assert.deepEqual(changes[0]?.(stored418Ready).pullRequests['acme/api#418']?.standing, { kind: 'requested', at: requestedAt })
 })
 
+test('queueing on an idle repository brings its next read to the active interval', async () => {
+  const h = harness({ tracking: stored418Ready })
+  const { mergeQueue, workspaces, store, notifier, clock, watch } = h
+  const actions = createQueueActions({ mergeQueue, workspaces, store, notifier, clock, refresh: (repository) => watch.refresh({ repository }) })
+  await watch.refresh()
+  assert.equal(watch.nextDelayMs(), 300_000)
+  await actions.queue('acme/api#418')
+  assert.equal(watch.nextDelayMs(), 30_000)
+})
+
 test('requeue is queue on a left row: the left standing gives way to the request', async () => {
   const m = make(stored409Left)
   await m.actions.queue('acme/api#409')
@@ -59,7 +70,7 @@ test("a refusal is relayed with Mergify's code, changes nothing, and still refre
   const m = make(stored418Ready, { queue: async () => refuse('not-queueable', 'The pull request is closed.') })
   assert.deepEqual(await m.actions.queue('acme/api#418'), refuse('not-queueable', 'The pull request is closed.'))
   assert.deepEqual(m.store.current(), stored418Ready)
-  assert.equal(m.refreshes(), 1)
+  assert.deepEqual(m.refreshed, [repo])
 })
 
 test('a row that is gone by the time Mergify answers is not written back', async () => {
@@ -84,7 +95,7 @@ test('dequeue asks Mergify and refreshes; it does not invent a standing', async 
   assert.deepEqual(await m.actions.dequeue('acme/api#412'), ok(undefined))
   assert.deepEqual(m.mergeQueue.calls, [{ method: 'dequeue', args: [ref412] }])
   assert.deepEqual(m.store.current(), stored412Queued)
-  assert.equal(m.refreshes(), 1)
+  assert.deepEqual(m.refreshed, [repo])
 })
 
 test('the focused commands act on the focused workspace and report by notice', async () => {
