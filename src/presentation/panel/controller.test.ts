@@ -72,14 +72,14 @@ test('a refusal, or a worker that cannot be reached, is shown where the press wa
   assert.equal(p.model().refusal, null)
 })
 
-test('a refusal and the open tests go with the repository they are about, and stay while it does', async () => {
+test('a refusal and the full list of tests go with the repository they are about, and stay while it does', async () => {
   const p = await open(fixtures.queued, { 'queue.add': { ok: false, message: 'No.' } })
-  await p.controller.press({ do: 'show-tests', repository: 'acme/api' })
+  await p.controller.press({ do: 'all-tests' })
   await p.controller.press(queue418)
-  p.controller.show(fixtures.backlog)
-  assert.deepEqual([p.model().refusal?.message, p.model().testsOpen], ['No.', true])
+  p.controller.show(fixtures.ready)
+  assert.deepEqual([p.model().refusal?.message, p.model().allTests], ['No.', true])
   p.controller.show(fixtures.noQueue)
-  assert.deepEqual([p.model().refusal, p.model().testsOpen], [null, false])
+  assert.deepEqual([p.model().refusal, p.model().allTests], [null, false])
 })
 
 test('why connecting failed is left to the snapshot; only an unreachable worker is told beside it', async () => {
@@ -132,15 +132,24 @@ test('with no connection under way, opening the token field asks the worker noth
   assert.deepEqual([p.model().pasting, p.sent], [true, []])
 })
 
-test('showing the tests loads them, each time; hiding them asks nothing', async () => {
-  const p = await open()
-  const showing = p.controller.press({ do: 'show-tests', repository: 'acme/api' })
-  assert.deepEqual([p.model().testsOpen, p.model().pending.size], [true, 1])
-  await showing
-  await p.controller.press({ do: 'hide-tests' })
-  assert.equal(p.model().testsOpen, false)
-  await p.controller.press({ do: 'show-tests', repository: 'acme/api' })
-  assert.deepEqual(p.sent.map(({ name, input }) => [name, input]), Array(2).fill(['backlog.select', { repository: 'acme/api' }]))
+const askedForTests = (sent: Sent[]) => sent.filter(({ name }) => name === 'backlog.select').map(({ input }) => input)
+
+test('the tests of a repository are read once when it comes on show, and again on a press', async () => {
+  const p = await open(fixtures.scanning)
+  p.controller.show(fixtures.empty)
+  assert.equal(p.model().pending.size, 1)
+  await new Promise((resolve) => setImmediate(resolve))
+  p.controller.show(fixtures.empty)
+  assert.deepEqual(askedForTests(p.sent), [{ repository: 'acme/api' }])
+  await p.controller.press({ do: 'load-tests', repository: 'acme/api' })
+  assert.equal(askedForTests(p.sent).length, 2)
+})
+
+test('tests that are loaded, or that there are none of without a queue, are not asked for', async () => {
+  const p = await open(fixtures.scanning)
+  p.controller.show(fixtures.ready)
+  p.controller.show(fixtures.noQueue)
+  assert.deepEqual(askedForTests(p.sent), [])
 })
 
 test('a post with an unseen departure asks for the state again, which is the seen signal', async () => {

@@ -10,8 +10,8 @@ export type RequestPress = { [Name in RequestName]: { do: 'request'; name: Name;
 export type Press =
   | RequestPress
   | { do: 'open'; pullRequest: string; url: string }
-  | { do: 'load' | 'paste-token' | 'retry-connect' | 'leave-connect' | 'hide-tests' | 'show-settings' | 'hide-settings' }
-  | { do: 'show-tests'; repository: string }
+  | { do: 'load' | 'paste-token' | 'retry-connect' | 'leave-connect' | 'all-tests' | 'show-settings' | 'hide-settings' }
+  | { do: 'load-tests'; repository: string }
 
 export type PanelModel = {
   /** What the worker last reported; null until it answers. */
@@ -22,7 +22,8 @@ export type PanelModel = {
   pasting: boolean
   /** The token as typed: held in memory only, never drawn, and dropped once connected. */
   draft: string
-  testsOpen: boolean
+  /** Every test is shown, not only the first few. */
+  allTests: boolean
   settingsOpen: boolean
   /** The presses, as JSON, that the worker has yet to answer. */
   pending: ReadonlySet<string>
@@ -36,7 +37,7 @@ export const INITIAL: PanelModel = {
   unreachable: false,
   pasting: false,
   draft: '',
-  testsOpen: false,
+  allTests: false,
   settingsOpen: false,
   pending: new Set(),
   refusal: null,

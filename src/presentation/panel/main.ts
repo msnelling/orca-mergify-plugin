@@ -2,7 +2,7 @@
 import { Idiomorph } from '../../vendor/idiomorph/idiomorph.esm.js'
 import { createController } from './controller.ts'
 import { INITIAL, type PanelModel, type Press } from './model.ts'
-import { STYLES } from './styles.ts'
+import { stylesWith } from './styles.ts'
 import { view } from './view.ts'
 
 const TOKEN_FIELD = 'token'
@@ -10,7 +10,7 @@ const TOKEN_FIELD = 'token'
 const REDRAW_MS = 30_000
 
 const style = document.createElement('style')
-style.textContent = STYLES
+style.textContent = stylesWith(new URL('../../vendor/geist/Geist-Variable.woff2', import.meta.url).href)
 document.head.append(style)
 document.documentElement.lang = 'en-GB'
 const root = document.createElement('main')
@@ -28,6 +28,8 @@ function draw(model: PanelModel): void {
   Idiomorph.morph(root, view(model, Date.now()).markup, {
     morphStyle: 'innerHTML',
     callbacks: {
+      // Which rows are open is up to whoever reads them.
+      beforeAttributeUpdated: (name) => name !== 'open',
       beforeNodeMorphed: (before, after) => {
         // What has been typed is the field's own: the markup never holds the token.
         if (before instanceof HTMLInputElement && after instanceof HTMLInputElement) {

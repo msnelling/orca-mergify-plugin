@@ -95,6 +95,8 @@ export type FixRequest =
 declare module 'orca' {
   interface PluginRequests {
     'state.get': { output: Snapshot }
+    /** Reads everything again. */
+    'state.refresh': { output: ActionResult }
     'connection.useCli': { output: ActionResult }
     'connection.saveToken': { input: { token: string }; output: ActionResult }
     /** Gives up the connection under way, or puts away one that failed. */

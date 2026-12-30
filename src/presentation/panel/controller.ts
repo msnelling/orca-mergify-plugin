@@ -37,12 +37,17 @@ function placeOf(snapshot: Snapshot | null): string {
   return `${snapshot?.status} ${shownRepository(snapshot)}`
 }
 
+function needsTests(snapshot: Snapshot): boolean {
+  return snapshot.status === 'connected' && typeof snapshot.repository === 'object' && snapshot.repository.tests?.isLoaded === false
+}
+
 function hasUnseen(snapshot: Snapshot): boolean {
   return snapshot.status === 'connected' && typeof snapshot.repository === 'object' && snapshot.repository.unseenDepartures > 0
 }
 
 export function createController(host: Host): Controller {
   let model = INITIAL
+  let testsAskedFor: string | null = null
 
   function change(next: Partial<PanelModel>): void {
     model = { ...model, ...next }
@@ -57,8 +62,9 @@ export function createController(host: Host): Controller {
       snapshot: next,
       unreachable: false,
       ...(connectionChanged ? { draft: '', pasting: false, settingsOpen: false } : {}),
-      ...(placeOf(next) !== placeOf(previous) ? { refusal: null, testsOpen: false, merged: null } : {})
+      ...(placeOf(next) !== placeOf(previous) ? { refusal: null, allTests: false, merged: null } : {})
     })
+    loadTests(next)
   }
 
   async function load(): Promise<void> {
@@ -141,16 +147,23 @@ export function createController(host: Host): Controller {
         return leaveAttempt(false)
       case 'retry-connect':
         return retryConnect()
-      case 'show-tests':
-        change({ testsOpen: true })
+      case 'load-tests':
         return ask(JSON.stringify(pressed), TESTS, 'backlog.select', { repository: pressed.repository })
       case 'show-settings':
         return change({ settingsOpen: true })
       case 'hide-settings':
         return change({ settingsOpen: false })
-      case 'hide-tests':
-        return change({ testsOpen: false })
+      case 'all-tests':
+        return change({ allTests: true })
     }
+  }
+
+  /** Once for each repository that comes on show: after that, the tests are read again on a press. */
+  function loadTests(snapshot: Snapshot): void {
+    const repository = shownRepository(snapshot)
+    if (repository === null || repository === testsAskedFor || !needsTests(snapshot)) return
+    testsAskedFor = repository
+    void press({ do: 'load-tests', repository })
   }
 
   return {
