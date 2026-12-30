@@ -13,7 +13,7 @@ export type QueueStanding =
 export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; now: number }
 export type QueueTransition = { key: string; kind: 'merged' } | { key: string; kind: 'left'; reason: string | null }
 
-export const QUEUE_REQUEST_GRACE_MS = 300_000
+const QUEUE_REQUEST_GRACE_MS = 300_000
 
 export function repositoryKey(r: RepositoryRef): string {
   return `${r.owner}/${r.name}`

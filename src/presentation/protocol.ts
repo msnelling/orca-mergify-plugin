@@ -28,7 +28,6 @@ declare module 'orca' {
     'fix.dispatch': { input: FixRequest; output: ActionResult }
     'fix.clear': { input: { key: string }; output: ActionResult }
     'fix.open': { input: { workspaceId: string }; output: ActionResult }
-    'refresh': { output: ActionResult }
   }
   interface PluginPanelEvents {
     'state.changed': Snapshot

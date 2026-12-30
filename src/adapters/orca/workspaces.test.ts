@@ -36,8 +36,8 @@ function idsOf(listing: Result<{ id: string }[]>): string[] {
 test('only workspaces on this machine are listed, mapped field by field', async () => {
   const m = await mountOrca({ results: { 'workspace.list': list } })
   assert.deepEqual(await createWorkspaces(m.orca).local(), ok([
-    { id: 'identity:ws-412', projectId: 'p-api', name: 'api-cache', path: '/work/api-cache', branch: 'fix/cache-eviction' },
-    { id: 'identity:ws-418', projectId: 'p-api', name: 'api-deps', path: '/work/api-deps', branch: 'chore/bump-deps' }
+    { id: 'identity:ws-412', projectId: 'p-api', path: '/work/api-cache', branch: 'fix/cache-eviction' },
+    { id: 'identity:ws-418', projectId: 'p-api', path: '/work/api-deps', branch: 'chore/bump-deps' }
   ]))
 })
 
@@ -48,7 +48,7 @@ test('only local git projects are listed', async () => {
     { id: 'p-far', name: 'far', kind: 'git' as const, hostId: 'ssh:build-box', path: '/srv/far' }
   ]
   const m = await mountOrca({ results: { 'project.list': { projects, truncated: false } } })
-  assert.deepEqual(await createWorkspaces(m.orca).projects(), ok([{ id: 'p-api', name: 'api', path: '/work/api' }]))
+  assert.deepEqual(await createWorkspaces(m.orca).projects(), ok([{ id: 'p-api', path: '/work/api' }]))
 })
 
 test('the focused workspace is joined to its list row; a remote or unknown one is null', async () => {
@@ -56,7 +56,7 @@ test('the focused workspace is joined to its list row; a remote or unknown one i
     const m = await mountOrca({ results: { 'workspace.list': list, 'workspace.readContext': context } })
     return createWorkspaces(m.orca).focused()
   }
-  const listed = { id: 'identity:ws-418', projectId: 'p-api', name: 'api-deps', path: '/work/api-deps', branch: 'chore/bump-deps' }
+  const listed = { id: 'identity:ws-418', projectId: 'p-api', path: '/work/api-deps', branch: 'chore/bump-deps' }
   assert.deepEqual(await at({ workspaceId: 'identity:ws-418', branch: 'chore/bump-deps', displayName: 'api-deps', terminals: [] }), ok(listed))
   const elsewhere = [null, { branch: 'x', displayName: 'x', terminals: [] }, { workspaceId: 'identity:ws-ssh', branch: 'feat/x', displayName: 'x', terminals: [] }]
   for (const context of elsewhere) assert.deepEqual(await at(context), ok(null))

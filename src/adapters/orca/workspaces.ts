@@ -48,7 +48,7 @@ export function createWorkspaces(orca: OrcaWorkerApi): Workspaces {
     for (const id of removed) if (!held.has(id)) removed.delete(id)
     const rows = list.workspaces.filter((row) => isLocal(row) && !removed.has(row.id))
     listedBranches = new Map(rows.map(({ id, branch }) => [id, branch]))
-    return ok(rows.map(({ id, projectId, name, path, branch }) => ({ id, projectId: projectId ?? null, name, path, branch })))
+    return ok(rows.map(({ id, projectId, path, branch }) => ({ id, projectId: projectId ?? null, path, branch })))
   }
 
   return {
@@ -56,7 +56,7 @@ export function createWorkspaces(orca: OrcaWorkerApi): Workspaces {
     projects: async () => {
       try {
         const { projects } = await orca.host.call('project.list')
-        return ok(projects.filter((project) => project.kind === 'git' && isLocal(project)).map(({ id, name, path }) => ({ id, name, path })))
+        return ok(projects.filter((project) => project.kind === 'git' && isLocal(project)).map(({ id, path }) => ({ id, path })))
       } catch {
         return refuse('host-unavailable')
       }

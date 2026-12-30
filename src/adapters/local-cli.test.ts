@@ -5,13 +5,12 @@ import { type ExecScript, fakeExec } from './fake-exec.ts'
 import { createLocalCli } from './local-cli.ts'
 import { type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
 
-const VIEW_412 = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,baseRefName,url', '--']
+const VIEW_412 = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url', '--']
 const PR_412 = {
   number: 412,
   state: 'OPEN',
   isDraft: false,
   headRefName: 'fix/cache-eviction',
-  baseRefName: 'main',
   url: 'https://github.com/acme/api/pull/412'
 }
 const REPO = { nameWithOwner: 'acme/api', defaultBranchRef: { name: 'main' } }
@@ -94,7 +93,6 @@ test('a pull request is resolved by branch with its state', async () => {
       number: 412,
       state: 'open',
       headBranch: 'fix/cache-eviction',
-      baseBranch: 'main',
       url: 'https://github.com/acme/api/pull/412'
     })
   )

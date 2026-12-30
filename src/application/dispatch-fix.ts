@@ -2,7 +2,6 @@ import { type BriefInput, canDispatch, composeBrief, type FixDispatch, type FixT
 import { type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { mergeVerdicts } from '../domain/test-health.ts'
 import {
-  type Clock,
   type FixAgentLauncher,
   type LocalProject,
   ok,
@@ -29,11 +28,10 @@ export function createFixDispatcher(deps: {
   workspaces: Workspaces
   locator: PullRequestLocator
   store: TrackingStore
-  clock: Clock
   agent: () => Promise<string>
   refresh: () => Promise<void>
 }): FixDispatcher {
-  const { testHealth, launcher, workspaces, locator, store, clock, refresh } = deps
+  const { testHealth, launcher, workspaces, locator, store, refresh } = deps
   /** The targets being dispatched at: the store knows of a dispatch only once its workspace exists. */
   const inFlight = new Set<string>()
 
@@ -73,7 +71,7 @@ export function createFixDispatcher(deps: {
     const launched = await launcher.launch({ projectId: project.id, name: fixWorkspaceName(target), baseBranch: defaultBranch, agent: await deps.agent(), brief })
     if (!launched.ok) return launched
     const { workspaceId, branch, agentStarted } = launched.value
-    const dispatch: FixDispatch = { key, target, workspaceId, branch, startedAt: clock.now(), agentStarted }
+    const dispatch: FixDispatch = { key, target, workspaceId, branch, agentStarted }
     await store.update((latest) => ({ ...latest, dispatches: [...latest.dispatches, dispatch] }))
     await refresh()
     return ok(dispatch)

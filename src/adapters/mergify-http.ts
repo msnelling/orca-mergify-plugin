@@ -73,7 +73,7 @@ type WireBatch = {
   checks_summary: { passed: number; total: number }
   pull_requests: WireWaiting[]
 }
-type WireStatus = { batches: WireBatch[]; waiting_pull_requests: WireWaiting[]; pause?: { paused: boolean } | null }
+type WireStatus = { batches: WireBatch[]; waiting_pull_requests: WireWaiting[] }
 type WireLeaveEvent = {
   received_at: string
   pull_request: number | null
@@ -110,8 +110,7 @@ const isBatch = shape<WireBatch>({
 
 const isStatus = shape<WireStatus>({
   batches: arrayOf(isBatch),
-  waiting_pull_requests: arrayOf(isWaiting),
-  pause: optional(nullable(shape<{ paused: boolean }>({ paused: isBoolean })))
+  waiting_pull_requests: arrayOf(isWaiting)
 })
 
 const isLeaveEvent = shape<WireLeaveEvent>({
@@ -172,7 +171,7 @@ const toFailureSamples = ({ failures }: WireFailures): FailureSample[] =>
 const timeOf = (eta: string | null | undefined) => (eta ? Date.parse(eta) : null)
 
 /** Batched pull requests are ahead of waiting ones; each is behind the one listed before it. */
-function toReading({ batches, waiting_pull_requests, pause }: WireStatus): QueueReading {
+function toReading({ batches, waiting_pull_requests }: WireStatus): QueueReading {
   const listed = [
     ...batches.flatMap((batch) =>
       batch.pull_requests.map((pull) => ({
@@ -192,7 +191,7 @@ function toReading({ batches, waiting_pull_requests, pause }: WireStatus): Queue
     position: index + 1,
     ahead: listed[index - 1]?.number ?? null
   }))
-  return { entries, paused: pause?.paused ?? false }
+  return { entries }
 }
 
 /** An event that names no pull request is nobody's departure. */

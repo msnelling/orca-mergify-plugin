@@ -10,7 +10,6 @@ const d = (target: FixTarget): FixDispatch => ({
   target,
   workspaceId: 'identity:ws-fix',
   branch: 'fix/flaky-test-login-timeout',
-  startedAt: 1,
   agentStarted: true
 })
 

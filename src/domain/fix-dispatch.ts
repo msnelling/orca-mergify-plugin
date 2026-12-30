@@ -4,7 +4,7 @@ import type { FailureSample, Health, Impact } from './test-health.ts'
 export type FixTarget =
   | { kind: 'test'; repository: RepositoryRef; testName: string; testId: string | null }
   | { kind: 'check'; pullRequest: PullRequestRef; checkName: string }
-export type FixDispatch = { key: string; target: FixTarget; workspaceId: string; branch: string | null; startedAt: number; agentStarted: boolean }
+export type FixDispatch = { key: string; target: FixTarget; workspaceId: string; branch: string | null; agentStarted: boolean }
 export type BriefInput = {
   target: FixTarget
   defaultBranch: string

@@ -9,10 +9,10 @@ export const repo = { owner: 'acme', name: 'api' }
 export const ref409 = { repository: repo, number: 409 }
 export const ref412 = { repository: repo, number: 412 }
 export const ref418 = { repository: repo, number: 418 }
-export const project: LocalProject = { id: 'p-api', name: 'api', path: '/work/api' }
+export const project: LocalProject = { id: 'p-api', path: '/work/api' }
 
 function workspace(number: number, path: string, branch: string): LocalWorkspace {
-  return { id: `identity:ws-${number}`, projectId: project.id, name: path.slice('/work/'.length), path, branch }
+  return { id: `identity:ws-${number}`, projectId: project.id, path, branch }
 }
 
 export const ws412 = workspace(412, '/work/api-cache', 'fix/cache-eviction')
@@ -25,7 +25,7 @@ export const wsNotGitHub: LocalWorkspace = { ...workspace(1, '/work/notes', 'mai
 export const wsGhFails = workspace(409, '/work/api-login', 'fix/login-timeout')
 
 export function openPullRequest(number: number, branch: string): LocatedPullRequest {
-  return { number, state: 'open', headBranch: branch, baseBranch: 'main', url: `https://github.com/acme/api/pull/${number}` }
+  return { number, state: 'open', headBranch: branch, url: `https://github.com/acme/api/pull/${number}` }
 }
 
 function row(number: number, branch: string, standing: QueueStanding): TrackedPullRequest {
@@ -46,7 +46,7 @@ export const leave409: DepartureEvent = { number: 409, at: 1_699_999_990_000, me
 export const flakyLogin: TestVerdict = { testId: 't-login', name: 'test_login_timeout', health: 'flaky', impact: 'high', quarantined: false }
 
 const fixLogin: FixTarget = { kind: 'test', repository: repo, testName: flakyLogin.name, testId: flakyLogin.testId }
-export const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target: fixLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', startedAt: 1_699_999_000_000, agentStarted: true }
+export const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target: fixLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true }
 
 const left409 = left(409, 'fix/login-timeout', 'ci / test')
 const left412 = left(412, 'fix/cache-eviction', 'ci')
@@ -128,7 +128,7 @@ export function harness(over: Overrides = {}) {
   })
   mergeQueue.read = async () => {
     if (over.slowRead) await released
-    return over.read ?? ok(over.reading ?? { entries: [], paused: false })
+    return over.read ?? ok(over.reading ?? { entries: [] })
   }
   mergeQueue.departuresSince = async () => over.departures ?? ok([])
   testHealth.failedTests = async () => over.failedTests ?? ok([])

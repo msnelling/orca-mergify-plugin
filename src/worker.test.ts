@@ -90,7 +90,7 @@ const commandLine: ExecScript = (file, args) => {
   const branch = args.at(-1) ?? ''
   const number = BRANCHES[branch]
   if (number === undefined) return { exitCode: 1, stdout: '', stderr: 'no pull requests found' }
-  return answered({ number, state: 'OPEN', isDraft: false, headRefName: branch, baseRefName: 'main', url: `https://github.com/acme/api/pull/${number}` })
+  return answered({ number, state: 'OPEN', isDraft: false, headRefName: branch, url: `https://github.com/acme/api/pull/${number}` })
 }
 
 async function boot(over: Boot = {}) {
@@ -218,9 +218,10 @@ test('a refresh that ends after deactivate starts no timer and posts nothing', a
   const b = await boot()
   await b.settle()
   const before = [b.clock.scheduled.length, b.worker.posts.length]
-  const refresh = b.worker.request('refresh')
+  const refresh = b.worker.command('refresh')
   await b.worker.deactivate()
-  assert.deepEqual(await refresh, { ok: true })
+  await refresh
+  assert.deepEqual(b.worker.logs, [])
   await b.settle()
   assert.deepEqual([b.clock.scheduled.length, b.worker.posts.length], before)
   assert.equal(b.clock.cancelled, b.clock.scheduled.length)
@@ -294,7 +295,6 @@ test('panel requests reach their use cases and answer with a typed result', asyn
   assert.deepEqual(await b.worker.request('fix.dispatch', { kind: 'check', pullRequest: 'acme/api#999', checkName: 'ci / test', projectId: null }), refused('no-pull-request'))
   assert.deepEqual(await b.worker.request('fix.open', { workspaceId: 'identity:ws-412' }), { ok: true })
   assert.deepEqual(b.host.callsOf('workspace.open'), [{ workspaceId: 'identity:ws-412' }])
-  assert.deepEqual(await b.worker.request('refresh'), { ok: true })
   await b.worker.deactivate()
 })
 
@@ -404,7 +404,7 @@ test('an unexpected throw inside a handler becomes a typed refusal and a log lin
   })
   await b.settle()
   const logged = b.worker.logs.length
-  assert.deepEqual(await b.worker.request('refresh'), refused('unknown'))
+  assert.deepEqual(await b.worker.request('fix.clear', { key: 'test:acme/api:test_login_timeout' }), refused('unknown'))
   assert.equal(b.worker.logs.length, logged + 1)
   assert.match(b.worker.logs.at(-1) ?? '', /^\w*Error$/)
   assert.deepEqual(b.worker.logs.filter((line) => line.includes(TOKEN)), [])

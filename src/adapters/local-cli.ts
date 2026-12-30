@@ -18,7 +18,7 @@ const MAX_GH_AT_ONCE = 6
 const GH_NOT_LOGGED_IN_EXIT = 4
 const TOKEN_ARGS = ['auth', 'token', '--api-url', 'https://api.mergify.com']
 const REPOSITORY_ARGS = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
-const PULL_REQUEST_ARGS = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,baseRefName,url']
+const PULL_REQUEST_ARGS = ['pr', 'view', '--json', 'number,state,isDraft,headRefName,url']
 // What gh says, with exit 1, when there is nothing to find. Any other failure says nothing either way.
 const NO_PULL_REQUEST = /no pull requests? found/i
 const NO_GITHUB_REPOSITORY = /not a git repository|no git remotes found|none of the git remotes/i
@@ -29,7 +29,6 @@ type WirePullRequest = {
   state: 'OPEN' | 'MERGED' | 'CLOSED'
   isDraft: boolean
   headRefName: string
-  baseRefName: string
   url: string
 }
 
@@ -43,7 +42,6 @@ const isPullRequest = shape<WirePullRequest>({
   state: oneOf<WirePullRequest['state']>({ OPEN: true, MERGED: true, CLOSED: true }),
   isDraft: isBoolean,
   headRefName: isString,
-  baseRefName: isString,
   url: isString
 })
 
@@ -61,8 +59,8 @@ function stateOf({ state, isDraft }: WirePullRequest): PullRequestState {
 
 function toPullRequest(json: unknown): LocatedPullRequest | null {
   if (!isPullRequest(json)) return null
-  const { number, headRefName, baseRefName, url } = json
-  return { number, state: stateOf(json), headBranch: headRefName, baseBranch: baseRefName, url }
+  const { number, headRefName, url } = json
+  return { number, state: stateOf(json), headBranch: headRefName, url }
 }
 
 /** Runs at most `limit` tasks at once, the others in the order they came. */

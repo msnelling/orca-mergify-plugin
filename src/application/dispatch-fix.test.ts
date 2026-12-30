@@ -2,13 +2,13 @@ import { assert, test } from 'orca/testing'
 
 import type { FixTarget } from '../domain/fix-dispatch.ts'
 import { createFixDispatcher } from './dispatch-fix.ts'
-import { fakeClock, fakeLauncher, fakeLocator, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
+import { fakeLauncher, fakeLocator, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
 import { EMPTY_TRACKING, type FixAgentLauncher, type LaunchedFix, type LocalProject, ok, type Result, refuse, type TestHealth, type TrackingState } from './ports.ts'
 import { dispatchLogin, flakyLogin, ref409, repo } from './watch-harness.ts'
 
-const pApi: LocalProject = { id: 'p-api', name: 'api', path: '/work/api' }
-const pApiAgain: LocalProject = { id: 'p-api-2', name: 'api-2', path: '/work/api-2' }
-const pOther: LocalProject = { id: 'p-web', name: 'web', path: '/work/web' }
+const pApi: LocalProject = { id: 'p-api', path: '/work/api' }
+const pApiAgain: LocalProject = { id: 'p-api-2', path: '/work/api-2' }
+const pOther: LocalProject = { id: 'p-web', path: '/work/web' }
 const testLogin: FixTarget = { kind: 'test', repository: repo, testName: flakyLogin.name, testId: flakyLogin.testId }
 const checkLint: FixTarget = { kind: 'check', pullRequest: ref409, checkName: 'build / lint' }
 const launched: LaunchedFix = { workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true }
@@ -58,7 +58,6 @@ function make(over: Overrides = {}) {
   }
 
   const store = fakeStore(over.tracking)
-  const clock = fakeClock()
   let refreshes = 0
   const fix = createFixDispatcher({
     testHealth,
@@ -66,14 +65,13 @@ function make(over: Overrides = {}) {
     workspaces,
     locator,
     store,
-    clock,
     agent: async () => 'claude',
     refresh: async () => {
       refreshes += 1
     }
   })
   const sent = () => launcher.calls[0]?.args[0] as Request
-  return { fix, testHealth, launcher, store, clock, release, sent, refreshes: () => refreshes }
+  return { fix, testHealth, launcher, store, release, sent, refreshes: () => refreshes }
 }
 
 test('a backlog test is fixed in the first local project of its repository, from the default branch', async () => {
@@ -82,7 +80,7 @@ test('a backlog test is fixed in the first local project of its repository, from
   const sent = m.sent()
   assert.deepEqual({ ...sent, brief: undefined }, { projectId: 'p-api', name: 'fix-flaky-test-login-timeout', baseBranch: 'main', agent: 'claude', brief: undefined })
   for (const part of ['test_login_timeout', 'flaky', 'high impact', 'TimeoutError']) assert.ok(sent.brief.includes(part), part)
-  const record = { key: 'test:acme/api:test_login_timeout', target: testLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', startedAt: m.clock.now(), agentStarted: true }
+  const record = { key: 'test:acme/api:test_login_timeout', target: testLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true }
   assert.deepEqual(r, ok(record))
   assert.deepEqual(m.store.current().dispatches, [record])
   assert.equal(m.refreshes(), 1)

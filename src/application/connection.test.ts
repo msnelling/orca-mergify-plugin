@@ -136,8 +136,3 @@ test('connecting replaces a previous account and drops what was tracked for it',
   await connection.connectWithToken('mut_test_0000')
   assert.deepEqual(store.current(), EMPTY_TRACKING)
 })
-
-test('isConnected reflects the stored token', async () => {
-  assert.equal(await make().connection.isConnected(), false)
-  assert.equal(await make({ token: 'mut_test_0000' }).connection.isConnected(), true)
-})

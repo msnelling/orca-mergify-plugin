@@ -63,7 +63,6 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     workspaces,
     locator: cli,
     store,
-    clock,
     agent: async () => (await settings.read()).agent,
     refresh: () => refresh()
   })
@@ -198,7 +197,6 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   )
   orca.panels.handle('fix.clear', answer(async ({ key }) => ok(await dispatcher.clear(key))))
   orca.panels.handle('fix.open', answer(({ workspaceId }) => workspaces.open(workspaceId)))
-  orca.panels.handle('refresh', answer(async () => ok(await refresh({ full: true }))))
 
   orca.commands.register('queue', focusedCommand('queue', () => actions.queueFocused()))
   orca.commands.register('dequeue', focusedCommand('dequeue', () => actions.dequeueFocused()))

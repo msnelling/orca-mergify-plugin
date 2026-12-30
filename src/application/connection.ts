@@ -11,7 +11,6 @@ import {
 } from './ports.ts'
 
 export type Connection = {
-  isConnected(): Promise<boolean>
   connectWithToken(token: string): Promise<Result<void>>
   connectWithCli(): Promise<Result<void>>
   disconnect(): Promise<Result<void>>
@@ -55,7 +54,6 @@ export function createConnection(deps: {
   }
 
   return {
-    isConnected: async () => (await credentials.token()) !== null,
     connectWithToken,
     connectWithCli: async () => {
       const imported = await importer.importToken()

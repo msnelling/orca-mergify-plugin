@@ -88,10 +88,10 @@ test('a tracked row keeps its standing when it is found again', async () => {
   assert.deepEqual(h.watch.state().tracking.pullRequests['acme/api#412']?.standing, stored412Left.pullRequests['acme/api#412']?.standing)
 })
 
-test('covers each repository once, with its default branch and projects', async () => {
+test('covers each repository once', async () => {
   const h = harness()
   await h.watch.refresh()
-  assert.deepEqual(h.watch.state().repositories.map((r) => [repositoryKey(r.ref), r.defaultBranch, r.projectIds, r.status]), [['acme/api', 'main', ['p-api'], 'ok']])
+  assert.deepEqual(h.watch.state().repositories.map((r) => [repositoryKey(r.ref), r.status]), [['acme/api', 'ok']])
   assert.equal(h.mergeQueue.calls.filter((c) => c.method === 'read').length, 1)
 })
 
@@ -164,16 +164,16 @@ test('a workspace without a pull request is simply not tracked', async () => {
 
 test('of the pull requests whose workspace is gone, one that left or is still queued is kept and any other is dropped', async () => {
   const pullRequests = { ...stored412LeftAnd415Queued.pullRequests, ...stored418Ready.pullRequests }
-  const h = harness({ tracking: { ...EMPTY_TRACKING, pullRequests }, workspaces: [], reading: { entries: [{ ...entry412, number: 415 }], paused: false } })
+  const h = harness({ tracking: { ...EMPTY_TRACKING, pullRequests }, workspaces: [], reading: { entries: [{ ...entry412, number: 415 }] } })
   await h.watch.refresh()
   assert.deepEqual(Object.entries(h.watch.state().tracking.pullRequests).map(([key, row]) => [key, row.standing.kind]), [['acme/api#412', 'left'], ['acme/api#415', 'queued']])
 })
 
 test('a requeued pull request whose workspace moved to another branch is tracked until it merges, and that is notified', async () => {
-  const h = harness({ tracking: stored409Requested, workspaces: [{ ...ws409, branch: 'fix/other' }], reading: { entries: [{ ...entry412, number: 409 }], paused: false } })
+  const h = harness({ tracking: stored409Requested, workspaces: [{ ...ws409, branch: 'fix/other' }], reading: { entries: [{ ...entry412, number: 409 }] } })
   await h.watch.refresh()
   assert.equal(standingOf(h, 'acme/api#409')?.kind, 'queued')
-  h.mergeQueue.read = async () => ok({ entries: [], paused: false })
+  h.mergeQueue.read = async () => ok({ entries: [] })
   h.mergeQueue.departuresSince = async () => ok([{ ...leave409, at: h.clock.now(), merged: true, code: 'PR_MERGED' }])
   h.clock.advance(30_000)
   await h.watch.refresh()
@@ -186,10 +186,10 @@ test('a requeued pull request whose workspace moved to another branch is tracked
 
 test('the queue of a repository with a requested or queued row is read even when none of its projects or workspaces is left', async () => {
   for (const tracking of [stored409Requested, stored409Queued]) {
-    const h = harness({ tracking, workspaces: [], projects: [], reading: { entries: [{ ...entry412, number: 409 }], paused: false } })
+    const h = harness({ tracking, workspaces: [], projects: [], reading: { entries: [{ ...entry412, number: 409 }] } })
     await h.watch.refresh()
     assert.deepEqual(h.mergeQueue.calls.filter((c) => c.method === 'read').map((c) => c.args), [[repo]])
-    assert.deepEqual(h.watch.state().repositories.map((r) => [r.ref, r.defaultBranch, r.projectIds, r.status]), [[repo, '', [], 'ok']])
+    assert.deepEqual(h.watch.state().repositories.map((r) => [r.ref, r.status]), [[repo, 'ok']])
     assert.equal(standingOf(h, 'acme/api#409')?.kind, 'queued')
   }
 })
@@ -253,7 +253,7 @@ test('a token removed between refreshes leaves nothing of the old account in the
   })
   await h.credentials.clear()
   await h.watch.refresh()
-  assert.deepEqual(h.watch.state(), { connected: false, repositories: [], tracking: EMPTY_TRACKING, refreshedAt: null, problems: [] })
+  assert.deepEqual(h.watch.state(), { connected: false, repositories: [], tracking: EMPTY_TRACKING, problems: [] })
   assert.equal(heard, 1)
 })
 
@@ -264,7 +264,7 @@ const freshLookups = (h: Harness) =>
 const standingOf = (h: Harness, key: string) => h.watch.state().tracking.pullRequests[key]?.standing
 
 test('a pull request in the reading is queued', async () => {
-  const h = harness({ reading: { entries: [entry412], paused: false } })
+  const h = harness({ reading: { entries: [entry412] } })
   await h.watch.refresh()
   assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'queued', entry: entry412 })
 })
@@ -305,10 +305,10 @@ test('a pull request that leaves while the queue is being read is reported with 
     h.clock.advance(1_000)
     events.push({ ...leave409, number: 412, at: h.clock.now() })
     h.clock.advance(1_000)
-    return ok({ entries: [entry412], paused: false })
+    return ok({ entries: [entry412] })
   }
   await h.watch.refresh()
-  h.mergeQueue.read = async () => ok({ entries: [], paused: false })
+  h.mergeQueue.read = async () => ok({ entries: [] })
   h.clock.advance(300_000)
   await h.watch.refresh()
   const standing = standingOf(h, 'acme/api#412')
@@ -441,7 +441,7 @@ test('verdicts of a left row are re-read on each refresh, keeping the last known
 })
 
 test('a pull request back in the queue no longer lists the tests of its last departure', async () => {
-  const h = harness({ tracking: stored409LeftWithFlakyLogin, reading: { entries: [{ ...entry412, number: 409 }], paused: false } })
+  const h = harness({ tracking: stored409LeftWithFlakyLogin, reading: { entries: [{ ...entry412, number: 409 }] } })
   await h.watch.refresh()
   assert.deepEqual(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests, [])
 })
@@ -510,7 +510,7 @@ function setStanding(h: Harness, key: string, standing: QueueStanding) {
   })
 }
 
-const emptyQueue = ok({ entries: [], paused: false })
+const emptyQueue = ok({ entries: [] })
 
 test('a dismiss made while a refresh runs survives it', async () => {
   const h = harness({ tracking: stored409LeftWithFlakyLogin, verdicts: ok([flakyLogin]) })
@@ -528,7 +528,7 @@ test('a dismiss made while a refresh runs survives it', async () => {
 
 test('a seen mark made while a refresh runs survives it, on a row that still takes the located facts', async () => {
   const url = 'https://github.com/acme/api/pull/409'
-  const h = harness({ tracking: stored409Left, pullRequests: { 'fix/login-timeout': { number: 409, state: 'draft', headBranch: 'fix/login-timeout', baseBranch: 'main', url } } })
+  const h = harness({ tracking: stored409Left, pullRequests: { 'fix/login-timeout': { number: 409, state: 'draft', headBranch: 'fix/login-timeout', url } } })
   await h.watch.restore()
   const read = held(h)
   const refresh = h.watch.refresh()
@@ -550,7 +550,7 @@ test("a row the user did not touch still takes the refresh's standing", async ()
   await read.started
   await h.watch.dismiss('acme/api#409')
   const moved = { ...entry412, position: 2 }
-  read.release(ok({ entries: [moved], paused: false }))
+  read.release(ok({ entries: [moved] }))
   await refresh
   assert.deepEqual(h.store.current().pullRequests['acme/api#409']?.standing, { kind: 'not-queued' })
   assert.deepEqual(h.store.current().pullRequests['acme/api#412']?.standing, { kind: 'queued', entry: moved })
@@ -634,7 +634,7 @@ for (const [change, apply] of Object.entries(accountChanges)) {
     await h.store.update(() => EMPTY_TRACKING)
     const published: string[][] = []
     h.watch.subscribe((state) => published.push(Object.keys(state.tracking.pullRequests)))
-    read.release(ok({ entries: [entry412], paused: false }))
+    read.release(ok({ entries: [entry412] }))
     await refresh
     assert.deepEqual(h.store.current(), EMPTY_TRACKING)
     assert.deepEqual(h.notifier.notices, [])
@@ -670,7 +670,7 @@ test('a repository with a queued or requested pull request is due at the active 
   const idle = harness()
   await idle.watch.refresh()
   assert.equal(idle.watch.nextDelayMs(), 300_000)
-  const active = harness({ reading: { entries: [entry412], paused: false } })
+  const active = harness({ reading: { entries: [entry412] } })
   await active.watch.refresh()
   assert.equal(active.watch.nextDelayMs(), 30_000)
 })
@@ -713,7 +713,7 @@ for (const code of ['rate-limited', 'unavailable', 'unexpected-response', 'confi
     assert.equal(repository.dueAt - h.clock.now(), code === 'rate-limited' ? 120_000 : 60_000)
     assert.equal(standingOf(h, 'acme/api#412')?.kind, 'queued')
     assert.equal(h.notifier.notices.length, 0)
-    h.mergeQueue.read = async () => ok({ entries: [entry412], paused: false })
+    h.mergeQueue.read = async () => ok({ entries: [entry412] })
     h.clock.advance(120_000)
     await h.watch.refresh()
     assert.deepEqual([statusOf(h), h.watch.state().repositories[0]?.failures], ['ok', 0])
@@ -897,7 +897,7 @@ test('a listing refused after the token changed is not published', async () => {
 })
 
 test('failed runs back off and a completed one resets them', async () => {
-  const h = harness({ reading: { entries: [entry412], paused: false } })
+  const h = harness({ reading: { entries: [entry412] } })
   const { local } = h.workspaces
   h.workspaces.local = listingRefused
   await h.watch.refresh()

@@ -101,7 +101,7 @@ export function fakeLocator() {
 
 export function fakeMergeQueue() {
   return recorded<MergeQueue>({
-    read: async () => ok({ entries: [], paused: false }),
+    read: async () => ok({ entries: [] }),
     departuresSince: async () => ok([]),
     queue: async () => ok(undefined),
     dequeue: async () => ok(undefined)

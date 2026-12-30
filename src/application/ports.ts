@@ -20,13 +20,13 @@ export function refuse(code: RefusalCode, detail: string | null = null, retryAft
   return { ok: false, refusal: retryAfterMs === undefined ? { code, detail } : { code, detail, retryAfterMs } }
 }
 
-export type QueueReading = { entries: QueueEntry[]; paused: boolean }
+export type QueueReading = { entries: QueueEntry[] }
 /** `defaultBranch` is empty when gh reports none. */
 export type LocatedRepository = { repository: RepositoryRef; defaultBranch: string }
-export type LocatedPullRequest = { number: number; state: PullRequestState; headBranch: string; baseBranch: string; url: string }
+export type LocatedPullRequest = { number: number; state: PullRequestState; headBranch: string; url: string }
 /** `id` is the id Orca lists the workspace under, not its raw id. */
-export type LocalWorkspace = { id: string; projectId: string | null; name: string; path: string; branch: string | null }
-export type LocalProject = { id: string; name: string; path: string }
+export type LocalWorkspace = { id: string; projectId: string | null; path: string; branch: string | null }
+export type LocalProject = { id: string; path: string }
 export type LaunchedFix = { workspaceId: string; branch: string | null; agentStarted: boolean }
 export type TrackedPullRequest = {
   ref: PullRequestRef

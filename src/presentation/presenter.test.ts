@@ -45,19 +45,19 @@ const flakyLogin: TestVerdict = { testId: 't-login', name: 'test_login_timeout',
 const brokenInvoice: TestVerdict = { testId: 't-invoice', name: 'test_invoice_totals', health: 'broken', impact: null, quarantined: false }
 
 const fixLogin = { kind: 'test' as const, repository: repo, testName: flakyLogin.name, testId: flakyLogin.testId }
-const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target: fixLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', startedAt: now - 1000, agentStarted: true }
+const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target: fixLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true }
 
 function repoStatus(key: string, status: RepositoryStatus): WatchedRepository {
   const ref = parseRepositoryKey(key)
   assert.ok(ref)
-  return { ref, defaultBranch: 'main', projectIds: [], status, dueAt: now, failures: 0 }
+  return { ref, status, dueAt: now, failures: 0 }
 }
 
 type Over = { rows?: TrackedPullRequest[]; repositories?: WatchedRepository[]; dispatches?: FixDispatch[]; problems?: WatchState['problems'] }
 
 function state({ rows = [], repositories = [repoStatus('acme/api', 'ok')], dispatches = [], problems = [] }: Over = {}): WatchState {
   const pullRequests = Object.fromEntries(rows.map((r) => [pullRequestKey(r.ref), r]))
-  return { connected: true, repositories, tracking: { pullRequests, lastSeenAt: {}, dispatches }, refreshedAt: now, problems }
+  return { connected: true, repositories, tracking: { pullRequests, lastSeenAt: {}, dispatches }, problems }
 }
 
 function shown(watch: WatchState, backlog: BacklogView | null = null): Extract<Snapshot, { status: 'connected' }> {

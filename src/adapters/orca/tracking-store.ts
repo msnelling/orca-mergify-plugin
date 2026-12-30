@@ -117,7 +117,6 @@ const isDispatch = shape<FixDispatch>({
   target: isTarget,
   workspaceId: isString,
   branch: nullable(isString),
-  startedAt: isNumber,
   agentStarted: isBoolean
 })
 
