@@ -361,10 +361,9 @@ export function createQueueWatch(deps: {
       const found = await lookUpFailedTests(ref.repository, standing.batchId)
       if (found.ok) return found.value
       const { code } = found.refusal
-      // No later refresh would be told anything else.
-      if (isEmptyState(code) || code === 'repository-inaccessible') return []
-      record(found.refusal, problems)
-      return null
+      if (!isEmptyState(code)) record(found.refusal, problems)
+      // Only these can pass: any other refusal would be given again, and would withhold the check fix for good.
+      return code === 'unavailable' || code === 'rate-limited' ? null : []
     }
     if (known.length === 0) return known
     const verdicts = await testHealth.verdicts(ref.repository, known.map((test) => test.name))

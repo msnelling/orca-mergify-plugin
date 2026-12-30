@@ -358,6 +358,20 @@ test('with no batch id, or when Test Engine refuses, the row lists failed checks
     await h.watch.refresh()
     assert.deepEqual(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests, [])
     assert.equal(h.testHealth.calls.filter((c) => c.method === 'verdicts').length, 0)
+    assert.deepEqual(h.watch.state().problems, [])
+  }
+})
+
+test('a refusal Mergify would only repeat on departure is reported once, and the row lists failed checks only', async () => {
+  for (const code of ['repository-inaccessible', 'unexpected-response', 'unknown', 'configuration-invalid'] as const) {
+    const h = harness({ tracking: stored409Queued, departures: ok([leave409]), failedTests: refuse(code) })
+    await h.watch.refresh()
+    assert.deepEqual(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests, [])
+    assert.deepEqual(h.watch.state().problems.map((p) => p.code), [code])
+    h.clock.advance(300_000)
+    await h.watch.refresh()
+    assert.equal(h.testHealth.calls.filter((c) => c.method === 'failedTests').length, 1)
+    assert.deepEqual(h.watch.state().problems, [])
   }
 })
 
