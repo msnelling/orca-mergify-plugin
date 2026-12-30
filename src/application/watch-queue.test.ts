@@ -108,11 +108,11 @@ test("a repository is looked up once per project, and once for each workspace th
 
 test("a project's refused lookup stands for its workspaces: they are not asked about, and their rows are kept", async () => {
   const h = harness({ tracking: stored412, workspaces: [ws412] })
-  h.locator.repository = async () => refuse('unavailable', 'gh')
+  h.locator.repository = async () => refuse('unavailable', 'from the project')
   await h.watch.refresh()
   assert.deepEqual(h.locator.calls.map((c) => [c.method, c.args[0]]), [['repository', project.path]])
   assert.deepEqual(h.watch.state().tracking.pullRequests, stored412.pullRequests)
-  assert.deepEqual(h.watch.state().problems, [{ code: 'unavailable', detail: 'gh' }])
+  assert.deepEqual(h.watch.state().problems, [{ code: 'unavailable', detail: 'from the project' }])
 })
 
 /** Lets every pending step that waits on nothing outside the test run. */

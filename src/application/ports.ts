@@ -9,7 +9,8 @@ export type RefusalCode =
   | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked' | 'already-quarantined' | 'ambiguous-test-name'
   | 'rate-limited' | 'unavailable' | 'unexpected-response' | 'no-pull-request' | 'no-workspace' | 'no-project'
   | 'no-default-branch' | 'duplicate-dispatch' | 'setup-failed' | 'brief-too-long' | 'host-unavailable' | 'unknown'
-export type Refusal = { code: RefusalCode; detail: string | null; retryAfterMs?: number }
+/** `program` is the command line tool that refused, when one did. */
+export type Refusal = { code: RefusalCode; detail: string | null; retryAfterMs?: number; program?: 'gh' | 'mergify' }
 export type Result<T> = { ok: true; value: T } | { ok: false; refusal: Refusal }
 
 export function ok<T>(value: T): Result<T> {

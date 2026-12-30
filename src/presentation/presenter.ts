@@ -3,7 +3,7 @@ import type { BacklogView } from '../application/test-backlog.ts'
 import type { RepositoryStatus, WatchState } from '../application/watch-queue.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
 import { hasStay, isReadyToQueue, pullRequestKey, type QueueEntry, type QueueStanding, type QueueStay, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
-import { offersCheckFix, offersFix, offersQuarantine, type RowContext, type TestAvailability, type TestVerdict } from '../domain/test-health.ts'
+import { offersCheckFix, offersFix, offersQuarantine, type RowContext, type TestVerdict } from '../domain/test-health.ts'
 import type { ActionResult, CheckRow, FixState, QueueRow, ReadyRow, Snapshot, TestRow, TestsSection } from './protocol.ts'
 
 export type PresenterInput = { watch: WatchState; backlog: BacklogView | null; now: number }
@@ -61,15 +61,6 @@ const SENTENCES: Record<RefusalCode, string> = {
   unknown: 'Something went wrong.'
 }
 
-/** The command line tools a refusal can come from; theirs carry the tool's name as the detail. */
-const PROGRAMS = new Set(['gh', 'mergify'])
-
-const AVAILABILITY_NOTES: Record<Exclude<TestAvailability, 'available'>, string> = {
-  'quarantine-not-in-plan': SENTENCES['quarantine-not-in-plan'],
-  'not-set-up': SENTENCES['test-engine-not-set-up'],
-  'branch-not-tracked': SENTENCES['branch-not-tracked']
-}
-
 /** For each repository status that has a note: the note, and the refusals it already tells. */
 const REPOSITORY_NOTES: Record<Exclude<RepositoryStatus, 'ok'>, { note: (key: string) => string; tells: readonly RefusalCode[] }> = {
   'no-queue': { note: (key) => `${key} has no Mergify queue.`, tells: ['no-merge-queue'] },
@@ -86,21 +77,16 @@ function shortReason(reason: string | null): string {
   return flatten(reason ?? '').slice(0, REASON_LIMIT)
 }
 
-function programOf({ detail }: Refusal): string | null {
-  return detail !== null && PROGRAMS.has(detail) ? detail : null
-}
-
-function programSentence(code: RefusalCode, program: string): string {
+function programSentence(code: RefusalCode, program: NonNullable<Refusal['program']>): string {
   if (code === 'cli-missing') return `The ${program} CLI was not found.`
   if (code === 'cli-not-logged-in') return `The ${program} CLI is not logged in.`
   return `The ${program} CLI did not answer as expected.`
 }
 
-export function describeRefusal(refusal: Refusal): string {
-  const program = programOf(refusal)
-  if (program !== null) return programSentence(refusal.code, program)
-  const detail = flatten(refusal.detail ?? '')
-  return detail === '' ? SENTENCES[refusal.code] : `${SENTENCES[refusal.code]} ${detail}`
+export function describeRefusal({ code, detail, program }: Refusal): string {
+  if (program) return programSentence(code, program)
+  const said = flatten(detail ?? '')
+  return said === '' ? SENTENCES[code] : `${SENTENCES[code]} ${said}`
 }
 
 export function toActionResult(result: Result<unknown>): ActionResult {
@@ -206,14 +192,14 @@ function readyRows(rows: TrackedPullRequest[]): ReadyRow[] {
 function problemNote(problem: Refusal): string {
   if (problem.code === 'host-unavailable') return 'Orca is not answering; retrying.'
   const sentence = describeRefusal(problem)
-  const stopsMatching = programOf(problem) === 'gh' && (problem.code === 'cli-missing' || problem.code === 'cli-not-logged-in')
+  const stopsMatching = problem.program === 'gh' && (problem.code === 'cli-missing' || problem.code === 'cli-not-logged-in')
   return stopsMatching ? `${sentence.slice(0, -1)}, so pull requests cannot be matched to workspaces.` : sentence
 }
 
 /** Whether the notes of repositories in these statuses already tell this problem. */
 function isTold(problem: Refusal, statuses: readonly RepositoryStatus[]): boolean {
   // A command line tool's refusal is never one a repository note tells, whatever its code.
-  return programOf(problem) === null && statuses.some((status) => status !== 'ok' && REPOSITORY_NOTES[status].tells.includes(problem.code))
+  return problem.program === undefined && statuses.some((status) => status !== 'ok' && REPOSITORY_NOTES[status].tells.includes(problem.code))
 }
 
 function notesFor({ repositories, problems }: WatchState): string[] {
@@ -224,7 +210,7 @@ function notesFor({ repositories, problems }: WatchState): string[] {
 }
 
 function backlogNote({ repository, availability, truncated, problem }: BacklogView, repositories: WatchState['repositories']): string | null {
-  if (availability !== 'available') return AVAILABILITY_NOTES[availability]
+  if (availability !== 'available') return SENTENCES[availability]
   if (problem) {
     const key = repositoryKey(repository)
     const ownStatuses = repositories.filter(({ ref }) => repositoryKey(ref) === key).map(({ status }) => status)

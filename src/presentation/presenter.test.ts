@@ -131,7 +131,7 @@ test('unseen departures are counted; repository and CLI problems become notes, e
     state({
       rows: [left409, { ...left409b, standing: { ...left409b.standing, seen: true } }],
       repositories: [repoStatus('acme/web', 'no-queue'), repoStatus('acme/ops', 'inaccessible'), repoStatus('acme/api', 'failing')],
-      problems: [{ code: 'cli-missing', detail: 'gh' }]
+      problems: [{ code: 'cli-missing', detail: null, program: 'gh' }]
     })
   )
   assert.equal(s.unseenDepartures, 1)
@@ -151,7 +151,7 @@ test('a refusal a repository note already tells is not repeated, while one from 
         { code: 'no-merge-queue', detail: null },
         { code: 'repository-inaccessible', detail: 'Not Found' },
         { code: 'rate-limited', detail: null },
-        { code: 'unavailable', detail: 'gh' }
+        { code: 'unavailable', detail: null, program: 'gh' }
       ]
     })
   )
@@ -179,7 +179,7 @@ test('a backlog that could not be loaded says why', () => {
 
 for (const [availability, note] of [
   ['quarantine-not-in-plan', "Test Engine quarantine is not part of this organisation's Mergify plan."],
-  ['not-set-up', 'Test Engine is not set up for this repository.'],
+  ['test-engine-not-set-up', 'Test Engine is not set up for this repository.'],
   ['branch-not-tracked', "Mergify does not track tests on this repository's default branch."]
 ] as const) {
   test(`${availability} replaces the rows with one note`, () => {
@@ -256,7 +256,7 @@ test("every refusal code has its own sentence, and Mergify's detail follows when
 })
 
 test('a refusal from a command line tool names the tool', () => {
-  assert.equal(describeRefusal({ code: 'cli-missing', detail: 'mergify' }), 'The mergify CLI was not found.')
-  assert.equal(describeRefusal({ code: 'cli-not-logged-in', detail: 'gh' }), 'The gh CLI is not logged in.')
-  assert.equal(describeRefusal({ code: 'unavailable', detail: 'gh' }), 'The gh CLI did not answer as expected.')
+  assert.equal(describeRefusal({ code: 'cli-missing', detail: null, program: 'mergify' }), 'The mergify CLI was not found.')
+  assert.equal(describeRefusal({ code: 'cli-not-logged-in', detail: null, program: 'gh' }), 'The gh CLI is not logged in.')
+  assert.equal(describeRefusal({ code: 'unavailable', detail: null, program: 'gh' }), 'The gh CLI did not answer as expected.')
 })

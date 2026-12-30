@@ -13,16 +13,18 @@ export type TestBacklog = {
 }
 
 /** The refusals that say Mergify has nothing to list here, as opposed to a failure to list it. */
-const EMPTY_STATES: Partial<Record<RefusalCode, TestAvailability>> = {
-  'quarantine-not-in-plan': 'quarantine-not-in-plan',
-  'test-engine-not-set-up': 'not-set-up',
-  'branch-not-tracked': 'branch-not-tracked'
+type EmptyState = Exclude<TestAvailability, 'available'>
+const EMPTY_STATES: ReadonlySet<RefusalCode> = new Set<EmptyState>(['quarantine-not-in-plan', 'test-engine-not-set-up', 'branch-not-tracked'])
+
+function isEmptyState(code: RefusalCode): code is EmptyState {
+  return EMPTY_STATES.has(code)
 }
 
 function viewOf(repository: RepositoryRef, result: Result<{ tests: TestVerdict[]; truncated: boolean }>): BacklogView {
   if (result.ok) return { repository, availability: 'available', ...result.value, problem: null }
-  const emptyState = EMPTY_STATES[result.refusal.code]
-  return { repository, availability: emptyState ?? 'available', tests: [], truncated: false, problem: emptyState ? null : result.refusal }
+  const nothing = { repository, tests: [], truncated: false }
+  const { code } = result.refusal
+  return isEmptyState(code) ? { ...nothing, availability: code, problem: null } : { ...nothing, availability: 'available', problem: result.refusal }
 }
 
 export function createTestBacklog(deps: { testHealth: TestHealth; store: TrackingStore; refresh: (repository: RepositoryRef) => Promise<void> }): TestBacklog {

@@ -3,7 +3,8 @@ import {
   type LocatedRepository,
   ok,
   type PullRequestLocator,
-  refuse,
+  type Refusal,
+  type RefusalCode,
   type Result,
   type TokenImporter,
   USER_TOKEN
@@ -63,6 +64,13 @@ function toPullRequest(json: unknown): LocatedPullRequest | null {
   return { number, state: stateOf(json), headBranch: headRefName, url }
 }
 
+type Program = NonNullable<Refusal['program']>
+
+/** Names the program only: its output and its error may hold a token. */
+function refusedBy(program: Program, code: RefusalCode): Result<never> {
+  return { ok: false, refusal: { code, detail: null, program } }
+}
+
 /** Runs at most `limit` tasks at once, the others in the order they came. */
 function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
   let running = 0
@@ -94,14 +102,13 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
     return answer
   }
 
-  // A refusal names the program only: its output and the error may hold a token.
-  async function run(program: 'gh' | 'mergify', args: readonly string[], options: { cwd?: string } = {}): Promise<Result<ExecResult>> {
+  async function run(program: Program, args: readonly string[], options: { cwd?: string } = {}): Promise<Result<ExecResult>> {
     try {
       return ok(await execFile(program, args, { ...options, timeoutMs: TIMEOUT_MS }))
     } catch (error) {
-      if (error instanceof ProgramMissingError) return refuse('cli-missing', program)
-      if (error instanceof ExecTimeoutError) return refuse('unavailable', program)
-      return refuse('unknown', program)
+      if (error instanceof ProgramMissingError) return refusedBy(program, 'cli-missing')
+      if (error instanceof ExecTimeoutError) return refusedBy(program, 'unavailable')
+      return refusedBy(program, 'unknown')
     }
   }
 
@@ -114,17 +121,17 @@ export function createLocalCli({ execFile }: { execFile: ExecFile }): PullReques
     const ran = await ghTurn(() => run('gh', args, { cwd }))
     if (!ran.ok) return ran
     const { exitCode, stdout, stderr } = ran.value
-    if (exitCode === GH_NOT_LOGGED_IN_EXIT) return refuse('cli-not-logged-in', 'gh')
-    if (exitCode !== 0) return exitCode === 1 && absent.test(stderr) ? ok(null) : refuse('unknown', 'gh')
+    if (exitCode === GH_NOT_LOGGED_IN_EXIT) return refusedBy('gh', 'cli-not-logged-in')
+    if (exitCode !== 0) return exitCode === 1 && absent.test(stderr) ? ok(null) : refusedBy('gh', 'unknown')
     const value = parse(parseJson(stdout))
-    return value === null ? refuse('unexpected-response', 'gh') : ok(value)
+    return value === null ? refusedBy('gh', 'unexpected-response') : ok(value)
   }
 
   async function importToken(): Promise<Result<string>> {
     const ran = await run('mergify', TOKEN_ARGS)
     if (!ran.ok) return ran
     const token = ran.value.stdout.trim()
-    return ran.value.exitCode === 0 && USER_TOKEN.test(token) ? ok(token) : refuse('cli-not-logged-in', 'mergify')
+    return ran.value.exitCode === 0 && USER_TOKEN.test(token) ? ok(token) : refusedBy('mergify', 'cli-not-logged-in')
   }
 
   async function pullRequestOf(path: string, branch: string): Promise<Result<LocatedPullRequest | null>> {

@@ -43,15 +43,11 @@ test('selecting a repository loads its flaky and broken tests', async () => {
   assert.deepEqual(m.backlog.current(), { repository: repo, availability: 'available', tests: [flakyLogin, brokenInvoice], truncated: false, problem: null })
 })
 
-for (const [code, availability] of [
-  ['quarantine-not-in-plan', 'quarantine-not-in-plan'],
-  ['test-engine-not-set-up', 'not-set-up'],
-  ['branch-not-tracked', 'branch-not-tracked']
-] as const) {
+for (const code of ['quarantine-not-in-plan', 'test-engine-not-set-up', 'branch-not-tracked'] as const) {
   test(`${code} is its own empty state`, async () => {
     const m = make({ backlog: refuse(code) })
     await m.backlog.select(repo)
-    assert.deepEqual(m.backlog.current(), { repository: repo, availability, tests: [], truncated: false, problem: null })
+    assert.deepEqual(m.backlog.current(), { repository: repo, availability: code, tests: [], truncated: false, problem: null })
   })
 }
 

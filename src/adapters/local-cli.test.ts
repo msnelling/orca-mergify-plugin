@@ -1,6 +1,6 @@
 /// <reference lib="es2024.promise" />
 import { assert, test } from 'orca/testing'
-import { ok, refuse, type Result } from '../application/ports.ts'
+import { ok, type Refusal, type RefusalCode, type Result } from '../application/ports.ts'
 import { type ExecScript, fakeExec } from './fake-exec.ts'
 import { createLocalCli } from './local-cli.ts'
 import { type ExecResult, ExecTimeoutError, ProgramMissingError } from './node-exec.ts'
@@ -26,6 +26,8 @@ const prOk: ExecScript = (_file, args) => answered(args[0] === 'repo' ? REPO : {
 const throwing = (error: Error): ExecScript => () => {
   throw error
 }
+
+const refusedBy = (program: Refusal['program'], code: RefusalCode): Result<never> => ({ ok: false, refusal: { code, detail: null, program } })
 
 function cli(script: ExecScript) {
   const exec = fakeExec(script)
@@ -67,22 +69,22 @@ test('a folder outside git, or with no remote on GitHub, is null', async () => {
 
 test('any other repository failure is refused and asked again', async () => {
   const x = cli(() => failed(1, 'HTTP 502'))
-  assert.deepEqual(await x.cli.repository('/w'), refuse('unknown', 'gh'))
-  assert.deepEqual(await x.cli.repository('/w'), refuse('unknown', 'gh'))
+  assert.deepEqual(await x.cli.repository('/w'), refusedBy('gh', 'unknown'))
+  assert.deepEqual(await x.cli.repository('/w'), refusedBy('gh', 'unknown'))
   assert.equal(x.exec.calls.length, 2)
 })
 
 test('a repository lookup is refused when gh is logged out, missing, too slow or cannot be run', async () => {
-  assert.deepEqual(await cli(() => failed(4)).cli.repository('/w'), refuse('cli-not-logged-in', 'gh'))
-  assert.deepEqual(await cli(throwing(new ProgramMissingError())).cli.repository('/w'), refuse('cli-missing', 'gh'))
-  assert.deepEqual(await cli(throwing(new ExecTimeoutError())).cli.repository('/w'), refuse('unavailable', 'gh'))
-  assert.deepEqual(await cli(throwing(new Error('the program could not be run'))).cli.repository('/w'), refuse('unknown', 'gh'))
+  assert.deepEqual(await cli(() => failed(4)).cli.repository('/w'), refusedBy('gh', 'cli-not-logged-in'))
+  assert.deepEqual(await cli(throwing(new ProgramMissingError())).cli.repository('/w'), refusedBy('gh', 'cli-missing'))
+  assert.deepEqual(await cli(throwing(new ExecTimeoutError())).cli.repository('/w'), refusedBy('gh', 'unavailable'))
+  assert.deepEqual(await cli(throwing(new Error('the program could not be run'))).cli.repository('/w'), refusedBy('gh', 'unknown'))
 })
 
 test('repository output that is not the expected JSON is unexpected-response', async () => {
   const outputs = ['', 'not json', 'null', '{"nameWithOwner":"acme"}', '{"nameWithOwner":"acme/api","defaultBranchRef":{}}']
   for (const stdout of outputs)
-    assert.deepEqual(await cli(() => answered(stdout)).cli.repository('/w'), refuse('unexpected-response', 'gh'))
+    assert.deepEqual(await cli(() => answered(stdout)).cli.repository('/w'), refusedBy('gh', 'unexpected-response'))
 })
 
 test('a pull request is resolved by branch with its state', async () => {
@@ -118,17 +120,17 @@ test('a pull request gh found by number, not by branch, is not the branch’s', 
 })
 
 test('exit 4 is gh not logged in; a missing gh is cli-missing; a timeout is unavailable; other failures are unknown', async () => {
-  assert.deepEqual(await cli(() => failed(4, 'gh auth login')).cli.pullRequest('/w', 'b'), refuse('cli-not-logged-in', 'gh'))
-  assert.deepEqual(await cli(throwing(new ProgramMissingError())).cli.pullRequest('/w', 'b'), refuse('cli-missing', 'gh'))
-  assert.deepEqual(await cli(throwing(new ExecTimeoutError())).cli.pullRequest('/w', 'b'), refuse('unavailable', 'gh'))
-  assert.deepEqual(await cli(throwing(new Error('the program could not be run'))).cli.pullRequest('/w', 'b'), refuse('unknown', 'gh'))
-  assert.deepEqual(await cli(() => failed(1, 'HTTP 502')).cli.pullRequest('/w', 'b'), refuse('unknown', 'gh'))
+  assert.deepEqual(await cli(() => failed(4, 'gh auth login')).cli.pullRequest('/w', 'b'), refusedBy('gh', 'cli-not-logged-in'))
+  assert.deepEqual(await cli(throwing(new ProgramMissingError())).cli.pullRequest('/w', 'b'), refusedBy('gh', 'cli-missing'))
+  assert.deepEqual(await cli(throwing(new ExecTimeoutError())).cli.pullRequest('/w', 'b'), refusedBy('gh', 'unavailable'))
+  assert.deepEqual(await cli(throwing(new Error('the program could not be run'))).cli.pullRequest('/w', 'b'), refusedBy('gh', 'unknown'))
+  assert.deepEqual(await cli(() => failed(1, 'HTTP 502')).cli.pullRequest('/w', 'b'), refusedBy('gh', 'unknown'))
 })
 
 test('output that is not the expected JSON is unexpected-response', async () => {
   const outputs = ['', 'not json', '{"number":"412"}', JSON.stringify({ ...PR_412, state: 'LOCKED' })]
   for (const stdout of outputs)
-    assert.deepEqual(await cli(() => answered(stdout)).cli.pullRequest('/w', 'b'), refuse('unexpected-response', 'gh'))
+    assert.deepEqual(await cli(() => answered(stdout)).cli.pullRequest('/w', 'b'), refusedBy('gh', 'unexpected-response'))
 })
 
 test('the branch always follows --, so one that looks like a flag cannot be read as an option', async () => {
@@ -224,7 +226,7 @@ test('at most six gh calls run at once, and one that fails or is refused makes w
   assert.deepEqual(await started(), paths)
   for (const run of runs) run.resolve(answered(REPO))
   const answers = await Promise.all(lookups)
-  assert.deepEqual(answers.slice(0, 2), [refuse('cli-missing', 'gh'), refuse('cli-not-logged-in', 'gh')])
+  assert.deepEqual(answers.slice(0, 2), [refusedBy('gh', 'cli-missing'), refusedBy('gh', 'cli-not-logged-in')])
   assert.equal(answers.slice(2).every(({ ok }) => ok), true)
 })
 
@@ -245,13 +247,13 @@ test('the import is never cached', async () => {
 
 for (const stdout of ['', 'Not logged in', 'mut_test_0000 extra', 'mut_a\nmut_b', 'token: mut_test_0000', 'ghp_other'])
   test(`output ${JSON.stringify(stdout)} is not taken for a token`, async () => {
-    assert.deepEqual(await cli(() => answered(stdout)).cli.importToken(), refuse('cli-not-logged-in', 'mergify'))
+    assert.deepEqual(await cli(() => answered(stdout)).cli.importToken(), refusedBy('mergify', 'cli-not-logged-in'))
   })
 
 test('a failing, missing or too slow mergify CLI is told apart', async () => {
-  assert.deepEqual(await cli(() => failed(1, 'run mergify auth login')).cli.importToken(), refuse('cli-not-logged-in', 'mergify'))
-  assert.deepEqual(await cli(throwing(new ProgramMissingError())).cli.importToken(), refuse('cli-missing', 'mergify'))
-  assert.deepEqual(await cli(throwing(new ExecTimeoutError())).cli.importToken(), refuse('unavailable', 'mergify'))
+  assert.deepEqual(await cli(() => failed(1, 'run mergify auth login')).cli.importToken(), refusedBy('mergify', 'cli-not-logged-in'))
+  assert.deepEqual(await cli(throwing(new ProgramMissingError())).cli.importToken(), refusedBy('mergify', 'cli-missing'))
+  assert.deepEqual(await cli(throwing(new ExecTimeoutError())).cli.importToken(), refusedBy('mergify', 'unavailable'))
 })
 
 test('nothing the mergify CLI printed appears in a refusal', async () => {
@@ -262,5 +264,5 @@ test('nothing the mergify CLI printed appears in a refusal', async () => {
 
 test('an exec failure of any kind yields a refusal without the error object', async () => {
   const error = Object.assign(new Error('boom mut_test_0000'), { stdout: 'mut_test_0000' })
-  assert.deepEqual(await cli(throwing(error)).cli.importToken(), refuse('unknown', 'mergify'))
+  assert.deepEqual(await cli(throwing(error)).cli.importToken(), refusedBy('mergify', 'unknown'))
 })
