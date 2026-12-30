@@ -29,7 +29,7 @@ function toolbar(model: PanelModel, { repository }: Connected): Html {
 function connectedScreen(model: PanelModel, snapshot: Connected, now: number): Html {
   const { notes, watching, repository } = snapshot
   const content = () => {
-    if (typeof repository === 'object') return repositoryScreen(model, repository, stillWatching(watching), now)
+    if (typeof repository === 'object') return repositoryScreen(model, repository, stillWatching(watching), notes.length > 0, now)
     if (repository === 'none') return html`<p class="block quiet">Go to a workspace of a local GitHub repository to see its merge queue.${stillWatching(watching)}</p>`
     return notes.length === 0 && scanSteps(accountOf(snapshot))
   }

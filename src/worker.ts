@@ -231,6 +231,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     if (shown) await logged(watch.markSeen(shown.repository))
     return present(view())
   })
+  orca.panels.handle('state.refresh', answer(async () => ok(await refresh({ full: true }))))
   orca.panels.handle('connection.useCli', answer(() => connection.connectWithCli()))
   orca.panels.handle('connection.saveToken', answer(({ token }) => connection.connectWithToken(token)))
   orca.panels.handle(

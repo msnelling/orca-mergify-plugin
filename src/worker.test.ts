@@ -706,3 +706,12 @@ test("a pull request opens in Orca's browser beside the focused workspace", asyn
   assert.ok(opened?.args.includes('https://github.com/acme/api/pull/412') && opened.args.includes('identity:ws-418'))
   await b.worker.deactivate()
 })
+
+test('Refresh in the panel reads everything again', async () => {
+  const b = await boot()
+  await b.settle()
+  const before = b.exec.calls.length
+  assert.deepEqual(await b.worker.request('state.refresh'), { ok: true })
+  assert.ok(b.exec.calls.length > before)
+  await b.worker.deactivate()
+})

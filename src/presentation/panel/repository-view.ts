@@ -137,7 +137,7 @@ function placeRow({ model, now }: Shown, place: QueuePlace, isFocused: boolean):
   const state = checks?.failed ? icon('circle-x', 'bad') : batch === null ? icon('clock', 'faint') : icon('loader-circle', 'turning warn')
   return html`<li class="${isOwn ? 'own' : ''}" id="line ${key}"><div class="row">${state}
     ${opener(model, key, url, html`<i>#${number}</i> ${title}`)}
-    <span class="fact">${isOwn ? 'You' : author}</span>${estimatedMergeAt !== null && html`<span class="fact time" title="Expected to merge">${ahead(estimatedMergeAt, now)}</span>`}
+    ${(isOwn || author !== '') && html`<span class="fact">${isOwn ? 'You' : author}</span>`}${estimatedMergeAt !== null && html`<span class="fact time" title="Expected to merge">${ahead(estimatedMergeAt, now)}</span>`}
     ${isOwn && !isFocused && iconButton(model, 'x', `Take #${number} out of the merge queue`, leave(key))}</div>${!isFocused && refusalAt(model, key)}</li>`
 }
 
@@ -160,10 +160,12 @@ function inBatches(line: readonly QueuePlace[]): QueuePlace[][] {
   return batches
 }
 
-function lineSection(shown: Shown, { line, pause, defaultBranch, placeholder }: RepositoryView, focused: string | null): Html {
+/** `isUnread`: the queue could not be read, and a note says why. */
+function lineSection(shown: Shown, { line, pause, defaultBranch, placeholder }: RepositoryView, focused: string | null, isUnread: boolean): Html {
   const count = placeholder === null ? line.length : null
   const into = pause ? badge('warn', 'Paused') : defaultBranch !== '' && html`<span class="fact">into ${defaultBranch}</span>`
   const content = (): Part => {
+    if (isUnread) return html`<p class="row"><span class="quiet">The queue could not be read</span></p>`
     if (placeholder === 'loading') return busyLine('Reading the queue')
     if (line.length === 0) return html`<p class="row">${icon('circle-check', 'good')}<span class="grow quiet">Nothing is waiting to merge</span></p>`
     return html`<ul>${inBatches(line).map((places) => batch(shown, places, focused))}</ul>`
@@ -200,14 +202,14 @@ function mergedSection({ model, now }: Shown, repository: string, rows: readonly
   return section('merged', 'git-merge', 'Recently merged', null, null, html`<ul>${items}</ul>`)
 }
 
-/** `elsewhere` says which other repositories are watched. */
-export function repositoryScreen(model: PanelModel, view: RepositoryView, elsewhere: string, now: number): Html {
+/** `elsewhere` says which other repositories are watched; `hasNotes` when something wrong is noted above. */
+export function repositoryScreen(model: PanelModel, view: RepositoryView, elsewhere: string, hasNotes: boolean, now: number): Html {
   const { name, pullRequests, tests, merged, placeholder } = view
   const shown = { model, now }
   const cards = pullRequests.filter(({ isFocused, kind }) => isFocused || kind === 'left')
   const others = pullRequests.filter((row) => !cards.includes(row) && row.kind !== 'queued')
   const focused = pullRequests.find(({ isFocused }) => isFocused)?.key ?? null
   if (placeholder === 'no-queue') return html`${cards.map((row) => card(shown, row))}<p class="block quiet">This repository has no merge queue.${elsewhere}</p>`
-  return html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused)}${waitingToJoin(shown, others)}
+  return html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused, placeholder === 'loading' && hasNotes)}${waitingToJoin(shown, others)}
     ${tests && testsSection(model, name, tests, cards)}${mergedSection(shown, name, merged)}`
 }

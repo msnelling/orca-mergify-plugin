@@ -245,6 +245,12 @@ test('notes are shown with the repository, and in place of looking for one', () 
   assert.ok(lost.text.includes(notes[0]) && !lost.text.includes('Looking through'))
 })
 
+test('a queue that could not be read says so under its note, and does not look as if it were still being read', () => {
+  const snapshot = { ...fixtures.connectedTo({ ...fixtures.emptyView, placeholder: 'loading', tests: null }), notes: ['This repository is not accessible with this token.'] } as Snapshot
+  const { text, markup } = draw(snapshot)
+  assert.ok(text.includes('The queue could not be read') && !text.includes('Reading the queue') && !markup.includes('turning'))
+})
+
 test('a pending press says what it is doing and cannot be pressed; a tool turns', () => {
   const pressOf = (label: string) => JSON.stringify(draw(fixtures.ready).buttons.find((button) => button.label === label)?.press)
   const adding = draw(fixtures.ready, { pending: new Set([pressOf('Add to merge queue')]) }).buttons.find(({ label }) => label === 'Adding…')
