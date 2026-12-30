@@ -2,6 +2,7 @@ import {
   type Clock,
   type Credentials,
   EMPTY_TRACKING,
+  type FixAgentLauncher,
   type MergeQueue,
   type Notice,
   type Notifier,
@@ -114,6 +115,10 @@ export function fakeTestHealth() {
     failures: async () => ok([]),
     quarantine: async () => ok(undefined)
   })
+}
+
+export function fakeLauncher() {
+  return recorded<FixAgentLauncher>({ launch: async () => ok({ workspaceId: 'identity:ws-fix', branch: null, agentStarted: true }) })
 }
 
 export function fakeNotifier() {
