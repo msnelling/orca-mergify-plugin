@@ -227,14 +227,14 @@ const pagedLogs = () =>
 
 const endlessLogs = () => client([['GET', LOGS, logPage(409, `${API}${LOGS}?cursor=2`)]])
 
-test('the reading lists batched then waiting pull requests in order, with position, the one ahead, checks and ETA', async () => {
+test('the reading lists batched then waiting pull requests in order, with position, checks and ETA', async () => {
   const c = client([['GET', STATUS, { status: 200, body: {
     batches: [{ estimated_merge_at: '2026-12-30T10:12:00Z', checks_summary: { passed: 45, total: 67, failed: 0 }, pull_requests: [{ number: 412 }, { number: 420, estimated_merge_at: '2026-12-30T10:20:00Z' }] }],
     waiting_pull_requests: [{ number: 415 }] } }]])
   assert.deepEqual(await c.api.read(repo), ok({ entries: [
-    { number: 412, position: 1, ahead: null, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:12:00Z') },
-    { number: 420, position: 2, ahead: 412, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:20:00Z') },
-    { number: 415, position: 3, ahead: 420, checks: null, estimatedMergeAt: null }] }))
+    { number: 412, position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:12:00Z') },
+    { number: 420, position: 2, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:20:00Z') },
+    { number: 415, position: 3, checks: null, estimatedMergeAt: null }] }))
 })
 
 test('an empty queue reads cleanly', async () => {

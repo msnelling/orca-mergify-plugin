@@ -170,7 +170,7 @@ const toFailureSamples = ({ failures }: WireFailures): FailureSample[] =>
 
 const timeOf = (eta: string | null | undefined) => (eta ? Date.parse(eta) : null)
 
-/** Batched pull requests are ahead of waiting ones; each is behind the one listed before it. */
+/** Batched pull requests are ahead of waiting ones. */
 function toReading({ batches, waiting_pull_requests }: WireStatus): QueueReading {
   const listed = [
     ...batches.flatMap((batch) =>
@@ -186,11 +186,7 @@ function toReading({ batches, waiting_pull_requests }: WireStatus): QueueReading
       estimatedMergeAt: timeOf(pull.estimated_merge_at)
     }))
   ]
-  const entries: QueueEntry[] = listed.map((entry, index) => ({
-    ...entry,
-    position: index + 1,
-    ahead: listed[index - 1]?.number ?? null
-  }))
+  const entries: QueueEntry[] = listed.map((entry, index) => ({ ...entry, position: index + 1 }))
   return { entries }
 }
 

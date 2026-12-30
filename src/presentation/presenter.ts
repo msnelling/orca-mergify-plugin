@@ -1,14 +1,26 @@
+import type { ConnectAttempt as Attempt, ConnectionState } from '../application/connection.ts'
 import type { CurrentRepository } from '../application/current-repository.ts'
-import { type Notice, type Refusal, type RefusalCode, type Result, STATUS_TEXT_LIMIT, type StatusBarModel, type TrackedPullRequest } from '../application/ports.ts'
+import {
+  type LocatedRepository,
+  type Notice,
+  type Refusal,
+  type RefusalCode,
+  type Result,
+  STATUS_TEXT_LIMIT,
+  type StatusBarModel,
+  type TrackedPullRequest
+} from '../application/ports.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
 import type { RepositoryStatus, WatchState } from '../application/watch-queue.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
 import { hasStay, isReadyToQueue, pullRequestKey, type QueueEntry, type QueueStanding, type QueueStay, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { offersCheckFix, offersFix, offersQuarantine, type RowContext, type TestVerdict } from '../domain/test-health.ts'
-import type { ActionResult, CheckRow, FixState, QueueProgress, QueueRow, ReadyRow, RepositoryView, Snapshot, TestRow, TestsSection } from './protocol.ts'
+import type { ActionResult, CheckRow, ConnectAttempt, ConnectFailure, FixState, QueueProgress, QueueRow, ReadyRow, RepositoryView, Snapshot, TestRow, TestsSection } from './protocol.ts'
 
-export type PresenterInput = { watch: WatchState; current: CurrentRepository; backlog: BacklogView | null; now: number }
+export type PresenterInput = { watch: WatchState; connection: ConnectionState; current: CurrentRepository; backlog: BacklogView | null }
 
+/** The repository on show: null when there is none, undefined while that is not known. */
+type Shown = RepositoryRef | null | undefined
 type Left = Extract<QueueStanding, { kind: 'left' }>
 type ShownRow = TrackedPullRequest & { standing: QueueStay }
 type LeftRow = TrackedPullRequest & { standing: Left }
@@ -107,29 +119,8 @@ function ordinal(n: number): string {
   return `${n}${suffix}`
 }
 
-function queuedSummary({ position, ahead, checks, estimatedMergeAt }: QueueEntry, now: number): string {
-  const parts = [ordinal(position)]
-  if (checks) parts.push(`CI ${checks.passed}/${checks.total}`)
-  else if (ahead !== null) parts.push(`waiting for #${ahead}`)
-  if (estimatedMergeAt !== null && estimatedMergeAt > now) parts.push(`~${Math.ceil((estimatedMergeAt - now) / 60_000)} min`)
-  return parts.join(' · ')
-}
-
-function progressOf({ position, ahead, checks, estimatedMergeAt }: QueueEntry): QueueProgress {
-  return { position, checks, estimatedMergeAt, waitingFor: ahead }
-}
-
-function summaryOf(standing: QueueStay, now: number): string {
-  switch (standing.kind) {
-    case 'queued':
-      return queuedSummary(standing.entry, now)
-    case 'requested':
-      return 'Queue requested'
-    case 'left': {
-      const reason = shortReason(standing.reason)
-      return reason === '' ? 'Left queue' : `Left queue: ${reason}`
-    }
-  }
+function progressOf({ position, checks, estimatedMergeAt }: QueueEntry): QueueProgress {
+  return { position, checks, estimatedMergeAt }
 }
 
 function isShown(row: TrackedPullRequest): row is ShownRow {
@@ -164,7 +155,6 @@ function testRow(repository: RepositoryRef, verdict: TestVerdict, context: RowCo
     repository: repositoryKey(repository),
     testName,
     testId,
-    verdict: impact ? `${health} · ${impact} impact` : health,
     health,
     impact,
     quarantined,
@@ -178,7 +168,7 @@ function checkRows(row: LeftRow, offers: Offers): CheckRow[] {
   return failedChecks.map((name) => ({ ...fixOffer({ kind: 'check', pullRequest: row.ref, checkName: name }, offered, offers), name }))
 }
 
-function queueRow(row: ShownRow, offers: Offers, now: number): QueueRow {
+function queueRow(row: ShownRow, offers: Offers): QueueRow {
   const { ref, branch, url, projectId, standing } = row
   return {
     key: pullRequestKey(ref),
@@ -187,7 +177,6 @@ function queueRow(row: ShownRow, offers: Offers, now: number): QueueRow {
     url,
     projectId,
     kind: standing.kind,
-    summary: summaryOf(standing, now),
     progress: standing.kind === 'queued' ? progressOf(standing.entry) : null,
     reason: standing.kind === 'left' ? flatten(standing.reason ?? '') || null : null,
     tests: hasLeft(row) ? (row.failedTests ?? []).map((test) => testRow(ref.repository, test, 'failed-pull-request', offers)) : [],
@@ -214,21 +203,21 @@ function isTold({ code }: Refusal, status: RepositoryStatus | null): boolean {
   return status !== null && REPOSITORY_NOTES[status].tells.includes(code)
 }
 
-function isOf(repository: RepositoryRef | undefined, current: CurrentRepository): boolean {
+function isOf(repository: RepositoryRef | undefined, current: Shown): boolean {
   return repository != null && current != null && repositoryKey(repository) === repositoryKey(current)
 }
 
 /** Null until a refresh has covered the repository. */
-function statusOf({ repositories }: WatchState, current: CurrentRepository): RepositoryStatus | null {
+function statusOf({ repositories }: WatchState, current: Shown): RepositoryStatus | null {
   return repositories.find(({ ref }) => isOf(ref, current))?.status ?? null
 }
 
-function rowsOf({ tracking }: WatchState, current: CurrentRepository): TrackedPullRequest[] {
+function rowsOf({ tracking }: WatchState, current: Shown): TrackedPullRequest[] {
   return Object.values(tracking.pullRequests).filter(({ ref }) => isOf(ref.repository, current))
 }
 
 /** About the repository on show and about none in particular; what is wrong with another one is left out. */
-function notesFor(watch: WatchState, current: CurrentRepository): string[] {
+function notesFor(watch: WatchState, current: Shown): string[] {
   const status = statusOf(watch, current)
   const note = status && REPOSITORY_NOTES[status].note
   const untold = watch.problems.filter((problem) => (problem.repository ? isOf(problem.repository, current) && !isTold(problem, status) : true))
@@ -268,16 +257,17 @@ function isUnseen({ standing }: LeftRow): boolean {
   return !standing.seen
 }
 
-function repositoryView({ watch, backlog, now }: PresenterInput, current: RepositoryRef, notes: readonly string[]): RepositoryView {
+function repositoryView({ watch, backlog }: PresenterInput, { repository: current, defaultBranch }: LocatedRepository, notes: readonly string[]): RepositoryView {
   const status = statusOf(watch, current)
   const hasQueue = status !== 'no-queue'
   const rows = rowsOf(watch, current)
   const held = isOf(backlog?.repository, current) ? backlog : null
   const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held?.availability !== 'quarantine-not-in-plan' }
-  const queue = inQueueOrder(rows).map((row) => queueRow(row, offers, now))
+  const queue = inQueueOrder(rows).map((row) => queueRow(row, offers))
   const ready = hasQueue ? readyRows(rows) : []
   return {
     name: repositoryKey(current),
+    defaultBranch,
     queue,
     ready,
     placeholder: placeholderFor(status, queue.length + ready.length > 0, notes),
@@ -286,16 +276,54 @@ function repositoryView({ watch, backlog, now }: PresenterInput, current: Reposi
   }
 }
 
+function shownOf(current: CurrentRepository): Shown {
+  return current ? current.repository : current
+}
+
+/** The other repositories with a queue, which are heard of though they are not on show. */
+function watchedBeside({ repositories }: WatchState, current: Shown): string[] {
+  return repositories.filter(({ ref, status }) => status === 'ok' && !isOf(ref, current)).map(({ ref }) => repositoryKey(ref))
+}
+
+function remedyFor({ means, refusal }: { means: Attempt['means']; refusal: Refusal }): string {
+  switch (refusal.code) {
+    case 'cli-not-logged-in':
+      return 'Run `mergify auth login` in a terminal, then try again.'
+    case 'cli-missing':
+      return 'Install it and log in, or paste a token.'
+    case 'invalid-token':
+      return 'Personal tokens start with `mut_`.'
+    case 'credential-rejected':
+      return means === 'cli' ? 'Run `mergify auth login` in a terminal to log in again.' : 'It may have expired or been revoked. Nothing was saved.'
+    default:
+      return 'Nothing was saved.'
+  }
+}
+
+/** The same token would be refused again; the CLI may have another one by the next try. */
+function canRetry({ means, refusal }: { means: Attempt['means']; refusal: Refusal }): boolean {
+  return means === 'cli' || !['invalid-token', 'credential-rejected'].includes(refusal.code)
+}
+
+function failureOf(stopped: { means: Attempt['means']; refusal: Refusal }): ConnectFailure {
+  return { title: describeRefusal(stopped.refusal), remedy: remedyFor(stopped), canRetry: canRetry(stopped) }
+}
+
+function attemptOf({ means, step, refusal }: Attempt): ConnectAttempt {
+  return { means, step, failure: refusal && failureOf({ means, refusal }) }
+}
+
 export function present(input: PresenterInput): Snapshot {
-  const { watch, current } = input
-  const notes = notesFor(watch, current)
-  if (!watch.connected) return { status: 'disconnected', notes }
-  if (!current) return { status: 'connected', notes, repository: current === null ? 'none' : 'unknown' }
-  return { status: 'connected', notes, repository: repositoryView(input, current, notes) }
+  const { watch, connection, current } = input
+  const shown = shownOf(current)
+  const notes = notesFor(watch, shown)
+  if (!watch.connected) return { status: 'disconnected', notes, attempt: connection.attempt && attemptOf(connection.attempt) }
+  const repository = current ? repositoryView(input, current, notes) : current === null ? 'none' : 'unknown'
+  return { status: 'connected', notes, login: connection.login, watching: watchedBeside(watch, shown), repository }
 }
 
 /** Names the repositories unless all of them are the focused one, so that it is clear where to look. */
-function departuresText(departed: readonly LeftRow[], current: CurrentRepository): string {
+function departuresText(departed: readonly LeftRow[], current: Shown): string {
   const names = departed.every(({ ref }) => isOf(ref.repository, current)) ? [] : [...new Set(departed.map(({ ref }) => ref.repository.name))]
   const [first, ...others] = departed
   if (first && others.length === 0) {
@@ -306,7 +334,7 @@ function departuresText(departed: readonly LeftRow[], current: CurrentRepository
   return cut(names.length === 0 ? said : `${said}: ${names.join(', ')}`, STATUS_TEXT_LIMIT)
 }
 
-function queueText(watch: WatchState, current: CurrentRepository): string {
+function queueText(watch: WatchState, current: Shown): string {
   const queued = inQueueOrder(rowsOf(watch, current)).filter(({ standing }) => standing.kind === 'queued')
   const [head] = queued
   if (head) return `Queue ${queued.length} · #${head.ref.number} ${ordinal(positionOf(head))}`
@@ -315,11 +343,11 @@ function queueText(watch: WatchState, current: CurrentRepository): string {
   return status === 'ok' ? 'Queue 0' : 'Mergify'
 }
 
-export function presentStatusBar({ watch, current }: PresenterInput): StatusBarModel {
+export function presentStatusBar({ watch, current }: Pick<PresenterInput, 'watch' | 'current'>): StatusBarModel {
   if (!watch.connected) return { text: 'Not connected', tone: 'neutral', tooltip: 'Mergify: open the panel to connect' }
   const departed = Object.values(watch.tracking.pullRequests).filter(hasLeft).filter(isUnseen)
-  if (departed.length > 0) return { text: departuresText(departed, current), tone: 'danger', tooltip: TOOLTIP_REFRESH }
-  return { text: queueText(watch, current), tone: 'neutral', tooltip: TOOLTIP_REFRESH }
+  if (departed.length > 0) return { text: departuresText(departed, shownOf(current)), tone: 'danger', tooltip: TOOLTIP_REFRESH }
+  return { text: queueText(watch, shownOf(current)), tone: 'neutral', tooltip: TOOLTIP_REFRESH }
 }
 
 export function presentNotice(notice: Notice): { title: string; body?: string } {

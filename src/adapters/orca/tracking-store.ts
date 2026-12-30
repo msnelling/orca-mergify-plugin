@@ -65,7 +65,6 @@ const isPullRequestRef = shape<PullRequestRef>({ repository: isRepository, numbe
 const isEntry = shape<QueueEntry>({
   number: isNumber,
   position: isNumber,
-  ahead: nullable(isNumber),
   checks: nullable(shape<ChecksProgress>({ passed: isNumber, total: isNumber })),
   estimatedMergeAt: nullable(isNumber)
 })

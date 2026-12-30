@@ -1,18 +1,23 @@
-// Snapshots shared by the panel's tests and its check scenarios.
-import type { RepositoryView, Snapshot, TestRow } from './protocol.ts'
+// Snapshots for the panel's tests.
+import type { ConnectAttempt, RepositoryView, Snapshot, TestRow } from './protocol.ts'
 
-export const disconnected: Snapshot = { status: 'disconnected', notes: [] }
+export const disconnected: Snapshot = { status: 'disconnected', notes: [], attempt: null }
 
-export const rejected: Snapshot = { status: 'disconnected', notes: ['Mergify rejected the token.'] }
+export const rejected: Snapshot = { status: 'disconnected', notes: ['Mergify rejected the token.'], attempt: null }
+
+export function connecting(attempt: ConnectAttempt): Snapshot {
+  return { status: 'disconnected', notes: [], attempt }
+}
 
 /** The connected snapshot that shows this repository. */
-export function connectedTo(repository: RepositoryView): Snapshot {
-  return { status: 'connected', notes: [], repository }
+export function connectedTo(repository: RepositoryView, watching: string[] = ['acme/web']): Snapshot {
+  return { status: 'connected', notes: [], login: 'octo-dev', watching, repository }
 }
 
 /** The views of a repository; `connectedTo` makes the snapshots. */
 export const emptyView: RepositoryView = {
   name: 'acme/api',
+  defaultBranch: 'main',
   queue: [],
   ready: [],
   placeholder: 'nothing',
@@ -30,8 +35,7 @@ export const queuedView: RepositoryView = {
       url: 'https://github.com/acme/api/pull/412',
       projectId: 'p-api',
       kind: 'queued',
-      summary: '1st · CI 45/67 · ~12 min',
-      progress: { position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: 1_798_625_520_000, waitingFor: null },
+      progress: { position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: 1_798_625_520_000 },
       reason: null,
       tests: [],
       checks: []
@@ -43,8 +47,7 @@ export const queuedView: RepositoryView = {
       url: 'https://github.com/acme/api/pull/415',
       projectId: 'p-api',
       kind: 'queued',
-      summary: '2nd · waiting for #412',
-      progress: { position: 2, checks: null, estimatedMergeAt: null, waitingFor: 412 },
+      progress: { position: 4, checks: null, estimatedMergeAt: null },
       reason: null,
       tests: [],
       checks: []
@@ -59,7 +62,6 @@ const loginTimeout: TestRow = {
   repository: 'acme/api',
   testName: 'test_login_timeout',
   testId: 't-1',
-  verdict: 'flaky · high impact',
   health: 'flaky',
   impact: 'high',
   quarantined: false,
@@ -79,7 +81,6 @@ export const failedView: RepositoryView = {
       url: 'https://github.com/acme/api/pull/409',
       projectId: 'p-api',
       kind: 'left',
-      summary: 'Left queue: checks failed',
       progress: null,
       reason: 'checks failed',
       tests: [loginTimeout],
@@ -96,8 +97,8 @@ export const backlogView: RepositoryView = {
     note: null,
     rows: [
       { ...loginTimeout, quarantined: true, canQuarantine: false, canFix: false, fix: { workspaceId: 'identity:ws-fix', agentStarted: true } },
-      { ...loginTimeout, key: 'test:acme/api:test_export_pagination', testName: 'test_export_pagination', testId: 't-2', verdict: 'flaky · medium impact', impact: 'medium' },
-      { ...loginTimeout, key: 'test:acme/api:test_invoice_totals', testName: 'test_invoice_totals', testId: 't-3', verdict: 'broken', health: 'broken', impact: null }
+      { ...loginTimeout, key: 'test:acme/api:test_export_pagination', testName: 'test_export_pagination', testId: 't-2', impact: 'medium' },
+      { ...loginTimeout, key: 'test:acme/api:test_invoice_totals', testName: 'test_invoice_totals', testId: 't-3', health: 'broken', impact: null }
     ]
   }
 }
@@ -110,5 +111,6 @@ export const featureAbsent = connectedTo({
   ...emptyView,
   tests: { offersLoad: false, note: "Test Engine quarantine is not part of this organisation's Mergify plan.", rows: [] }
 })
-export const noQueue = connectedTo({ ...emptyView, name: 'acme/web', placeholder: 'no-queue', tests: null })
-export const noRepository: Snapshot = { status: 'connected', notes: [], repository: 'none' }
+export const noQueue = connectedTo({ ...emptyView, name: 'acme/docs', placeholder: 'no-queue', tests: null }, ['acme/api', 'acme/web'])
+export const noRepository: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: ['acme/api'], repository: 'none' }
+export const scanning: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: [], repository: 'unknown' }

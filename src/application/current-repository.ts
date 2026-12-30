@@ -1,8 +1,8 @@
-import { type RepositoryRef, repositoryKey } from '../domain/queue.ts'
-import { type LocalProject, type LocalWorkspace, ok, type PullRequestLocator, type Result, type Workspaces } from './ports.ts'
+import { repositoryKey } from '../domain/queue.ts'
+import { type LocalProject, type LocalWorkspace, type LocatedRepository, ok, type PullRequestLocator, type Result, type Workspaces } from './ports.ts'
 
 /** Null when no workspace is focused, or the focused one has no GitHub repository; undefined while that is not known. */
-export type CurrentRepository = RepositoryRef | null | undefined
+export type CurrentRepository = LocatedRepository | null | undefined
 /** The GitHub repository of the focused workspace. */
 export type CurrentRepositoryWatch = {
   held(): CurrentRepository
@@ -21,7 +21,7 @@ export function lookupPath({ path, projectId }: LocalWorkspace, projects: readon
 }
 
 function isSame(a: CurrentRepository, b: CurrentRepository): boolean {
-  return a && b ? repositoryKey(a) === repositoryKey(b) : a === b
+  return a && b ? repositoryKey(a.repository) === repositoryKey(b.repository) && a.defaultBranch === b.defaultBranch : a === b
 }
 
 export function createCurrentRepository(deps: { workspaces: Workspaces; locator: PullRequestLocator; isConnected: () => boolean }): CurrentRepositoryWatch {
@@ -37,14 +37,13 @@ export function createCurrentRepository(deps: { workspaces: Workspaces; locator:
     for (const listener of listeners) listener()
   }
 
-  async function lookUp(): Promise<Result<RepositoryRef | null>> {
+  async function lookUp(): Promise<Result<LocatedRepository | null>> {
     const focused = await workspaces.focused()
     if (!focused.ok) return focused
     if (focused.value === null) return ok(null)
     const projects = await workspaces.projects()
     if (!projects.ok) return projects
-    const located = await locator.repository(lookupPath(focused.value, projects.value))
-    return located.ok ? ok(located.value?.repository ?? null) : located
+    return locator.repository(lookupPath(focused.value, projects.value))
   }
 
   return {

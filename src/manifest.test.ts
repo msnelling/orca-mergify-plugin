@@ -9,7 +9,7 @@ type Manifest = {
   engines: { orca: string }
   capabilities: { kind: string }[]
   contributes: {
-    panels?: { id: string; title: string; icon: string; entry: string; ui: string }[]
+    panels?: { id: string; title: string; icon: { path: string; viewBox: string; mode: string }; entry: string; ui: string }[]
     events?: { on: string }[]
     commands?: { id: string; title: string; when?: string }[]
     statusBarItems?: { id: string; text: string; icon: string; tooltip: string; command: string }[]
@@ -19,7 +19,7 @@ type Manifest = {
 
 const m: Manifest = JSON.parse(readFileSync(join(process.cwd(), 'orca-plugin.json'), 'utf8'))
 
-test('floors Orca at the first version with workspace:create', () => assert.equal(m.engines.orca, '>=1.4.259'))
+test('floors Orca at the first version that draws a panel icon from a path', () => assert.equal(m.engines.orca, '>=1.4.274'))
 test('asks for exactly the capabilities the design lists', () => assert.deepEqual(m.capabilities.map((c) => c.kind).sort(),
   ['agent:launch', 'notifications:show', 'secrets:own', 'settings:own', 'storage:own', 'workspace:create', 'workspace:read', 'workspace:write']))
 test('subscribes to the three workspace events', () => assert.deepEqual(m.contributes.events, [{ on: 'workspace.created' }, { on: 'workspace.removed' }, { on: 'workspace.changed' }]))
@@ -29,9 +29,13 @@ test('declares poll intervals and the fixing agent as settings, with the default
     ...[ACTIVE_POLL, IDLE_POLL].map(({ key, fallback, minimum, maximum }) => [key, 'integer', fallback, minimum, maximum]),
     [AGENT_KEY, 'string', DEFAULT_AGENT, undefined, undefined]
   ]))
-test('the panel entry is the presentation panel, with its check file beside it', () => {
-  assert.deepEqual(m.contributes.panels, [{ id: 'mergify', title: 'Mergify', icon: 'layers', entry: 'src/presentation/panel.tsx', ui: 'components' }])
-  assert.ok(existsSync(join(process.cwd(), 'src/presentation/panel.check.ts')))
+test('the panel is a page of its own, under the icon of Mergify', () => {
+  const [panel, ...others] = m.contributes.panels ?? []
+  assert.deepEqual([panel.id, panel.title, panel.entry, panel.ui, others], ['mergify', 'Mergify', 'src/presentation/panel/main.ts', 'html', []])
+  assert.ok(existsSync(join(process.cwd(), panel.entry)))
+  assert.deepEqual([panel.icon.viewBox, panel.icon.mode], ['0 0 25 25', 'fill'])
+  // Orca shows its default icon instead of a longer path.
+  assert.ok(panel.icon.path.startsWith('M') && panel.icon.path.length <= 4096)
 })
 test('four commands, and one status bar item whose press refreshes', () => {
   assert.deepEqual(m.contributes.commands, [

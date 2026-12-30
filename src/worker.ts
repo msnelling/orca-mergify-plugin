@@ -3,6 +3,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createLocalCli } from './adapters/local-cli.ts'
 import { createMergifyClient, type FetchLike } from './adapters/mergify-http.ts'
+import { describeError } from './adapters/describe-error.ts'
 import { type ExecFile, nodeExecFile } from './adapters/node-exec.ts'
 import { createCredentials } from './adapters/orca/credentials.ts'
 import { createFixAgentLauncher } from './adapters/orca/fix-agent-launcher.ts'
@@ -14,12 +15,12 @@ import { createWorkspaces } from './adapters/orca/workspaces.ts'
 import { createConnection } from './application/connection.ts'
 import { createCurrentRepository } from './application/current-repository.ts'
 import { createFixDispatcher } from './application/dispatch-fix.ts'
-import { type Clock, ok, type Result, refuse } from './application/ports.ts'
+import { type Clock, type Notifier, ok, type Result, refuse } from './application/ports.ts'
 import { createQueueActions } from './application/queue-pull-request.ts'
 import { createTestBacklog } from './application/test-backlog.ts'
 import { createQueueWatch, type QueueWatch } from './application/watch-queue.ts'
 import type { FixTarget } from './domain/fix-dispatch.ts'
-import { type PullRequestRef, parseRepositoryKey, type RepositoryRef } from './domain/queue.ts'
+import { type PullRequestRef, parseRepositoryKey, type RepositoryRef, repositoryKey } from './domain/queue.ts'
 import { type PresenterInput, present, presentNotice, presentStatusBar, toActionResult } from './presentation/presenter.ts'
 import type { ActionResult, FixRequest } from './presentation/protocol.ts'
 
@@ -41,6 +42,17 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   const mergify = createMergifyClient({ fetch: edge.fetch, token: () => credentials.token() })
   const cli = createLocalCli({ execFile: edge.execFile })
 
+  /** A merge is also told to the panel, which draws it: the snapshot only has the pull request gone. */
+  const announcer: Notifier = {
+    notify: async (notice) => {
+      if (notice.kind === 'merged') {
+        const { repository, number } = notice.pullRequest
+        orca.panels.post('pull-request.merged', { repository: repositoryKey(repository), number })
+      }
+      await notifier.notify(notice)
+    }
+  }
+
   const watch = createQueueWatch({
     credentials,
     mergeQueue: mergify,
@@ -48,7 +60,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     locator: cli,
     workspaces,
     store,
-    notifier,
+    notifier: announcer,
     clock,
     intervals: async () => (await settings.read()).intervals,
     credentialRejected: async () => {
@@ -65,7 +77,9 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     store,
     resetBacklog: backlog.reset,
     accountChanged: watch.accountChanged,
-    refresh: () => refresh({ full: true })
+    changed: publish,
+    refresh: () => refresh({ full: true }),
+    refreshInBackground: () => void logged(refresh({ full: true }))
   })
   const dispatcher = createFixDispatcher({
     testHealth: mergify,
@@ -106,9 +120,8 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     })
   }
 
-  /** The name only: an error's message may hold the token. */
   function logError(error: unknown): void {
-    orca.log(error instanceof Error ? error.name : 'Error')
+    orca.log(describeError(error))
   }
 
   /** For work whose failure nobody is told of. */
@@ -126,7 +139,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   }
 
   function view(): PresenterInput {
-    return { watch: watch.state(), current: current.held(), backlog: backlog.current(), now: clock.now() }
+    return { watch: watch.state(), connection: connection.state(), current: current.held(), backlog: backlog.current() }
   }
 
   function publish(): void {
@@ -163,17 +176,25 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     return async () => notifier.notify({ kind: 'command', command, result: await attempt(run) })
   }
 
-  const restored = watch.restore()
+  const restored = Promise.all([watch.restore(), connection.restore()])
 
   orca.panels.handle('state.get', async () => {
     await restored
     // The panel asks when it is shown, so what this answers is seen: the departures of one repository.
     const shown = current.held()
-    if (shown) await logged(watch.markSeen(shown))
+    if (shown) await logged(watch.markSeen(shown.repository))
     return present(view())
   })
   orca.panels.handle('connection.useCli', answer(() => connection.connectWithCli()))
   orca.panels.handle('connection.saveToken', answer(({ token }) => connection.connectWithToken(token)))
+  orca.panels.handle(
+    'connection.abandon',
+    answer(async () => {
+      connection.abandonAttempt()
+      return ok(undefined)
+    })
+  )
+  orca.panels.handle('connection.disconnect', answer(() => connection.disconnect()))
   orca.panels.handle('queue.add', answer(({ pullRequest }) => actions.queue(pullRequest)))
   orca.panels.handle('queue.remove', answer(({ pullRequest }) => actions.dequeue(pullRequest)))
   orca.panels.handle('departure.dismiss', answer(({ pullRequest }) => thenReschedule(() => watch.dismiss(pullRequest))))

@@ -13,7 +13,7 @@ import {
   repositoryKey
 } from './queue.ts'
 
-const entry = { number: 412, position: 1, ahead: null, checks: { passed: 45, total: 67 }, estimatedMergeAt: 2000 }
+const entry = { number: 412, position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: 2000 }
 const left = (at: number, seen = false): QueueStanding => ({
   kind: 'left', at, checksFailed: true, reason: 'checks failed', batchId: 'b-1', failedChecks: ['ci / test'], seen
 })

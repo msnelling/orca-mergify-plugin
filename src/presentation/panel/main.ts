@@ -1,0 +1,63 @@
+// The page Orca shows in its sidebar. It only connects the controller to the page and to Orca.
+import { Idiomorph } from '../../vendor/idiomorph/idiomorph.esm.js'
+import { createController } from './controller.ts'
+import { INITIAL, type PanelModel, type Press } from './model.ts'
+import { STYLES } from './styles.ts'
+import { view } from './view.ts'
+
+const TOKEN_FIELD = 'token'
+/** How often the time to a merge is counted down. */
+const REDRAW_MS = 30_000
+
+const style = document.createElement('style')
+style.textContent = STYLES
+document.head.append(style)
+document.documentElement.lang = 'en-GB'
+const root = document.createElement('main')
+document.body.append(root)
+
+let drawn: PanelModel = INITIAL
+
+function draw(model: PanelModel): void {
+  const opensField = model.pasting && !drawn.pasting
+  drawn = model
+  // Changes only what differs, so that focus stays and the lane can move.
+  Idiomorph.morph(root, view(model, Date.now()).markup, {
+    morphStyle: 'innerHTML',
+    callbacks: {
+      // What has been typed is the field's own: the markup never holds the token.
+      beforeNodeMorphed: (before, after) => {
+        if (!(before instanceof HTMLInputElement && after instanceof HTMLInputElement)) return true
+        before.setAttribute('aria-invalid', after.getAttribute('aria-invalid') ?? 'false')
+        return false
+      }
+    }
+  })
+  if (opensField) document.getElementById(TOKEN_FIELD)?.focus()
+}
+
+const controller = createController({
+  request: (name, input, options) => orca.plugin.request(name, input as never, options),
+  openExternal: async (url) => (orca.shell ? orca.shell.openExternal(url) : { opened: false }),
+  draw,
+  schedule: (run, delayMs) => void setTimeout(run, delayMs)
+})
+
+root.addEventListener('click', ({ target }) => {
+  const pressed = target instanceof Element ? target.closest<HTMLElement>('[data-press]') : null
+  if (!pressed?.dataset.press || pressed.getAttribute('aria-disabled') === 'true') return
+  void controller.press(JSON.parse(pressed.dataset.press) as Press)
+})
+root.addEventListener('input', ({ target }) => {
+  if (target instanceof HTMLInputElement && target.id === TOKEN_FIELD) controller.typed(target.value)
+})
+root.addEventListener('submit', (event) => {
+  event.preventDefault()
+  void controller.submitToken()
+})
+
+orca.plugin.on('state.changed', controller.show)
+orca.plugin.on('pull-request.merged', controller.merged)
+setInterval(() => draw(drawn), REDRAW_MS)
+draw(drawn)
+void controller.load()

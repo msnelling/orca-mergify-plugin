@@ -43,7 +43,7 @@ function left(number: number, branch: string, check: string): TrackedPullRequest
   return row(number, branch, { kind: 'left', at: 1_699_999_000_000, checksFailed: true, reason: 'checks failed', batchId: null, failedChecks: [check], seen: false })
 }
 
-export const entry412: QueueEntry = { number: 412, position: 1, ahead: null, checks: { passed: 45, total: 67 }, estimatedMergeAt: 2000 }
+export const entry412: QueueEntry = { number: 412, position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: 2000 }
 export const leave409: DepartureEvent = { number: 409, at: 1_699_999_990_000, merged: false, checksFailed: true, reason: 'checks failed', batchId: 'b-1', failedChecks: ['ci / test'] }
 export const flakyLogin: TestVerdict = { testId: 't-login', name: 'test_login_timeout', health: 'flaky', impact: 'high', quarantined: false }
 
@@ -53,10 +53,10 @@ export const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target:
 
 const left409 = left(409, 'fix/login-timeout', 'ci / test')
 const left412 = left(412, 'fix/cache-eviction', 'ci')
-const queued409 = row(409, 'fix/login-timeout', { kind: 'queued', entry: { number: 409, position: 2, ahead: 1, checks: null, estimatedMergeAt: null } })
+const queued409 = row(409, 'fix/login-timeout', { kind: 'queued', entry: { number: 409, position: 2, checks: null, estimatedMergeAt: null } })
 const requested409 = row(409, 'fix/login-timeout', { kind: 'requested', at: 1_699_999_999_000 })
 const queued412 = row(412, 'fix/cache-eviction', { kind: 'queued', entry: entry412 })
-const queued415 = row(415, 'feat/export-csv', { kind: 'queued', entry: { number: 415, position: 1, ahead: 0, checks: null, estimatedMergeAt: null } })
+const queued415 = row(415, 'feat/export-csv', { kind: 'queued', entry: { number: 415, position: 1, checks: null, estimatedMergeAt: null } })
 
 export const stored412 = tracking(row(412, 'fix/cache-eviction', { kind: 'not-queued' }))
 export const stored412Queued = tracking(queued412)

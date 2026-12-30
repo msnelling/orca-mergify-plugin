@@ -2,7 +2,7 @@ export type RepositoryRef = { owner: string; name: string }
 export type PullRequestRef = { repository: RepositoryRef; number: number }
 export type PullRequestState = 'open' | 'draft' | 'merged' | 'closed'
 export type ChecksProgress = { passed: number; total: number }
-export type QueueEntry = { number: number; position: number; ahead: number | null; checks: ChecksProgress | null; estimatedMergeAt: number | null }
+export type QueueEntry = { number: number; position: number; checks: ChecksProgress | null; estimatedMergeAt: number | null }
 export type DepartureEvent = { number: number; at: number; merged: boolean; checksFailed: boolean; reason: string; batchId: string | null; failedChecks: string[] }
 export type QueueStanding =
   | { kind: 'not-queued' }

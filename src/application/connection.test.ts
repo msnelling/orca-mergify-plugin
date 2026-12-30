@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 
-import { createConnection } from './connection.ts'
+import { type ConnectionState, createConnection } from './connection.ts'
 import { fakeCredentials, fakeImporter, fakeStore, fakeVerifier } from './fakes.ts'
 import { type Credentials, EMPTY_TRACKING, ok, refuse, type TokenImporter, type TokenVerifier, type TrackingState } from './ports.ts'
 
@@ -35,6 +35,7 @@ function make(over: Overrides = {}) {
   const refresh = async () => {
     refreshes += 1
   }
+  const refreshInBackground = () => void refresh()
   let backlogResets = 0
   const resetBacklog = () => {
     // The refresh that follows must find the backlog already gone.
@@ -47,8 +48,10 @@ function make(over: Overrides = {}) {
     assert.equal(refreshes, 0)
     accountChanges.push(connected)
   }
-  const connection = createConnection({ credentials, verifier, importer, store, resetBacklog, accountChanged, refresh })
-  return { connection, credentials, verifier, store, refreshes: () => refreshes, backlogResets: () => backlogResets, accountChanges }
+  const seen: ConnectionState[] = []
+  const changed = () => void seen.push(connection.state())
+  const connection = createConnection({ credentials, verifier, importer, store, resetBacklog, accountChanged, refresh, refreshInBackground, changed })
+  return { seen, importer, connection, credentials, verifier, store, refreshes: () => refreshes, backlogResets: () => backlogResets, accountChanges }
 }
 
 const tracked: TrackingState = { ...EMPTY_TRACKING, lastSeenAt: { 'acme/api': 5 } }
@@ -177,4 +180,97 @@ test('the watch is told that the user has connected or disconnected, not when ei
   await refused.connection.disconnect()
   await refused.connection.connectWithToken('mut_test_0000')
   assert.deepEqual(refused.accountChanges, [])
+})
+
+/** Each state told, as the step reached and why it stopped there, or the login once connected. */
+const steps = (seen: ConnectionState[]) => seen.map(({ attempt, login }) => (attempt ? [attempt.means, attempt.step, attempt.refusal?.code ?? null] : login))
+
+test('each step is told as it is reached, and at the end who is signed in', async () => {
+  const cli = make()
+  await cli.connection.connectWithCli()
+  assert.deepEqual(steps(cli.seen), [['cli', 'credential', null], ['cli', 'account', null], 'octo-dev'])
+  const pasted = make()
+  await pasted.connection.connectWithToken('mut_test_0000')
+  assert.deepEqual(steps(pasted.seen), [['token', 'credential', null], ['token', 'account', null], 'octo-dev'])
+})
+
+test('a refusal is told at the step it stopped at, and stays until it is abandoned or tried again', async () => {
+  const noLogin = make({ importToken: async () => refuse('cli-not-logged-in') })
+  await noLogin.connection.connectWithCli()
+  assert.deepEqual(steps(noLogin.seen).at(-1), ['cli', 'credential', 'cli-not-logged-in'])
+  noLogin.connection.abandonAttempt()
+  assert.deepEqual(noLogin.seen.at(-1), { login: null, attempt: null })
+  const rejected = make({ verify: async () => refuse('credential-rejected') })
+  await rejected.connection.connectWithToken('mut_test_0000')
+  assert.deepEqual(steps(rejected.seen).at(-1), ['token', 'account', 'credential-rejected'])
+  rejected.verifier.verify = async () => ok({ login: 'octo-dev' })
+  await rejected.connection.connectWithToken('mut_test_0000')
+  assert.deepEqual(rejected.connection.state(), { login: 'octo-dev', attempt: null })
+})
+
+test('an attempt that throws does not look as if it were still under way', async () => {
+  const { connection } = make({
+    verify: async () => {
+      throw new Error('boom')
+    }
+  })
+  await assert.rejects(connection.connectWithToken('mut_test_0000'))
+  assert.equal(connection.state().attempt?.refusal?.code, 'unknown')
+})
+
+test('an abandoned attempt connects nothing, however late its answer comes', async () => {
+  const m = make({ importToken: async () => ok('mut_test_0000') })
+  m.verifier.verify = async () => {
+    m.connection.abandonAttempt()
+    return ok({ login: 'octo-dev' })
+  }
+  assert.deepEqual(await m.connection.connectWithCli(), ok(undefined))
+  assert.deepEqual(m.connection.state(), { login: null, attempt: null })
+  assert.deepEqual([await m.credentials.token(), m.refreshes(), m.accountChanges], [ok(null), 0, []])
+})
+
+test('of two attempts only the later one counts', async () => {
+  const m = make()
+  let answerFirst = (_: Awaited<ReturnType<TokenVerifier['verify']>>) => {}
+  m.verifier.verify = (token) => (token === 'mut_first' ? new Promise((resolve) => { answerFirst = resolve }) : Promise.resolve(ok({ login: 'second' })))
+  const first = m.connection.connectWithToken('mut_first')
+  await m.connection.connectWithToken('mut_second')
+  answerFirst(refuse('credential-rejected'))
+  await first
+  assert.deepEqual(m.connection.state(), { login: 'second', attempt: null })
+  assert.deepEqual(await m.credentials.token(), ok('mut_second'))
+})
+
+test('connecting answers without waiting for the refresh it starts', async () => {
+  const credentials = fakeCredentials()
+  let started = 0
+  const connection = createConnection({
+    credentials, verifier: fakeVerifier(), importer: fakeImporter(), store: fakeStore(), resetBacklog: () => {}, accountChanged: () => {}, changed: () => {},
+    refresh: () => new Promise(() => {}),
+    refreshInBackground: () => { started += 1 }
+  })
+  assert.deepEqual(await connection.connectWithCli(), ok(undefined))
+  assert.equal(started, 1)
+})
+
+test('who is signed in is known again after a restart, and forgotten on leaving', async () => {
+  const m = make()
+  await m.connection.connectWithCli()
+  const restarted = createConnection({ credentials: m.credentials, verifier: m.verifier, importer: m.importer, store: m.store, resetBacklog: () => {}, accountChanged: () => {}, changed: () => {}, refresh: async () => {}, refreshInBackground: () => {} })
+  await restarted.restore()
+  assert.equal(restarted.state().login, 'octo-dev')
+  await restarted.disconnect()
+  assert.equal(restarted.state().login, null)
+  await restarted.connectWithCli()
+  await restarted.dropRejectedToken()
+  assert.equal(restarted.state().login, null)
+})
+
+test('a connection that starts while the worker still finds out who was signed in is not lost', async () => {
+  const m = make()
+  const restoring = m.connection.restore()
+  const connecting = m.connection.connectWithCli()
+  await Promise.all([restoring, connecting])
+  assert.deepEqual(m.connection.state(), { login: 'octo-dev', attempt: null })
+  assert.equal(m.refreshes(), 1)
 })

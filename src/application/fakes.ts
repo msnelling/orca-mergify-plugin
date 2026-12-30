@@ -36,14 +36,18 @@ function recorded<P extends object>(port: P): P & { calls: Call[] } {
 
 export function fakeCredentials(token: string | null = null) {
   let stored = token
+  let owner: string | null = null
   return recorded<Credentials>({
     token: async () => ok(stored),
-    store: async (next) => {
+    login: async () => owner,
+    store: async (next, login) => {
       stored = next
+      owner = login
       return ok(undefined)
     },
     clear: async () => {
       stored = null
+      owner = null
       return ok(undefined)
     }
   })

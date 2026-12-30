@@ -12,8 +12,8 @@ function everyShape(): TrackingState {
   const standings: QueueStanding[] = [
     { kind: 'not-queued' },
     { kind: 'requested', at: 1 },
-    { kind: 'queued', entry: { number: 1, position: 1, ahead: null, checks: null, estimatedMergeAt: null } },
-    { kind: 'queued', entry: { number: 1, position: 2, ahead: 1, checks: { passed: 1, total: 2 }, estimatedMergeAt: 3 } },
+    { kind: 'queued', entry: { number: 1, position: 1, checks: null, estimatedMergeAt: null } },
+    { kind: 'queued', entry: { number: 1, position: 2, checks: { passed: 1, total: 2 }, estimatedMergeAt: 3 } },
     { kind: 'merged' },
     { kind: 'left', at: 1, checksFailed: false, reason: null, batchId: null, failedChecks: [], seen: true },
     base.standing

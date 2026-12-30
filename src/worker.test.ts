@@ -158,10 +158,10 @@ const refused = (code: RefusalCode) => ({ ok: false, message: describeRefusal({ 
 
 test('without a token start-up is inert: no network, no CLI, no workspace read, and the panel is told it is disconnected', async () => {
   const b = await boot({ secrets: {} })
-  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: [] })
+  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: [], attempt: null })
   await b.settle()
   assert.deepEqual([b.fetch.calls.length, b.exec.calls.length, b.host.callsOf('workspace.list').length], [0, 0, 0])
-  assert.deepEqual(b.worker.posts.at(-1), { event: 'state.changed', payload: { status: 'disconnected', notes: [] } })
+  assert.deepEqual(b.worker.posts.at(-1), { event: 'state.changed', payload: { status: 'disconnected', notes: [], attempt: null } })
   assert.deepEqual(b.worker.refusals, [])
   await b.worker.deactivate()
 })
@@ -169,7 +169,7 @@ test('without a token start-up is inert: no network, no CLI, no workspace read, 
 test('the real activate is inert too, on a host that answers nothing, and deactivate stops its timer', async () => {
   // A timer left running would keep the test process from ending.
   const worker = await mountWorker(main, { host: mockHost({}) })
-  assert.deepEqual(await worker.request('state.get'), { status: 'disconnected', notes: [] })
+  assert.deepEqual(await worker.request('state.get'), { status: 'disconnected', notes: [], attempt: null })
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
@@ -222,13 +222,14 @@ test('a token that cannot be read back right after connecting or disconnecting d
   const notes = ['Orca cannot reach its secret storage.']
   read = unavailable
   assert.deepEqual(await b.worker.request('connection.saveToken', { token: TOKEN }), { ok: true })
+  await b.settle()
   assert.deepEqual(lastConnected(b).notes, notes)
   read = () => ({ value: TOKEN })
   await b.worker.command('refresh')
   assert.deepEqual(lastShown(b).queue.map(({ number }) => number), [412])
   read = unavailable
   await b.worker.command('disconnect')
-  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes })
+  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes, attempt: null })
   await b.worker.deactivate()
 })
 
@@ -306,7 +307,7 @@ test('the Refresh command forces a full refresh; Disconnect clears the token and
   assert.equal(await b.worker.command('disconnect'), undefined)
   assert.deepEqual(b.host.data().secrets, {})
   assert.deepEqual(b.host.data().storage, { tracking: { pullRequests: {}, lastSeenAt: {}, dispatches: [] } })
-  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: [] })
+  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: [], attempt: null })
   await b.worker.deactivate()
 })
 
@@ -419,8 +420,40 @@ test('connecting from the panel verifies, stores in secrets only, and the panel 
   assert.deepEqual(await b.worker.request('connection.saveToken', { token: TOKEN }), { ok: true })
   await b.settle()
   assert.ok(b.fetch.calls.some((c) => c.url.endsWith('/user')))
-  assert.deepEqual(b.host.data().secrets, { 'mergify.token': TOKEN })
+  assert.deepEqual(b.host.data().secrets, { 'mergify.token': TOKEN, 'mergify.login': 'octo-dev' })
   assert.equal((await b.worker.request('state.get')).status, 'connected')
+  await b.worker.deactivate()
+})
+
+test('the panel hears of each step of connecting, then who is signed in while the first refresh runs', async () => {
+  const b = await boot({ secrets: {} })
+  await b.settle()
+  const before = b.worker.posts.length
+  await b.worker.request('connection.useCli')
+  const told = b.worker.posts.slice(before).map(({ payload }) => payload as Snapshot)
+  assert.deepEqual(told.slice(0, 2).map((s) => s.status === 'disconnected' && s.attempt?.step), ['credential', 'account'])
+  assert.deepEqual(told[2], { status: 'connected', notes: [], login: 'octo-dev', watching: [], repository: 'unknown' })
+  await b.settle()
+  assert.equal(lastShown(b).name, 'acme/api')
+  await b.worker.deactivate()
+})
+
+test('a refused connection stays on show with its remedy until it is abandoned', async () => {
+  const b = await boot({ secrets: {}, userAnswers: 401 })
+  await b.worker.request('connection.useCli')
+  const answered = await b.worker.request('state.get')
+  assert.ok(answered.status === 'disconnected' && answered.attempt?.failure)
+  assert.deepEqual(await b.worker.request('connection.abandon'), { ok: true })
+  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: [], attempt: null })
+  await b.worker.deactivate()
+})
+
+test('the panel can disconnect', async () => {
+  const b = await boot()
+  await b.settle()
+  assert.deepEqual(await b.worker.request('connection.disconnect'), { ok: true })
+  assert.deepEqual(b.host.data().secrets, {})
+  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: [], attempt: null })
   await b.worker.deactivate()
 })
 
@@ -428,12 +461,12 @@ test('Mergify rejecting the stored token disconnects, says why in the panel and 
   const b = await boot({ statusAnswers: 401, userAnswers: 401 })
   await b.settle()
   assert.deepEqual(b.host.data().secrets, {})
-  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: ['Mergify rejected the token.'] })
+  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: ['Mergify rejected the token.'], attempt: null })
   assert.deepEqual(b.notifications(), [{ title: 'Disconnected from Mergify', body: 'Mergify rejected the token.' }])
   await b.worker.command('refresh')
-  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: ['Mergify rejected the token.'] })
+  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected', notes: ['Mergify rejected the token.'], attempt: null })
   await b.worker.command('disconnect')
-  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: [] })
+  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: [], attempt: null })
   assert.equal(b.notifications().length, 1)
   await b.worker.deactivate()
 })
@@ -441,7 +474,7 @@ test('Mergify rejecting the stored token disconnects, says why in the panel and 
 test('once Mergify has rejected the token no command asks with it, even when it could not be deleted', async () => {
   const b = await boot({ storage: { tracking: stored409Left }, statusAnswers: 401, userAnswers: 401, focused: 'identity:ws-409', results: { 'secrets.delete': unavailable } })
   await b.settle()
-  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: ['Mergify rejected the token.'] })
+  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected', notes: ['Mergify rejected the token.'], attempt: null })
   await b.worker.command('queue')
   assert.ok(!b.fetch.calls.some((c) => c.method === 'POST'))
   await b.worker.deactivate()
@@ -511,7 +544,7 @@ test('the token reaches nothing but the Mergify API and the secrets store', asyn
   await b.worker.deactivate()
 })
 
-test('an unexpected throw inside a handler becomes a typed refusal and a log line that carries only the error name', async () => {
+test('an unexpected throw inside a handler becomes a typed refusal and a log line that says where, but never the message', async () => {
   const b = await boot({
     results: {
       'settings.get': () => {
@@ -523,7 +556,7 @@ test('an unexpected throw inside a handler becomes a typed refusal and a log lin
   const logged = b.worker.logs.length
   assert.deepEqual(await b.worker.request('fix.clear', { key: 'test:acme/api:test_login_timeout' }), refused('unknown'))
   assert.equal(b.worker.logs.length, logged + 1)
-  assert.match(b.worker.logs.at(-1) ?? '', /^\w*Error$/)
+  assert.match(b.worker.logs.at(-1) ?? '', /^TypeError at worker\.test\.\w+:\d+:\d+$/)
   assert.deepEqual(b.worker.logs.filter((line) => line.includes(TOKEN)), [])
   await b.worker.deactivate()
 })

@@ -714,7 +714,7 @@ test('a departure whose row changed meanwhile is not notified and is read again'
 
 const accountChanges: Record<string, (h: Harness) => Promise<unknown>> = {
   disconnect: (h) => h.credentials.clear(),
-  'connect another token': (h) => h.credentials.store('mut_b')
+  'connect another token': (h) => h.credentials.store('mut_b', 'octo-dev')
 }
 for (const [change, apply] of Object.entries(accountChanges)) {
   test(`${change} while a refresh runs: the old account's results are discarded`, async () => {
@@ -849,7 +849,7 @@ test('a refused departures read backs the repository off too', async () => {
 test('another token starts with no repository marks', async () => {
   const h = harness({ read: refuse('repository-inaccessible') })
   await h.watch.refresh()
-  await h.credentials.store('mut_b')
+  await h.credentials.store('mut_b', 'octo-dev')
   await h.watch.refresh()
   assert.equal(queueReads(h), 2)
 })
@@ -915,7 +915,7 @@ test('a rejected token that could not be deleted is not used again, nor its reje
 test('a token connected after a rejection is used, and a first refresh that fails does not bring the old reason back', async () => {
   const h = harness({ read: refuse('credential-rejected') })
   await h.watch.refresh()
-  await h.credentials.store('mut_b')
+  await h.credentials.store('mut_b', 'octo-dev')
   h.watch.accountChanged(true)
   const { local } = h.workspaces
   h.workspaces.local = listingRefused
@@ -981,7 +981,7 @@ test('a rejection of a token that has since been replaced does not disconnect th
   const read = held(h)
   const refresh = h.watch.refresh()
   await read.started
-  await h.credentials.store('mut_b')
+  await h.credentials.store('mut_b', 'octo-dev')
   read.release(refuse('credential-rejected'))
   await refresh
   assert.equal(rejected, 0)
@@ -1154,7 +1154,7 @@ test('a listing refused after the token changed is not published', async () => {
   const h = harness()
   await h.watch.restore()
   h.workspaces.local = async () => {
-    await h.credentials.store('mut_b')
+    await h.credentials.store('mut_b', 'octo-dev')
     return refuse('host-unavailable')
   }
   let heard = 0

@@ -101,7 +101,7 @@ test('a row dismissed while Mergify is asked stays dismissed when the request is
 
 const accountChanges: Record<string, (credentials: Credentials) => void> = {
   'the user disconnects': (credentials) => void credentials.clear(),
-  'the user connects with another token': (credentials) => void credentials.store('mut_b'),
+  'the user connects with another token': (credentials) => void credentials.store('mut_b', 'octo-dev'),
   'the token becomes unreadable': (credentials) => {
     credentials.token = async () => refuse('secrets-unavailable')
   }

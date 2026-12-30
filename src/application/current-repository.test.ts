@@ -1,10 +1,13 @@
 import { assert, test } from 'orca/testing'
 import { createCurrentRepository } from './current-repository.ts'
 import { fakeLocator, fakeWorkspaces } from './fakes.ts'
-import { type LocalWorkspace, ok, refuse } from './ports.ts'
+import { type LocalWorkspace, type LocatedRepository, ok, refuse } from './ports.ts'
 import { project, repo, webProject, webRepo, ws412, ws418, wsNotGitHub } from './watch-harness.ts'
 
 const wsWeb: LocalWorkspace = { id: 'identity:ws-web', projectId: webProject.id, path: '/work/web-cart', branch: 'feat/cart' }
+
+const api: LocatedRepository = { repository: repo, defaultBranch: 'main' }
+const web: LocatedRepository = { repository: webRepo, defaultBranch: 'trunk' }
 
 function make({ connected = true }: { connected?: boolean } = {}) {
   const workspaces = fakeWorkspaces()
@@ -14,7 +17,7 @@ function make({ connected = true }: { connected?: boolean } = {}) {
   workspaces.projects = async () => ok([project, webProject])
   locator.repository = async (path) => {
     if (path === wsNotGitHub.path) return ok(null)
-    return ok({ repository: path === webProject.path ? webRepo : repo, defaultBranch: 'main' })
+    return ok(path === webProject.path ? web : api)
   }
   const current = createCurrentRepository({ workspaces, locator, isConnected: () => m.connected })
   const told: unknown[] = []
@@ -29,12 +32,12 @@ test('until it has been looked up, the repository is unknown', () => {
 test('it is the repository of the focused workspace, told to subscribers only when it changes', async () => {
   const m = make()
   await m.current.follow()
-  assert.deepEqual(m.current.held(), repo)
+  assert.deepEqual(m.current.held(), api)
   m.focused = ws418
   await m.current.follow()
   m.focused = wsWeb
   await m.current.follow()
-  assert.deepEqual(m.told, [repo, webRepo])
+  assert.deepEqual(m.told, [api, web])
   m.stop()
   m.focused = ws412
   await m.current.follow()
@@ -55,7 +58,7 @@ test('no focused workspace, or one without a GitHub repository, is none', async 
     await m.current.follow()
     m.focused = focused
     await m.current.follow()
-    assert.deepEqual(m.told, [repo, null])
+    assert.deepEqual(m.told, [api, null])
   }
 })
 
@@ -68,10 +71,10 @@ test('a refused lookup keeps what was held, and the next one asks again', async 
     const answer = Reflect.get(port, method)
     Reflect.set(port, method, async () => refuse('unavailable'))
     await m.current.follow()
-    assert.deepEqual(m.current.held(), repo)
+    assert.deepEqual(m.current.held(), api)
     Reflect.set(port, method, answer)
     await m.current.follow()
-    assert.deepEqual(m.current.held(), webRepo)
+    assert.deepEqual(m.current.held(), web)
   }
 })
 
@@ -91,7 +94,7 @@ test('a late answer for a workspace that is no longer focused is dropped', async
   await m.current.follow()
   release()
   await late
-  assert.deepEqual(m.told, [webRepo])
+  assert.deepEqual(m.told, [web])
 })
 
 test('while disconnected nothing is looked up or held', async () => {
@@ -102,5 +105,5 @@ test('while disconnected nothing is looked up or held', async () => {
   await m.current.follow()
   m.connected = false
   await m.current.follow()
-  assert.deepEqual(m.told, [repo, undefined])
+  assert.deepEqual(m.told, [api, undefined])
 })
