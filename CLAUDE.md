@@ -24,7 +24,9 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 
 ## Commands
 
-- **Type-check:** `npx tsc -p .` (Orca's transpile never type-checks). `orca plugin validate .`
+- **Package manager:** Bun, never npm or npx. Run `bun install` once first; the dependencies are
+  for development only.
+- **Type-check:** `bunx tsc -p .` (Orca's transpile never type-checks). `orca plugin validate .`
   checks the manifest the way Orca will load it.
 - **Tests:** `orca plugin test .` runs every `*.test.ts(x)` under the folder; there is no narrower
   scope, so run them all for any change. `orca plugin check .` renders each panel scenario in

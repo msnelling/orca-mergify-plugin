@@ -12,9 +12,10 @@
 
 ## Global Constraints
 
+- **Package manager:** Bun (`bun install`, `bunx`), never npm or npx. Development dependencies are already installed; no task installs a package.
 - **Working directory:** the repository root is the directory that contains this plan's `docs/plans/`. An agent may start in a different directory whose shell resets between commands, so begin every shell command, `git` included, with `cd <repository root> &&`, and use absolute paths for file tools. Confirm with `git rev-parse --show-toplevel` and `git branch --show-current` before the first change. If a command is blocked by a sandbox or a permission, use the approved route for it or report the task as blocked; never write a copy of the work somewhere else.
-- **Commands (from `CLAUDE.md`; do not invent others):** type-check `npx tsc -p .`; tests `orca plugin test .` (always runs every test); manifest `orca plugin validate .`; panel scenarios `orca plugin check .`. The repo does not lint. There is no pre-commit hook, so the hook is not the test gate: run the gate yourself.
-- **The gate** (last step before every commit): `orca plugin test .` → every test passes; `npx tsc -p .` → exit 0, no output. When the task touches `orca-plugin.json`, `src/worker.ts` or anything under `src/presentation/`, also `orca plugin validate .` → `ok`, and `orca plugin check .` → every scenario renders with no error.
+- **Commands (from `CLAUDE.md`; do not invent others):** type-check `bunx tsc -p .`; tests `orca plugin test .` (always runs every test); manifest `orca plugin validate .`; panel scenarios `orca plugin check .`. The repo does not lint. There is no pre-commit hook, so the hook is not the test gate: run the gate yourself.
+- **The gate** (last step before every commit): `orca plugin test .` → every test passes; `bunx tsc -p .` → exit 0, no output. When the task touches `orca-plugin.json`, `src/worker.ts` or anything under `src/presentation/`, also `orca plugin validate .` → `ok`, and `orca plugin check .` → every scenario renders with no error.
 - **TDD protocol, every task:** write the failing test; run it; a failure that says only "cannot find module" is not yet the right reason, so add the export as a stub with the final signature that throws `new Error('not implemented')`, rerun, and see the stated assertion fail; write the least code that passes; refactor with the tests green. No production code without a test that demanded it.
 - **Dependency direction:** `domain` imports nothing outside `domain`. `application` imports `domain` only. `adapters` import `application` and `domain`. `presentation/presenter.ts` imports `application` and `domain`; `presentation/panel.tsx` imports only `orca` and `./protocol.ts` types, never domain types. Only `src/adapters/orca/*.ts` and `src/worker.ts` import `orca/worker` (type-only). Only `src/adapters/mergify-http.ts` knows Mergify URLs, wire JSON and `error_code` values.
 - **Imports:** every relative import carries its `.ts`/`.tsx` extension. No bare npm import anywhere in `src/` (a bare import would force a bundle step); `node:` built-ins are allowed outside the panel.
@@ -39,7 +40,7 @@
 ## File Structure
 
 ```
-package.json, package-lock.json         dev-only TypeScript and Node typings
+package.json, bun.lock                  dev-only TypeScript and Node typings
 tsconfig.json                           adds node to the generated Orca types
 orca-plugin.json                        manifest
 src/manifest.test.ts                    pins the manifest facts the code relies on
@@ -305,17 +306,16 @@ export function toActionResult(result: Result<unknown>): ActionResult
 
 ---
 
-### Task 1: Node typings and the real execFile edge
+### Task 1: The real execFile edge
 **Risk:** normal
 
 **Files:**
-- Create: `package.json`, `package-lock.json` (generated), `src/adapters/node-exec.ts`
-- Modify: `tsconfig.json`
+- Create: `src/adapters/node-exec.ts`
 - Test: `src/adapters/node-exec.test.ts`
 
 **Interfaces:**
-- Consumes: nothing.
-- Produces: `ExecResult`, `ExecFile`, `ProgramMissingError`, `ExecTimeoutError`, `nodeExecFile` (Shared Contracts, Adapters and edge). Node built-in types resolve under `npx tsc -p .` for every later task.
+- Consumes: the installed tooling. `package.json`, `bun.lock` and `tsconfig.json` already provide TypeScript and the Node typings; do not change them or install anything.
+- Produces: `ExecResult`, `ExecFile`, `ProgramMissingError`, `ExecTimeoutError`, `nodeExecFile` (Shared Contracts, Adapters and edge). Node built-in types resolve under `bunx tsc -p .` for every later task.
 
 - [ ] **Step 1: Write the failing test** in `src/adapters/node-exec.test.ts` (imports `assert`, `test` from `orca/testing`, `process` from `node:process`):
 
@@ -337,33 +337,19 @@ test('rejects with ExecTimeoutError, carrying no output, when the program outliv
 })
 ```
 
-- [ ] **Step 2: Run the tests and the type-check; see both fail for the right reason.** First create `package.json` with exactly `{ "name": "orca-mergify-plugin", "private": true, "devDependencies": {} }` and run `npm install --save-dev typescript`: without a local TypeScript, `npx tsc` offers to download an unrelated npm package named `tsc` and checks nothing.
+- [ ] **Step 2: Run the tests; see them fail for the right reason**
 
 Run: `orca plugin test .` — Expected: the four new tests FAIL (after stubbing, with `not implemented`); the scaffold tests pass.
-Run: `npx tsc -p .` — Expected: FAIL with `Cannot find module 'node:process'` (and `node:child_process` once imported). This is the failure the typings fix.
 
-- [ ] **Step 3: Add the Node typings.** Run `npm install --save-dev @types/node` (writes the version and `package-lock.json`; `node_modules/` is already ignored). Replace `tsconfig.json` with:
+- [ ] **Step 3: Implement `nodeExecFile`** with `execFile` from `node:child_process`: no shell, `maxBuffer` 1 MiB, `timeout` from `timeoutMs`, `windowsHide: true`. A non-zero exit resolves; `ENOENT` rejects with `ProgramMissingError`; a timeout kill rejects with `ExecTimeoutError`. Both error classes are constructed with a fixed message and nothing from the child (no stdout, stderr or argv).
 
-```json
-{
-  "extends": "./.orca/types/tsconfig.json",
-  "compilerOptions": {
-    "typeRoots": ["./.orca/types", "./node_modules/@types"],
-    "types": ["orca", "orca-host", "orca-frame", "orca-worker", "orca-services", "orca-testing", "node"]
-  },
-  "include": ["src"]
-}
-```
+- [ ] **Step 4: Run the gate.** `orca plugin test .` → all pass. `bunx tsc -p .` → exit 0, no output.
 
-- [ ] **Step 4: Implement `nodeExecFile`** with `execFile` from `node:child_process`: no shell, `maxBuffer` 1 MiB, `timeout` from `timeoutMs`, `windowsHide: true`. A non-zero exit resolves; `ENOENT` rejects with `ProgramMissingError`; a timeout kill rejects with `ExecTimeoutError`. Both error classes are constructed with a fixed message and nothing from the child (no stdout, stderr or argv).
-
-- [ ] **Step 5: Run the gate.** `orca plugin test .` → all pass. `npx tsc -p .` → exit 0, no output.
-
-- [ ] **Step 6: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add package.json package-lock.json tsconfig.json src/adapters/node-exec.ts src/adapters/node-exec.test.ts
-git commit -m "chore: add Node typings and the execFile edge"
+git add src/adapters/node-exec.ts src/adapters/node-exec.test.ts
+git commit -m "feat: add the execFile edge"
 ```
 
 ### Task 2: Manifest groundwork
@@ -2202,8 +2188,8 @@ git commit -m "chore: remove the counter scaffold"
 - Produces: documentation that names only files that exist.
 
 - [ ] **Step 1: See the stale text.** Run: `grep -nE "src/panel|src/protocol|counter" README.md CLAUDE.md` — Expected: matches in both files.
-- [ ] **Step 2: Edit `CLAUDE.md`:** line 3 names `src/presentation/panel.tsx`; the Tests bullet names `src/presentation/panel.check.ts`; add to the Type-check bullet: `Run npm install once first: the Node typings are a dev dependency.` Change nothing else (the design principles and commands are binding as written).
-- [ ] **Step 3: Rewrite `README.md`** with these sections and nothing about the counter: what the plugin does (the four goals, one line each); requirements (Orca `>=1.4.259`, `gh` logged in, a personal Mergify token or the `mergify` CLI logged in, local workspaces only); connecting (the two ways; the token is kept in Orca's encrypted plugin secrets and sent only to `api.mergify.com`); the layout (the File Structure block of this plan, shortened to directories); develop (`npm install`, `orca plugin validate .`, `orca plugin test .`, `orca plugin check .`, `npx tsc -p .`, `orca plugin dev watch .`). Use only made-up names (`acme/api`); no token, name or home path.
+- [ ] **Step 2: Edit `CLAUDE.md`:** line 3 names `src/presentation/panel.tsx`; the Tests bullet names `src/presentation/panel.check.ts` Change nothing else (the design principles and commands are binding as written).
+- [ ] **Step 3: Rewrite `README.md`** with these sections and nothing about the counter: what the plugin does (the four goals, one line each); requirements (Orca `>=1.4.259`, `gh` logged in, a personal Mergify token or the `mergify` CLI logged in, local workspaces only); connecting (the two ways; the token is kept in Orca's encrypted plugin secrets and sent only to `api.mergify.com`); the layout (the File Structure block of this plan, shortened to directories); develop (`npm install`, `orca plugin validate .`, `orca plugin test .`, `orca plugin check .`, `bunx tsc -p .`, `orca plugin dev watch .`). Use only made-up names (`acme/api`); no token, name or home path.
 - [ ] **Step 4: Verify.** Run: `grep -nE "src/panel\.|src/protocol|counter" README.md CLAUDE.md` — Expected: no output. Run: `grep -rnE "/Users/|/home/" README.md CLAUDE.md src` — Expected: no output. Run: `grep -rnoE "mut_[A-Za-z0-9_]+" README.md CLAUDE.md src | grep -vE "mut_(test|old)_0000|mut_(a|b|has)$"` — Expected: no output (only the made-up fixture tokens exist). Then run the gate.
 - [ ] **Step 5: Commit**
 

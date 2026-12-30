@@ -260,7 +260,7 @@ Test-driven throughout: the failing test first, then the least code that passes 
   with a fake `execFile` (parsing); Orca adapters with the test kit's mock host.
 - Worker and panel tests with Orca's test kit (`orca plugin test .`), panel states in
   `panel.check.ts` (not connected, empty, queued, failed, backlog, feature absent).
-- `orca plugin check .` and `orca plugin validate .` clean; `npx tsc -p .` clean.
+- `orca plugin check .` and `orca plugin validate .` clean; `bunx tsc -p .` clean.
 - One manual pass against a real Mergify repository before calling it done.
 
 ## Left to the builder
@@ -295,7 +295,7 @@ Full detail is in `2026-12-30-mergify-plugin-map.md`; these are the decisions it
    as normal, and open in the background. A setup failure is shown as the refusal reason. When
    the agent fails after the workspace exists, the dispatch is recorded against that workspace
    rather than retried, so no duplicate is made. The brief is kept within 4096 characters.
-8. Node's built-in types come from `@types/node` as a dev dependency with a `package.json`;
+8. Node's built-in types come from `@types/node`, a dev dependency installed with Bun;
    `node_modules/` is not committed.
 9. Repository identity and default branch come from one source, `gh repo view --json
    nameWithOwner,defaultBranchRef`, which is what `gh pr view` itself resolves against.
