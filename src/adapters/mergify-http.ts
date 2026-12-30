@@ -22,6 +22,9 @@ const TIMEOUT_MS = 20_000
 const DETAIL_LIMIT = 200
 const LOG_PAGE_LIMIT = 5
 const BACKLOG_PAGE_LIMIT = 2
+const SEARCH_PAGE_SIZE = { per_page: '100' }
+/** Servers and proxies refuse a URL that is too long, and each name of a verdict search lengthens it. */
+const URL_LIMIT = 6000
 /** Far past what a batch's tests can fill: it only ends a chain of next links that would not end. */
 const VERDICT_PAGE_LIMIT = 20
 const FAILED_TEST_LIMIT = 50
@@ -261,6 +264,26 @@ function queryString(query: Record<string, string | readonly string[]>): string 
   return pairs.length === 0 ? '' : `?${pairs.join('&')}`
 }
 
+/**
+ * Splits the values of one query parameter so that each batch adds at most `room` characters to a URL.
+ * A value that is longer than that by itself makes a batch of its own.
+ */
+function batchByQueryLength(name: string, values: readonly string[], room: number): string[][] {
+  const batches: string[][] = []
+  let left = 0
+  for (const value of values) {
+    // The leading `?` counts for the `&` that joins the pair to the rest.
+    const length = queryString({ [name]: value }).length
+    if (batches.length === 0 || length > left) {
+      batches.push([])
+      left = room
+    }
+    batches[batches.length - 1].push(value)
+    left -= length
+  }
+  return batches
+}
+
 const errorCodeOf = ({ json }: Reply) => REFUSAL_BY_ERROR_CODE.get(isRecord(json) ? json.error_code : undefined)
 
 function detailOf({ json }: Reply, token: string): string | null {
@@ -285,6 +308,7 @@ const repositoryPath = ({ owner, name }: RepositoryRef) =>
   `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
 const testEnginePath = ({ owner, name }: RepositoryRef) =>
   `/ci/${encodeURIComponent(owner)}/repositories/${encodeURIComponent(name)}`
+const testSearchPath = (repository: RepositoryRef) => `${testEnginePath(repository)}/search/tests`
 const pullRequestPath = ({ repository, number }: PullRequestRef) =>
   `${repositoryPath(repository)}/merge-queue/pull/${number}`
 
@@ -397,10 +421,10 @@ export function createMergifyClient(deps: {
   }
 
   const searchTests = (repository: RepositoryRef, filter: Record<string, readonly string[]>, limit: number) =>
-    readPages(`${testEnginePath(repository)}/search/tests`, isSearch, {
+    readPages(testSearchPath(repository), isSearch, {
       ...TEST_ENGINE,
       limit,
-      query: { ...filter, per_page: '100' }
+      query: { ...filter, ...SEARCH_PAGE_SIZE }
     })
 
   async function backlog(repository: RepositoryRef): Promise<Result<{ tests: TestVerdict[]; truncated: boolean }>> {
@@ -412,12 +436,16 @@ export function createMergifyClient(deps: {
 
   /** All or nothing: a test missing from a partial answer would pass for healthy. */
   async function verdicts(repository: RepositoryRef, testNames: readonly string[]): Promise<Result<TestVerdict[]>> {
-    // With no name to filter on, Mergify would answer every test of the repository.
-    if (testNames.length === 0) return ok([])
-    const answer = await searchTests(repository, { test_name: testNames }, VERDICT_PAGE_LIMIT)
-    if (!answer.ok) return answer
-    const { pages, truncated } = answer.value
-    return truncated ? refuse('unexpected-response') : ok(toVerdicts(pages))
+    const room = URL_LIMIT - `${BASE_URL}${testSearchPath(repository)}${queryString(SEARCH_PAGE_SIZE)}`.length
+    const pages: WireSearch[] = []
+    // No name makes no batch: with nothing to filter on, Mergify would answer every test of the repository.
+    for (const batch of batchByQueryLength('test_name', testNames, room)) {
+      const answer = await searchTests(repository, { test_name: batch }, VERDICT_PAGE_LIMIT)
+      if (!answer.ok) return answer
+      if (answer.value.truncated) return refuse('unexpected-response')
+      pages.push(...answer.value.pages)
+    }
+    return ok(toVerdicts(pages))
   }
 
   async function quarantine(repository: RepositoryRef, testName: string, reason: string): Promise<Result<void>> {

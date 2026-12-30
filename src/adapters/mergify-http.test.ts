@@ -348,6 +348,51 @@ test('verdicts that run past twenty pages are refused, never answered in part', 
   assert.equal(c.fetch.calls.length, 20)
 })
 
+const longName = (index: number) => `test_${String(index).padStart(2, '0')}::`.padEnd(300, ' x')
+const longNames = Array.from({ length: 50 }, (_, index) => longName(index))
+const askedNames = (url: string) => new URL(url).searchParams.getAll('test_name')
+/** The batch that begins with `name` gets `answer`; a later route answers the others. */
+const batchStartingWith = (name: string, answer: ReturnType<typeof testPage>) =>
+  ['GET', `${SEARCH}?test_name=${encodeURIComponent(name)}&`, answer] as const
+
+test('a long list of names goes out in several requests of bounded length, merged as one answer', async () => {
+  const c = client([
+    batchStartingWith(longName(0), testPage([testRow('t-1')])),
+    ['GET', SEARCH, testPage([testRow('t-1', { health_status: 'broken' })])]
+  ])
+  assert.deepEqual(
+    await c.api.verdicts(repo, longNames),
+    ok([{ testId: 't-1', name: 'test_login_timeout', health: 'broken', impact: 'low', quarantined: false }])
+  )
+  assert.equal(c.fetch.calls.length > 1, true)
+  assert.equal(c.fetch.calls.every(({ url }) => url.length <= 6000), true)
+  assert.deepEqual(c.fetch.calls.flatMap(({ url }) => askedNames(url)), longNames)
+})
+
+test('one refused batch of names refuses all the verdicts', async () => {
+  const c = client([
+    batchStartingWith(longName(0), testPage([testRow('t-1')])),
+    ['GET', SEARCH, { status: 500 }]
+  ])
+  assert.deepEqual(await c.api.verdicts(repo, longNames), refuse('unavailable'))
+})
+
+test('a name too long for the URL limit still goes out, alone', async () => {
+  const c = client([['GET', SEARCH, testPage([])]])
+  const tooLong = 'x'.repeat(7000)
+  await c.api.verdicts(repo, ['test_login_timeout', tooLong, 'test_export_pagination'])
+  assert.deepEqual(
+    c.fetch.calls.map(({ url }) => askedNames(url)),
+    [['test_login_timeout'], [tooLong], ['test_export_pagination']]
+  )
+})
+
+test('a few short names are one request', async () => {
+  const c = client([['GET', SEARCH, testPage([])]])
+  await c.api.verdicts(repo, ['test_login_timeout', 'test_export_pagination', 'test_invoice_totals'])
+  assert.equal(c.fetch.calls.length, 1)
+})
+
 test('verdicts for no names make no request', async () => {
   const c = client([])
   assert.deepEqual(await c.api.verdicts(repo, []), ok([]))
