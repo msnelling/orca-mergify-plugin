@@ -198,3 +198,89 @@ test('a detail that echoes the token is dropped, even where the cut would leave 
     assert.deepEqual(await c.api.verify('mut_test_0000'), refuse('unknown'))
   }
 })
+
+const repo = ref418.repository
+const STATUS = '/repos/acme/api/merge-queue/status'
+const LOGS = '/repos/acme/api/logs'
+const emptyStatus = { batches: [], waiting_pull_requests: [] }
+
+const leaveEvent = (number: number | null, metadata: Record<string, unknown> = {}) => ({
+  received_at: '2026-12-30T09:59:50Z',
+  pull_request: number,
+  type: 'action.queue.leave',
+  metadata: { reason: '', merged: false, dequeue_code: 'PR_DEQUEUED', batch_id: null, unsuccessful_checks: [], ...metadata }
+})
+
+const logPage = (number: number, next: string) => ({
+  status: 200,
+  body: { events: [leaveEvent(number)] },
+  headers: { Link: `<${API}${LOGS}?cursor=0>; rel="prev", <${next}>; rel="next"` }
+})
+
+/** Page 1 links to a second page of the API; page 2 links away from it. */
+const pagedLogs = () =>
+  client([
+    ['GET', `${LOGS}?cursor=2`, logPage(415, 'https://example.invalid/steal')],
+    ['GET', LOGS, logPage(409, `${API}${LOGS}?cursor=2`)]
+  ])
+
+const endlessLogs = () => client([['GET', LOGS, logPage(409, `${API}${LOGS}?cursor=2`)]])
+
+test('the reading lists batched then waiting pull requests in order, with position, the one ahead, checks and ETA', async () => {
+  const c = client([['GET', STATUS, { status: 200, body: {
+    batches: [{ estimated_merge_at: '2026-12-30T10:12:00Z', checks_summary: { passed: 45, total: 67, failed: 0 }, pull_requests: [{ number: 412 }, { number: 420, estimated_merge_at: '2026-12-30T10:20:00Z' }] }],
+    waiting_pull_requests: [{ number: 415 }], pause: { paused: true } } }]])
+  assert.deepEqual(await c.api.read(repo), ok({ paused: true, entries: [
+    { number: 412, position: 1, ahead: null, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:12:00Z') },
+    { number: 420, position: 2, ahead: 412, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:20:00Z') },
+    { number: 415, position: 3, ahead: 420, checks: null, estimatedMergeAt: null }] }))
+})
+
+test('an empty queue and an absent pause read cleanly', async () => {
+  assert.deepEqual(await client([['GET', STATUS, { status: 200, body: emptyStatus }]]).api.read(repo), ok({ entries: [], paused: false }))
+})
+
+test('a 404 on the status means no Mergify queue', async () => {
+  assert.deepEqual(await client([['GET', STATUS, { status: 404, body: { detail: 'Not found' } }]]).api.read(repo), refuse('no-merge-queue', 'Not found'))
+})
+
+test('a status body missing a required field is unexpected-response', async () => {
+  const unreadableEta = { batches: [], waiting_pull_requests: [{ number: 412, estimated_merge_at: 'soon' }] }
+  for (const body of [{ batches: [] }, { batches: [{ pull_requests: [{ number: '412' }] }], waiting_pull_requests: [] }, unreadableEta])
+    assert.deepEqual(await client([['GET', STATUS, { status: 200, body }]]).api.read(repo), refuse('unexpected-response'))
+})
+
+test('departures are asked for by event type with an explicit received_from', async () => {
+  const c = client([['GET', LOGS, { status: 200, body: { events: [] } }]])
+  await c.api.departuresSince(repo, Date.parse('2026-12-29T09:00:00Z'))
+  assert.equal(c.fetch.calls[0].url, 'https://api.mergify.com/v1/repos/acme/api/logs?event_type=action.queue.leave&received_from=2026-12-29T09%3A00%3A00.000Z&per_page=100')
+})
+
+test('a leave event maps to a departure; events without a pull request are skipped; an unknown dequeue code is kept as is', async () => {
+  const c = client([['GET', LOGS, { status: 200, body: { events: [
+    leaveEvent(409, { reason: 'The check `ci / test` failed', dequeue_code: 'SOMETHING_NEW', batch_id: 'b-1', unsuccessful_checks: [{ name: 'ci / test' }] }),
+    leaveEvent(null)] } }]])
+  assert.deepEqual(await c.api.departuresSince(repo, 0), ok([{ number: 409, at: Date.parse('2026-12-30T09:59:50Z'), merged: false, code: 'SOMETHING_NEW', reason: 'The check `ci / test` failed', batchId: 'b-1', failedChecks: ['ci / test'] }]))
+})
+
+test('a log body that is not the expected shape is unexpected-response', async () => {
+  for (const body of [{}, { events: [{ pull_request: 409 }] }, { events: [{ ...leaveEvent(409), received_at: 'soon' }] }])
+    assert.deepEqual(await client([['GET', LOGS, { status: 200, body }]]).api.departuresSince(repo, 0), refuse('unexpected-response'))
+})
+
+test('pages are followed through the Link header, on the Mergify host only, for at most five pages', async () => {
+  const c = pagedLogs()
+  const r = await c.api.departuresSince(repo, 0)
+  assert.deepEqual(r.ok && r.value.map((x) => x.number), [409, 415])
+  assert.deepEqual(c.fetch.calls.map((x) => new URL(x.url).host), ['api.mergify.com', 'api.mergify.com'])
+  assert.equal(c.fetch.calls[1].url, `${API}${LOGS}?cursor=2`)
+  const endless = endlessLogs()
+  await endless.api.departuresSince(repo, 0)
+  assert.equal(endless.fetch.calls.length, 5)
+})
+
+test('owner and repository names are path-encoded', async () => {
+  const c = client([['GET', '/repos/', { status: 200, body: emptyStatus }]])
+  await c.api.read({ owner: 'ac me', name: 'a/pi' })
+  assert.equal(c.fetch.calls[0].url, 'https://api.mergify.com/v1/repos/ac%20me/a%2Fpi/merge-queue/status')
+})
