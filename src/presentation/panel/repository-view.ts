@@ -1,5 +1,5 @@
 // The merge queue of one repository, laid out as Orca's own pull request sidebar is.
-import type { CheckRow, ChecksTally, FixRequest, FixState, MergedRow, PullRequestRow, QueuePlace, RepositoryView, TestRow, TestsSection } from '../protocol.ts'
+import type { CheckRow, ChecksTally, FixRequest, FixState, MergedRow, PullRequestRow, QueuePlace, RepositoryView, TestRow, TestsSection, WatchedSummary } from '../protocol.ts'
 import { type Html, html, type Part } from './html.ts'
 import { icon } from './icons.ts'
 import { type PanelModel, type Press, TESTS } from './model.ts'
@@ -117,16 +117,31 @@ function card({ model, now }: Shown, row: PullRequestRow): Html {
   </section>`
 }
 
+function stateIcon({ kind, checks }: PullRequestRow): Html {
+  if (kind === 'draft') return icon('git-pull-request-draft', 'faint')
+  if (kind === 'left' || (checks !== null && checks.failed > 0)) return icon('circle-x', 'bad')
+  return checks !== null && checks.running > 0 ? icon('circle', 'warn') : icon('git-pull-request', 'good')
+}
+
+/** One line for a pull request of the user's: what can be done about it takes the place of its state. */
+function ownRow(model: PanelModel, row: PullRequestRow): Html {
+  const { key, kind, number, title, branch, url } = row
+  return html`<li id="own ${key}"><div class="row">${stateIcon(row)}${opener(model, key, url, html`<i>#${number}</i> ${title || branch}`)}
+    ${kind === 'ready' ? button(model, 'secondary', 'Queue', queue(key), 'Adding…') : standingBadge(row)}</div>${refusalAt(model, key)}</li>`
+}
+
 /** What is not queued yet; those that are stand in the line. */
 function waitingToJoin({ model }: Shown, rows: readonly PullRequestRow[]): Part {
-  if (rows.length === 0) return null
-  const items = rows.map(({ key, kind, number, title, branch, url, checks }) => {
-    const failing = (checks?.failed ?? 0) > 0
-    const state = kind === 'draft' ? icon('git-pull-request-draft', 'faint') : failing ? icon('circle-x', 'bad') : checks?.running ? icon('circle', 'warn') : icon('git-pull-request', 'good')
-    return html`<li id="own ${key}"><div class="row">${state}${opener(model, key, url, html`<i>#${number}</i> ${title || branch}`)}
-      ${kind === 'draft' && badge('plain', 'Draft')}${kind === 'requested' && badge('warn', 'Joining queue')}${kind === 'ready' && button(model, 'secondary', 'Queue', queue(key), 'Adding…')}</div>${refusalAt(model, key)}</li>`
-  })
-  return section('own', 'git-pull-request', 'Your other pull requests', rows.length, null, html`<ul>${items}</ul>`)
+  return rows.length > 0 && section('own', 'git-pull-request', 'Your other pull requests', rows.length, null, html`<ul>${rows.map((row) => ownRow(model, row))}</ul>`)
+}
+
+/** With no repository in focus: how things stand in each that is watched. */
+export function overview(model: PanelModel, watching: readonly WatchedSummary[]): Html {
+  if (watching.length === 0) return html`<p class="block quiet">None of your local repositories has a merge queue.</p>`
+  return html`${watching.map(({ name, inLine, pullRequests }) => {
+    const rows = pullRequests.length > 0 ? html`<ul>${pullRequests.map((row) => ownRow(model, row))}</ul>` : html`<p class="row"><span class="quiet">No pull requests of yours</span></p>`
+    return section(`repository ${name}`, 'list-ordered', name.slice(name.indexOf('/') + 1), null, html`<span class="fact">${inLine === 0 ? 'Queue empty' : `${inLine} in queue`}</span>`, rows)
+  })}`
 }
 
 // The line

@@ -213,8 +213,8 @@ test('only the focused repository is shown, under its name', () => {
 test('the view names the default branch, and the snapshot the other repositories with a queue', () => {
   const watch = state({ repositories: [repoStatus('acme/api', 'ok'), repoStatus('acme/web', 'ok'), repoStatus('acme/ops', 'no-queue')] })
   const snapshot = snapshotOf(watch)
-  assert.deepEqual([shown(watch).defaultBranch, snapshot.login, snapshot.watching], ['main', 'octo-dev', ['acme/web']])
-  assert.deepEqual(snapshotOf(watch, { current: null }).watching, ['acme/api', 'acme/web'])
+  assert.deepEqual([shown(watch).defaultBranch, snapshot.login, snapshot.watching.map(({ name }) => name)], ['main', 'octo-dev', ['acme/web']])
+  assert.deepEqual(snapshotOf(watch, { current: null }).watching.map(({ name }) => name), ['acme/api', 'acme/web'])
 })
 
 const attemptOf = (attempt: ConnectionState['attempt']) => {
@@ -240,10 +240,17 @@ for (const [means, code, program, title, remedy, canRetry] of [
   })
 }
 
+test('of the repositories that are not on show it tells how long their queue is, and which pull requests are the user\'s', () => {
+  const watch = state({ rows: [queued(412, 1, null, null), open(418)] })
+  const [api] = snapshotOf(watch, { current: null }).watching
+  assert.deepEqual([api.name, api.pullRequests.map(({ number, kind, isFocused }) => [number, kind, isFocused])], ['acme/api', [[412, 'queued', false], [418, 'ready', false]]])
+  assert.equal(api.inLine, 0)
+})
+
 test('without a GitHub repository in focus, or while that is not known, no repository is shown', () => {
   const watch = state({ rows: [left409] })
   assert.deepEqual(snapshotOf(watch, { current: null }).repository, 'none')
-  assert.deepEqual(present({ watch, connection, settings: DEFAULT_SETTINGS, current: undefined, backlog: null, merged: [] }), { status: 'connected', notes: [], login: 'octo-dev', watching: ['acme/api'], settings: DEFAULT_SETTINGS, repository: 'unknown' })
+  assert.deepEqual(present({ watch, connection, settings: DEFAULT_SETTINGS, current: undefined, backlog: null, merged: [] }), { status: 'connected', notes: [], login: 'octo-dev', watching: snapshotOf(watch, { current: null }).watching, settings: DEFAULT_SETTINGS, repository: 'unknown' })
 })
 
 test('a repository without a Mergify queue is no warning, and has neither pull requests to queue nor tests', () => {

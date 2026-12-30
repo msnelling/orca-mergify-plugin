@@ -231,11 +231,17 @@ test('what has merged is listed with who and when, and one that has just merged 
 
 // All of it
 
-test('without a queue, or a repository, it says so calmly and what is still watched', () => {
+test('without a queue it says so calmly and what is still watched', () => {
   assert.match(draw(fixtures.noQueue).text, /^docs \| This repository has no merge queue\. You will still hear about your pull requests in api and web\.$/)
-  assert.match(draw(fixtures.noRepository).text, /Go to a workspace of a local GitHub repository to see its merge queue\. You will still hear about your pull requests in api\./)
-  assert.ok(draw({ ...fixtures.noQueue, watching: ['a/1', 'a/2', 'a/3', 'a/4'] } as Snapshot).text.includes('in 4 other repositories.'))
+  assert.ok(draw({ ...fixtures.noQueue, watching: ['a/1', 'a/2', 'a/3', 'a/4'].map((name) => fixtures.watched(name)) } as Snapshot).text.includes('in 4 other repositories.'))
   assert.deepEqual(icons(draw(fixtures.noQueue).markup).filter((look) => look === 'bad' || look === 'warn'), [])
+})
+
+test('with no repository in focus it shows how things stand in each, with what can be queued there', () => {
+  const { text, buttons } = draw(fixtures.noRepository)
+  assert.match(text, /^Mergify \| api \| 4 in queue \| #409 \| Time out slow logins \| Left queue \| #412 .* 1st in queue \| #415 .* 4th in queue \| #418 \| Drop the unused queue settings \| Queue \| web \| 1 in queue \| No pull requests of yours$/)
+  assert.ok(buttons.some(({ label, press }) => label === 'Queue' && 'subject' in press && press.subject === 'acme/api#418'))
+  assert.ok(draw({ ...fixtures.noRepository, watching: [] } as Snapshot).text.includes('None of your local repositories has a merge queue'))
 })
 
 test('notes are shown with the repository, and in place of looking for one', () => {

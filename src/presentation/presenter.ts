@@ -17,7 +17,7 @@ import { pullRequestOf } from '../application/workspace-pull-request.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
 import { type PullRequestPhase, phaseOf, pullRequestKey, type QueueEntry, type QueueMerge, type QueuePlace as Place, type QueueStanding, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { offersCheckFix, offersFix, offersQuarantine, type RowContext, type TestVerdict } from '../domain/test-health.ts'
-import type { ActionResult, CheckRow, ConnectAttempt, ConnectFailure, FixState, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection } from './protocol.ts'
+import type { ActionResult, CheckRow, ConnectAttempt, ConnectFailure, FixState, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection, WatchedSummary } from './protocol.ts'
 
 export type PresenterInput = {
   watch: WatchState
@@ -307,8 +307,12 @@ function shownOf(current: CurrentRepository): Shown {
 }
 
 /** The other repositories with a queue, which are heard of though they are not on show. */
-function watchedBeside({ repositories }: WatchState, current: Shown): string[] {
-  return repositories.filter(({ ref, status }) => status === 'ok' && !isOf(ref, current)).map(({ ref }) => repositoryKey(ref))
+function watchedBeside(watch: WatchState, current: Shown): WatchedSummary[] {
+  // Whether the plan includes quarantine is known of the repository on show only.
+  const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: true }
+  return watch.repositories
+    .filter(({ ref, status }) => status === 'ok' && !isOf(ref, current))
+    .map(({ ref, queue }) => ({ name: repositoryKey(ref), inLine: queue?.places.length ?? 0, pullRequests: pullRequestRows(rowsOf(watch, ref), undefined, offers) }))
 }
 
 function remedyFor({ means, refusal }: { means: Attempt['means']; refusal: Refusal }): string {

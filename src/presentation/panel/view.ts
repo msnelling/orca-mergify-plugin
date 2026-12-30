@@ -1,10 +1,10 @@
 // The panel's screens, as markup. Nothing here has state or touches the page.
-import type { Snapshot } from '../protocol.ts'
+import type { Snapshot, WatchedSummary } from '../protocol.ts'
 import { attemptScreen, connectScreen, LOOKING, scanSteps, spokenAttempt } from './connect-view.ts'
 import { type Html, html } from './html.ts'
 import { CONNECTION, type PanelModel } from './model.ts'
 import { busyLine, button, iconButton, listed, notesOf, refusalAt } from './parts.ts'
-import { repositoryScreen } from './repository-view.ts'
+import { overview, repositoryScreen } from './repository-view.ts'
 import { accountOf, settingsScreen } from './settings-view.ts'
 
 type Connected = Extract<Snapshot, { status: 'connected' }>
@@ -13,9 +13,9 @@ type Connected = Extract<Snapshot, { status: 'connected' }>
 const NAMED_AT_MOST = 3
 const shortName = (repository: string) => repository.slice(repository.indexOf('/') + 1)
 
-function stillWatching(watching: readonly string[]): string {
+function stillWatching(watching: readonly WatchedSummary[]): string {
   if (watching.length === 0) return ''
-  const where = watching.length > NAMED_AT_MOST ? `${watching.length} other repositories` : listed(watching.map(shortName))
+  const where = watching.length > NAMED_AT_MOST ? `${watching.length} other repositories` : listed(watching.map(({ name }) => shortName(name)))
   return ` You will still hear about your pull requests in ${where}.`
 }
 
@@ -30,7 +30,7 @@ function connectedScreen(model: PanelModel, snapshot: Connected, now: number): H
   const { notes, watching, repository } = snapshot
   const content = () => {
     if (typeof repository === 'object') return repositoryScreen(model, repository, stillWatching(watching), notes.length > 0, now)
-    if (repository === 'none') return html`<p class="block quiet">Go to a workspace of a local GitHub repository to see its merge queue.${stillWatching(watching)}</p>`
+    if (repository === 'none') return overview(model, watching)
     return notes.length === 0 && scanSteps(accountOf(snapshot))
   }
   return html`${toolbar(model, snapshot)}${refusalAt(model, CONNECTION)}${notesOf(notes)}${content()}`

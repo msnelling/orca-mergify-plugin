@@ -76,17 +76,19 @@ export type RepositoryView = {
   tests: TestsSection | null
   unseenDepartures: number
 }
+/** A repository that is watched but not on show: how many pull requests are in its queue, and the user's own, queued or not. */
+export type WatchedSummary = { name: string; inLine: number; pullRequests: PullRequestRow[] }
 /** Why a connection stopped: what happened, and what to do about it, where backquotes mark a command. */
 export type ConnectFailure = { title: string; remedy: string; canRetry: boolean }
 /** Getting hold of a token, then asking Mergify whose it is; under way until there is a `failure`. */
 export type ConnectAttempt = { means: 'cli' | 'token'; step: 'credential' | 'account'; failure: ConnectFailure | null }
 /**
- * `login` is null when it is not known who is signed in; `watching` names the other repositories with a merge queue.
+ * `login` is null when it is not known who is signed in; `watching` has the other repositories with a merge queue.
  * `repository` is that of the focused workspace: 'none' without a GitHub repository in focus, 'unknown' until it is found.
  */
 export type Snapshot =
   | { status: 'disconnected'; notes: string[]; attempt: ConnectAttempt | null }
-  | { status: 'connected'; notes: string[]; login: string | null; watching: string[]; settings: PluginSettings; repository: RepositoryView | 'none' | 'unknown' }
+  | { status: 'connected'; notes: string[]; login: string | null; watching: WatchedSummary[]; settings: PluginSettings; repository: RepositoryView | 'none' | 'unknown' }
 export type MergedPullRequest = { repository: string; number: number }
 export type FixRequest =
   | { kind: 'test'; repository: string; testName: string; testId: string | null; projectId: string | null }

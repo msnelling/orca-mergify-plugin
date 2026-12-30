@@ -1,6 +1,6 @@
 // Snapshots for the panel's tests.
 import { DEFAULT_SETTINGS } from '../application/settings.ts'
-import type { ConnectAttempt, PullRequestRow, QueuePlace, RepositoryView, Snapshot, TestRow } from './protocol.ts'
+import type { ConnectAttempt, PullRequestRow, QueuePlace, RepositoryView, Snapshot, TestRow, WatchedSummary } from './protocol.ts'
 
 export const NOW = 1_798_625_520_000
 const MINUTE = 60_000
@@ -13,8 +13,12 @@ export function connecting(attempt: ConnectAttempt): Snapshot {
   return { status: 'disconnected', notes: [], attempt }
 }
 
+export function watched(name: string, over: Partial<WatchedSummary> = {}): WatchedSummary {
+  return { name, inLine: 0, pullRequests: [], ...over }
+}
+
 /** The connected snapshot that shows this repository. */
-export function connectedTo(repository: RepositoryView, watching: string[] = ['acme/web']): Snapshot {
+export function connectedTo(repository: RepositoryView, watching: WatchedSummary[] = [watched('acme/web')]): Snapshot {
   return { status: 'connected', notes: [], login: 'octo-dev', watching, settings: DEFAULT_SETTINGS, repository }
 }
 
@@ -107,6 +111,11 @@ export const empty = connectedTo(emptyView)
 export const ready = connectedTo(readyView)
 export const queued = connectedTo(queuedView)
 export const failed = connectedTo(failedView)
-export const noQueue = connectedTo({ ...emptyView, name: 'acme/docs', pullRequests: [], placeholder: 'no-queue', tests: null }, ['acme/api', 'acme/web'])
-export const noRepository: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: ['acme/api'], settings: DEFAULT_SETTINGS, repository: 'none' }
+export const noQueue = connectedTo({ ...emptyView, name: 'acme/docs', pullRequests: [], placeholder: 'no-queue', tests: null }, [watched('acme/api'), watched('acme/web')])
+/** None in focus: what is going on in all of them. */
+export const noRepository: Snapshot = {
+  status: 'connected', notes: [], login: 'octo-dev',
+  watching: [watched('acme/api', { inLine: 4, pullRequests: [left409, ...queuedView.pullRequests].map((row) => ({ ...row, isFocused: false })) }), watched('acme/web', { inLine: 1 })],
+  settings: DEFAULT_SETTINGS, repository: 'none'
+}
 export const scanning: Snapshot = { status: 'connected', notes: [], login: 'octo-dev', watching: [], settings: DEFAULT_SETTINGS, repository: 'unknown' }
