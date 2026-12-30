@@ -66,5 +66,5 @@ orca plugin dev watch .    # loads this folder into Orca and prints its logs and
 
 ## Trademark
 
-The icon is Mergify's, used to show what the plugin works with. The plugin is not made or endorsed by
+The icon is the letter from Mergify's own, without its disc, used to show what the plugin works with. The plugin is not made or endorsed by
 Mergify.

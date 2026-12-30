@@ -33,7 +33,7 @@ test('the panel is a page of its own, under the icon of Mergify', () => {
   const [panel, ...others] = m.contributes.panels ?? []
   assert.deepEqual([panel.id, panel.title, panel.entry, panel.ui, others], ['mergify', 'Mergify', 'src/presentation/panel/main.ts', 'html', []])
   assert.ok(existsSync(join(process.cwd(), panel.entry)))
-  assert.deepEqual([panel.icon.viewBox, panel.icon.mode], ['0 0 25 25', 'fill'])
+  assert.deepEqual([panel.icon.viewBox, panel.icon.mode], ['0 0 15 15', 'fill'])
   // Orca shows its default icon instead of a longer path.
   assert.ok(panel.icon.path.startsWith('M') && panel.icon.path.length <= 4096)
 })
