@@ -1,8 +1,8 @@
 import { assert, test } from 'orca/testing'
 
 import type { RepositoryRef } from '../domain/queue.ts'
-import { fakeClock, fakeMergeQueue, fakeStore, fakeWorkspaces } from './fakes.ts'
-import { EMPTY_TRACKING, type LocalWorkspace, type MergeQueue, ok, type Result, refuse, type TrackingState } from './ports.ts'
+import { fakeClock, fakeCredentials, fakeMergeQueue, fakeStore, fakeWorkspaces } from './fakes.ts'
+import { type Credentials, EMPTY_TRACKING, type LocalWorkspace, type MergeQueue, ok, type Result, refuse, type TrackingState } from './ports.ts'
 import { createQueueActions } from './queue-pull-request.ts'
 import { harness, ref409, ref412, ref418, repo, stored409Left, stored409Queued, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
 
@@ -10,11 +10,13 @@ function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; 
   const mergeQueue = fakeMergeQueue()
   const workspaces = fakeWorkspaces()
   const store = fakeStore(tracking)
+  const credentials = fakeCredentials('mut_test_0000')
   const clock = fakeClock()
   if (over.queue) mergeQueue.queue = over.queue
   workspaces.focused = async () => over.focusedRefusal ?? ok(over.focused ?? null)
   const refreshed: RepositoryRef[] = []
   const actions = createQueueActions({
+    credentials,
     mergeQueue,
     workspaces,
     store,
@@ -23,7 +25,7 @@ function make(tracking: TrackingState, over: { focused?: LocalWorkspace | null; 
       refreshed.push(repository)
     }
   })
-  return { actions, mergeQueue, store, clock, refreshed }
+  return { actions, credentials, mergeQueue, store, clock, refreshed }
 }
 
 test('queue asks Mergify, records the pending request, and refreshes', async () => {
@@ -50,8 +52,8 @@ test('a request the store saves later keeps the time it was made', async () => {
 
 test('queueing on an idle repository brings its next read to the active interval', async () => {
   const h = harness({ tracking: stored418Ready })
-  const { mergeQueue, workspaces, store, clock, watch } = h
-  const actions = createQueueActions({ mergeQueue, workspaces, store, clock, refresh: (repository) => watch.refresh({ repository }) })
+  const { credentials, mergeQueue, workspaces, store, clock, watch } = h
+  const actions = createQueueActions({ credentials, mergeQueue, workspaces, store, clock, refresh: (repository) => watch.refresh({ repository }) })
   await watch.refresh()
   assert.equal(watch.nextDelayMs(), 300_000)
   await actions.queue('acme/api#418')
@@ -71,15 +73,58 @@ test("a refusal is relayed with Mergify's code, changes nothing, and still refre
   assert.deepEqual(m.refreshed, [repo])
 })
 
-test('a row that is gone by the time Mergify answers is not written back', async () => {
-  const m = make(stored418Ready, {
+test('a departed row dismissed while Mergify is asked is tracked again once the request is accepted, even without its workspace', async () => {
+  const h = harness({ tracking: stored409Left, workspaces: [] })
+  const { credentials, mergeQueue, workspaces, store, clock, watch } = h
+  const actions = createQueueActions({ credentials, mergeQueue, workspaces, store, clock, refresh: (repository) => watch.refresh({ repository }) })
+  await watch.restore()
+  mergeQueue.queue = async () => {
+    await watch.dismiss('acme/api#409')
+    assert.deepEqual(store.current().pullRequests, {})
+    return ok(undefined)
+  }
+  assert.deepEqual(await actions.queue('acme/api#409'), ok(undefined))
+  assert.deepEqual(store.current().pullRequests['acme/api#409']?.standing, { kind: 'requested', at: clock.now() })
+  assert.deepEqual(watch.state().tracking, store.current())
+})
+
+test('a row dismissed while Mergify is asked stays dismissed when the request is refused', async () => {
+  const m = make(stored409Left, {
     queue: async () => {
       await m.store.update(() => EMPTY_TRACKING)
-      return ok(undefined)
+      return refuse('not-queueable')
     }
   })
-  assert.deepEqual(await m.actions.queue('acme/api#418'), ok(undefined))
+  await m.actions.queue('acme/api#409')
   assert.deepEqual(m.store.current(), EMPTY_TRACKING)
+})
+
+const accountChanges: Record<string, (credentials: Credentials) => void> = {
+  'the user disconnects': (credentials) => void credentials.clear(),
+  'the user connects with another token': (credentials) => void credentials.store('mut_b'),
+  'the token becomes unreadable': (credentials) => {
+    credentials.token = async () => refuse('secrets-unavailable')
+  }
+}
+for (const [change, apply] of Object.entries(accountChanges)) {
+  test(`a row that is gone is not put back when ${change} while Mergify is asked`, async () => {
+    const m = make(stored418Ready, {
+      queue: async () => {
+        apply(m.credentials)
+        await m.store.update(() => EMPTY_TRACKING)
+        return ok(undefined)
+      }
+    })
+    assert.deepEqual(await m.actions.queue('acme/api#418'), ok(undefined))
+    assert.deepEqual(m.store.current(), EMPTY_TRACKING)
+  })
+}
+
+test('a request whose row is still there is recorded though the token cannot be read', async () => {
+  const m = make(stored418Ready)
+  m.credentials.token = async () => refuse('secrets-unavailable')
+  await m.actions.queue('acme/api#418')
+  assert.equal(m.store.current().pullRequests['acme/api#418']?.standing.kind, 'requested')
 })
 
 test('an unknown key is refused without calling Mergify', async () => {

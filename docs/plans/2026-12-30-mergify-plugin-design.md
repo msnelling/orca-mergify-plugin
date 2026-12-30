@@ -210,7 +210,8 @@ Behaviour decided here:
 - **Which pull requests are "mine":** those whose head branch is checked out in a local Orca
   workspace. This includes pull requests opened by agents in those workspaces. Once a queue request
   is accepted, or the pull request is seen in the queue, it stays tracked until it merges or
-  leaves, even if its workspace moves to another branch or is removed.
+  leaves, even if its workspace moves to another branch or is removed, or its row was dismissed
+  while Mergify was being asked.
 - **Failures are not empty answers:** when Orca, `gh` or storage does not answer, the refresh says so,
   saves nothing it could not learn, and retries with a backoff. It never reads silence as "there
   are no workspaces". Nor does it read a token it cannot get from Orca's secrets as "not connected":

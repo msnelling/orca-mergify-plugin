@@ -54,7 +54,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
       await connection.dropRejectedToken()
     }
   })
-  const actions = createQueueActions({ mergeQueue: mergify, workspaces, store, clock, refresh: (repository) => refresh({ repository }) })
+  const actions = createQueueActions({ credentials, mergeQueue: mergify, workspaces, store, clock, refresh: (repository) => refresh({ repository }) })
   const backlog = createTestBacklog({ testHealth: mergify, store, refresh: (repository) => refresh({ repository }) })
   const connection = createConnection({
     credentials,

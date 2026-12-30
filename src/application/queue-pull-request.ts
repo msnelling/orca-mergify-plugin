@@ -1,5 +1,5 @@
 import { pullRequestKey, type PullRequestRef, type RepositoryRef } from '../domain/queue.ts'
-import { type Clock, type MergeQueue, ok, type Result, refuse, type TrackedPullRequest, type TrackingStore, type Workspaces } from './ports.ts'
+import { type Clock, type Credentials, type MergeQueue, ok, type Result, refuse, type TrackedPullRequest, type TrackingStore, type Workspaces } from './ports.ts'
 
 export type QueueActions = {
   /** Also requeues: a row that left the queue is asked for again. */
@@ -19,44 +19,58 @@ function currentPullRequest(rows: TrackedPullRequest[]): TrackedPullRequest | un
   return [...rows].sort((a, b) => departed(a) - departed(b) || b.ref.number - a.ref.number)[0]
 }
 
+/** Whether both were read and are one account's; what could not be read may be another's. */
+function isSameAccount(before: Result<string | null>, now: Result<string | null>): boolean {
+  return before.ok && now.ok && before.value === now.value
+}
+
 export function createQueueActions(deps: {
+  credentials: Credentials
   mergeQueue: MergeQueue
   workspaces: Workspaces
   store: TrackingStore
   clock: Clock
   refresh: (repository: RepositoryRef) => Promise<void>
 }): QueueActions {
-  const { mergeQueue, workspaces, store, clock, refresh } = deps
+  const { credentials, mergeQueue, workspaces, store, clock, refresh } = deps
 
   /** Asks Mergify about a tracked pull request, then reads back what became of it, whatever the answer. */
-  async function ask(key: string, command: (pullRequest: PullRequestRef) => Promise<Result<void>>): Promise<Result<void>> {
+  async function ask(key: string, command: (row: TrackedPullRequest) => Promise<Result<void>>): Promise<Result<void>> {
     const row = (await store.load()).pullRequests[key]
     if (!row) return refuse('no-pull-request')
-    const result = await command(row.ref)
+    const result = await command(row)
     await refresh(row.ref.repository)
     return result
   }
 
-  async function recordRequest(key: string): Promise<void> {
+  /**
+   * An accepted request is tracked to its end, so `asked`, the row it was made for, is put back when it was
+   * dismissed meanwhile. Not when the account may have changed since `token` was read: it would be carried into another one.
+   */
+  async function recordRequest(key: string, asked: TrackedPullRequest, token: Result<string | null>): Promise<void> {
     const at = clock.now()
+    const dismissed = isSameAccount(token, await credentials.token()) ? asked : undefined
+    // A reset that follows this check is queued behind the update.
     await store.update((latest) => {
-      const row = latest.pullRequests[key]
+      const row = latest.pullRequests[key] ?? dismissed
       if (!row) return latest
       return { ...latest, pullRequests: { ...latest.pullRequests, [key]: { ...row, standing: { kind: 'requested', at } } } }
     })
   }
 
-  function queue(key: string): Promise<Result<void>> {
-    return ask(key, async (pullRequest) => {
-      const result = await mergeQueue.queue(pullRequest)
+  async function queue(key: string): Promise<Result<void>> {
+    // Before the row is loaded, so that the row is never from an earlier account than the token.
+    const token = await credentials.token()
+    return ask(key, async (row) => {
+      const result = await mergeQueue.queue(row.ref)
       // Before the refresh, which would otherwise not know the pull request is expected in the queue.
-      if (result.ok) await recordRequest(key)
+      if (result.ok) await recordRequest(key, row, token)
       return result
     })
   }
 
   function dequeue(key: string): Promise<Result<void>> {
-    return ask(key, (pullRequest) => mergeQueue.dequeue(pullRequest))
+    return ask(key, ({ ref }) => mergeQueue.dequeue(ref))
   }
 
   async function actOnFocused(act: (key: string) => Promise<Result<void>>): Promise<Result<PullRequestRef>> {
