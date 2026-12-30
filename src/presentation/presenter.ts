@@ -142,7 +142,7 @@ function inQueueOrder(rows: TrackedPullRequest[]): ShownRow[] {
 function fixOffer(target: FixTarget, offered: boolean, { dispatches }: Offers): { key: string; canFix: boolean; fix: FixState } {
   const key = fixTargetKey(target)
   const dispatch = dispatches.find((d) => d.key === key)
-  return { key, canFix: offered && !dispatch, fix: dispatch ? { key, workspaceId: dispatch.workspaceId, agentStarted: dispatch.agentStarted } : null }
+  return { key, canFix: offered && !dispatch, fix: dispatch ? { workspaceId: dispatch.workspaceId, agentStarted: dispatch.agentStarted } : null }
 }
 
 function testRow(repository: RepositoryRef, verdict: TestVerdict, context: RowContext, offers: Offers): TestRow {
@@ -175,8 +175,6 @@ function queueRow(row: ShownRow, offers: Offers, now: number): QueueRow {
     projectId,
     kind: standing.kind,
     summary: summaryOf(standing, now),
-    canDequeue: standing.kind === 'queued',
-    canRequeue: standing.kind === 'left',
     tests: hasLeft(row) ? row.failedTests.map((test) => testRow(ref.repository, test, 'failed-pull-request', offers)) : [],
     checks: hasLeft(row) ? checkRows(row, offers) : []
   }

@@ -207,6 +207,14 @@ test('the queue section draws each row with its summary and its own controls', a
   await view.unmount()
 })
 
+test('a queued row offers Dequeue, one that left Requeue, Open PR and Dismiss, and a requested one nothing', async () => {
+  const kinds = ['queued', 'requested', 'left'] as const
+  const queue = kinds.map((kind): QueueRow => ({ ...fixtures.queued.queue[0], key: kind, kind }))
+  const view = await connected({ ...fixtures.empty, queue })
+  assert.deepEqual(view.findAll({ type: 'Button' }).map((button) => button.key), ['dequeue:queued', 'requeue:left', 'open-pr:left', 'dismiss:left'])
+  await view.unmount()
+})
+
 test('Dequeue, Queue and Requeue each send their pull request', async () => {
   const { calls, requests } = recording('queue.add', 'queue.remove')
   const view = await connected(fixtures.failed, requests)

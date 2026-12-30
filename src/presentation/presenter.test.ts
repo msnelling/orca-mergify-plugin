@@ -74,11 +74,11 @@ test('disconnected is the whole snapshot', () => assert.deepEqual(present({ watc
 
 test('queue rows read as in the design sketch, ordered by position, then requested, then left', () => {
   const s = shown(state({ rows: [left409, requested(420), queued(415, 2, 412, null, null), queued(412, 1, null, { passed: 45, total: 67 }, now + 11.2 * 60_000)] }))
-  assert.deepEqual(s.queue.map((r) => [r.number, r.kind, r.summary, r.canDequeue, r.canRequeue]), [
-    [412, 'queued', '1st · CI 45/67 · ~12 min', true, false],
-    [415, 'queued', '2nd · waiting for #412', true, false],
-    [420, 'requested', 'Queue requested', false, false],
-    [409, 'left', 'Left queue: checks failed', false, true]
+  assert.deepEqual(s.queue.map((r) => [r.number, r.kind, r.summary]), [
+    [412, 'queued', '1st · CI 45/67 · ~12 min'],
+    [415, 'queued', '2nd · waiting for #412'],
+    [420, 'requested', 'Queue requested'],
+    [409, 'left', 'Left queue: checks failed']
   ])
 })
 
@@ -113,7 +113,7 @@ test('with no failed tests, a checks-failed row offers Fix per check; any other 
 
 test('a target with an agent at work shows the workspace instead of the Fix offer', () => {
   const [t] = shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }], dispatches: [dispatchLogin] })).queue[0].tests
-  assert.deepEqual([t.canFix, t.fix], [false, { key: 'test:acme/api:test_login_timeout', workspaceId: 'identity:ws-fix', agentStarted: true }])
+  assert.deepEqual([t.key, t.canFix, t.fix], ['test:acme/api:test_login_timeout', false, { workspaceId: 'identity:ws-fix', agentStarted: true }])
 })
 
 test('a workspace whose agent did not start is not passed off as an agent at work', () => {

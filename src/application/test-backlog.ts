@@ -32,22 +32,23 @@ export function createTestBacklog(deps: { testHealth: TestHealth; store: Trackin
   let view: BacklogView | null = null
   /** Counts the loads and resets, so that only the answer to the latest one is kept. */
   let turn = 0
-  /** Counts the resets: what an answer says about the plan holds only for the account that asked. */
-  let resets = 0
   /** The repository last asked for, which the view lags while it loads. */
   let selected: RepositoryRef | null = null
-  /** By repository key. Remembered, so that Mergify is not asked again for what the plan does not include. */
-  const notInPlan = new Set<string>()
+  /**
+   * By repository key. Remembered, so that Mergify is not asked again for what the plan does not include.
+   * A reset replaces the set, so an answer still under way marks the discarded one: it holds only for the account that asked.
+   */
+  let notInPlan = new Set<string>()
 
-  function rememberPlan(repository: RepositoryRef, result: Result<unknown>, askedAfter: number): void {
-    if (askedAfter === resets && !result.ok && result.refusal.code === 'quarantine-not-in-plan') notInPlan.add(repositoryKey(repository))
+  function rememberPlan(marked: Set<string>, repository: RepositoryRef, result: Result<unknown>): void {
+    if (!result.ok && result.refusal.code === 'quarantine-not-in-plan') marked.add(repositoryKey(repository))
   }
 
   async function load(repository: RepositoryRef): Promise<void> {
     const own = ++turn
-    const askedAfter = resets
-    const result = notInPlan.has(repositoryKey(repository)) ? refuse('quarantine-not-in-plan') : await testHealth.backlog(repository)
-    rememberPlan(repository, result, askedAfter)
+    const marked = notInPlan
+    const result = marked.has(repositoryKey(repository)) ? refuse('quarantine-not-in-plan') : await testHealth.backlog(repository)
+    rememberPlan(marked, repository, result)
     if (own === turn) view = viewOf(repository, result)
   }
 
@@ -85,9 +86,9 @@ export function createTestBacklog(deps: { testHealth: TestHealth; store: Trackin
     current: () => view,
     quarantine: async (repository, testName) => {
       const branch = (await dispatchAt(repository, testName))?.branch ?? null
-      const askedAfter = resets
+      const marked = notInPlan
       const result = await testHealth.quarantine(repository, testName, quarantineReason(branch))
-      rememberPlan(repository, result, askedAfter)
+      rememberPlan(marked, repository, result)
       // Read back what became of it, whatever the answer.
       if (isSelected(repository)) {
         await load(repository)
@@ -98,10 +99,9 @@ export function createTestBacklog(deps: { testHealth: TestHealth; store: Trackin
     },
     reset: () => {
       turn += 1
-      resets += 1
       selected = null
       view = null
-      notInPlan.clear()
+      notInPlan = new Set()
     }
   }
 }

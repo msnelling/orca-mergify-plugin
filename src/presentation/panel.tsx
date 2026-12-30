@@ -161,10 +161,10 @@ function FixControls({ rowKey, canFix, fix, request }: FixControlsProps): OrcaNo
     return (
       <Row wrap align="center">
         {fix.agentStarted ? <Badge tone="accent">agent working</Badge> : <Badge tone="warning">agent did not start</Badge>}
-        <Button key={`open-ws:${fix.key}`} onPress={() => openWorkspace(fix.workspaceId)}>
+        <Button key={`open-ws:${rowKey}`} onPress={() => openWorkspace(fix.workspaceId)}>
           Open workspace
         </Button>
-        <Button key={`clear:${fix.key}`} variant="ghost" onPress={() => clearFix(fix.key)}>
+        <Button key={`clear:${rowKey}`} variant="ghost" onPress={() => clearFix(rowKey)}>
           Clear
         </Button>
       </Row>
@@ -226,12 +226,12 @@ function QueueItem({ row }: { row: QueueRow }): OrcaNode {
   return (
     <ListItem title={`#${row.number} ${row.branch}`} description={row.summary}>
       <Row wrap align="center">
-        {row.canDequeue && (
+        {row.kind === 'queued' && (
           <Button key={`dequeue:${row.key}`} onPress={() => dequeuePullRequest(row.key)}>
             Dequeue
           </Button>
         )}
-        {row.canRequeue && (
+        {row.kind === 'left' && (
           <Button key={`requeue:${row.key}`} onPress={() => queuePullRequest(row.key)}>
             Requeue
           </Button>

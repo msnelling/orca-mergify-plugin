@@ -23,8 +23,6 @@ export const queued = {
       projectId: 'p-api',
       kind: 'queued',
       summary: '1st · CI 45/67 · ~12 min',
-      canDequeue: true,
-      canRequeue: false,
       tests: [],
       checks: []
     },
@@ -36,8 +34,6 @@ export const queued = {
       projectId: 'p-api',
       kind: 'queued',
       summary: '2nd · waiting for #412',
-      canDequeue: true,
-      canRequeue: false,
       tests: [],
       checks: []
     }
@@ -72,8 +68,6 @@ export const failed = {
       projectId: 'p-api',
       kind: 'left',
       summary: 'Left queue: checks failed',
-      canDequeue: false,
-      canRequeue: true,
       tests: [loginTimeout],
       checks: [{ key: 'check:acme/api#409:build / lint', name: 'build / lint', canFix: false, fix: null }]
     }
@@ -88,7 +82,7 @@ export const backlog = {
     selected: 'acme/api',
     note: null,
     rows: [
-      { ...loginTimeout, quarantined: true, canQuarantine: false, canFix: false, fix: { key: loginTimeout.key, workspaceId: 'identity:ws-fix', agentStarted: true } },
+      { ...loginTimeout, quarantined: true, canQuarantine: false, canFix: false, fix: { workspaceId: 'identity:ws-fix', agentStarted: true } },
       { ...loginTimeout, key: 'test:acme/api:test_export_pagination', testName: 'test_export_pagination', testId: 't-2', verdict: 'flaky · medium impact' },
       { ...loginTimeout, key: 'test:acme/api:test_invoice_totals', testName: 'test_invoice_totals', testId: 't-3', verdict: 'broken' }
     ]
