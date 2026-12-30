@@ -1,9 +1,10 @@
 import { repositoryKey } from '../domain/queue.ts'
 import { type LocalProject, type LocalWorkspace, type LocatedRepository, ok, type PullRequestLocator, type Result, type Workspaces } from './ports.ts'
 
+export type FocusedRepository = LocatedRepository & { workspace: Pick<LocalWorkspace, 'id' | 'branch'> }
 /** Null when no workspace is focused, or the focused one has no GitHub repository; undefined while that is not known. */
-export type CurrentRepository = LocatedRepository | null | undefined
-/** The GitHub repository of the focused workspace. */
+export type CurrentRepository = FocusedRepository | null | undefined
+/** The GitHub repository of the focused workspace, and which workspace that is. */
 export type CurrentRepositoryWatch = {
   held(): CurrentRepository
   /**
@@ -11,7 +12,7 @@ export type CurrentRepositoryWatch = {
    * comes after a later call is dropped. While disconnected nothing is looked up, and nothing held.
    */
   follow(): Promise<void>
-  /** Tells of each change of repository. */
+  /** Tells of each change of repository, workspace or branch. */
   subscribe(listener: () => void): () => void
 }
 
@@ -21,7 +22,9 @@ export function lookupPath({ path, projectId }: LocalWorkspace, projects: readon
 }
 
 function isSame(a: CurrentRepository, b: CurrentRepository): boolean {
-  return a && b ? repositoryKey(a.repository) === repositoryKey(b.repository) && a.defaultBranch === b.defaultBranch : a === b
+  if (!a || !b) return a === b
+  const isSameWorkspace = a.workspace.id === b.workspace.id && a.workspace.branch === b.workspace.branch
+  return isSameWorkspace && repositoryKey(a.repository) === repositoryKey(b.repository) && a.defaultBranch === b.defaultBranch
 }
 
 export function createCurrentRepository(deps: { workspaces: Workspaces; locator: PullRequestLocator; isConnected: () => boolean }): CurrentRepositoryWatch {
@@ -37,13 +40,16 @@ export function createCurrentRepository(deps: { workspaces: Workspaces; locator:
     for (const listener of listeners) listener()
   }
 
-  async function lookUp(): Promise<Result<LocatedRepository | null>> {
+  async function lookUp(): Promise<Result<FocusedRepository | null>> {
     const focused = await workspaces.focused()
     if (!focused.ok) return focused
     if (focused.value === null) return ok(null)
     const projects = await workspaces.projects()
     if (!projects.ok) return projects
-    return locator.repository(lookupPath(focused.value, projects.value))
+    const located = await locator.repository(lookupPath(focused.value, projects.value))
+    if (!located.ok || located.value === null) return located.ok ? ok(null) : located
+    const { id, branch } = focused.value
+    return ok({ ...located.value, workspace: { id, branch } })
   }
 
   return {

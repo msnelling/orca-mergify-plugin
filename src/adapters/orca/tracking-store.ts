@@ -1,9 +1,9 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import { EMPTY_TRACKING, type TrackedPullRequest, type TrackingState, type TrackingStore } from '../../application/ports.ts'
+import { EMPTY_TRACKING, type PullRequestFacts, type TrackedPullRequest, type TrackingState, type TrackingStore } from '../../application/ports.ts'
 import type { FixDispatch, FixTarget } from '../../domain/fix-dispatch.ts'
-import type { ChecksProgress, PullRequestRef, PullRequestState, QueueEntry, QueueStanding, RepositoryRef } from '../../domain/queue.ts'
+import type { ChecksProgress, ChecksTally, PullRequestRef, PullRequestState, QueueEntry, QueueStanding, RepositoryRef } from '../../domain/queue.ts'
 import type { TestVerdict } from '../../domain/test-health.ts'
-import { arrayOf, byKind, isBoolean, isHealth, isImpact, isNumber, isString, literal, nullable, oneOf, recordOf, shape } from '../guards.ts'
+import { arrayOf, byKind, isBoolean, isHealth, isImpact, isNumber, isString, literal, nullable, oneOf, optional, recordOf, shape } from '../guards.ts'
 
 const STORAGE_KEY = 'tracking'
 
@@ -33,7 +33,7 @@ export function createTrackingStore(orca: OrcaWorkerApi): TrackingStore {
     } catch {
       throw new Error('tracking state could not be read')
     }
-    held = isTrackingState(stored) ? stored : EMPTY_TRACKING
+    held = isStoredState(stored) ? toTracking(stored) : EMPTY_TRACKING
     return held
   }
 
@@ -57,6 +57,16 @@ export function createTrackingStore(orca: OrcaWorkerApi): TrackingStore {
         return structuredClone(next)
       })
   }
+}
+
+/** Earlier versions stored a pull request without its facts. */
+type StoredPullRequest = Omit<TrackedPullRequest, keyof PullRequestFacts> & Partial<PullRequestFacts>
+type StoredState = Omit<TrackingState, 'pullRequests'> & { pullRequests: Record<string, StoredPullRequest> }
+
+const UNKNOWN_FACTS: PullRequestFacts = { title: '', updatedAt: null, checks: null }
+
+function toTracking(stored: StoredState): TrackingState {
+  return { ...stored, pullRequests: Object.fromEntries(Object.entries(stored.pullRequests).map(([key, row]) => [key, { ...UNKNOWN_FACTS, ...row }])) }
 }
 
 const isRepository = shape<RepositoryRef>({ owner: isString, name: isString })
@@ -94,7 +104,7 @@ const isVerdict = shape<TestVerdict>({
   quarantined: isBoolean
 })
 
-const isTrackedPullRequest = shape<TrackedPullRequest>({
+const isStoredPullRequest = shape<StoredPullRequest>({
   ref: isPullRequestRef,
   workspaceId: isString,
   projectId: nullable(isString),
@@ -102,7 +112,10 @@ const isTrackedPullRequest = shape<TrackedPullRequest>({
   url: isString,
   state: oneOf<PullRequestState>({ open: true, draft: true, merged: true, closed: true }),
   standing: isStanding,
-  failedTests: nullable(arrayOf(isVerdict))
+  failedTests: nullable(arrayOf(isVerdict)),
+  title: optional(isString),
+  updatedAt: optional(nullable(isNumber)),
+  checks: optional(nullable(shape<ChecksTally>({ passed: isNumber, failed: isNumber, running: isNumber })))
 })
 
 type Target<K extends FixTarget['kind']> = Extract<FixTarget, { kind: K }>
@@ -120,8 +133,8 @@ const isDispatch = shape<FixDispatch>({
   workspaceSeen: isBoolean
 })
 
-const isTrackingState = shape<TrackingState>({
-  pullRequests: recordOf(isTrackedPullRequest),
+const isStoredState = shape<StoredState>({
+  pullRequests: recordOf(isStoredPullRequest),
   lastSeenAt: recordOf(isNumber),
   dispatches: arrayOf(isDispatch)
 })

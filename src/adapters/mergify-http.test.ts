@@ -227,18 +227,67 @@ const pagedLogs = () =>
 
 const endlessLogs = () => client([['GET', LOGS, logPage(409, `${API}${LOGS}?cursor=2`)]])
 
-test('the reading lists batched then waiting pull requests in order, with position, checks and ETA', async () => {
+const wirePull = (number: number, title: string, login: string) => ({ number, title, url: `https://github.com/acme/api/pull/${number}`, author: { id: 1, login, avatar_url: null } })
+
+test('the reading lists batched then waiting pull requests in order, whoever they are from, with position, checks and ETA', async () => {
   const c = client([['GET', STATUS, { status: 200, body: {
-    batches: [{ estimated_merge_at: '2026-12-30T10:12:00Z', checks_summary: { passed: 45, total: 67, failed: 0 }, pull_requests: [{ number: 412 }, { number: 420, estimated_merge_at: '2026-12-30T10:20:00Z' }] }],
-    waiting_pull_requests: [{ number: 415 }] } }]])
-  assert.deepEqual(await c.api.read(repo), ok({ entries: [
-    { number: 412, position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:12:00Z') },
-    { number: 420, position: 2, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:20:00Z') },
-    { number: 415, position: 3, checks: null, estimatedMergeAt: null }] }))
+    batches: [{ id: 'b-1', estimated_merge_at: '2026-12-30T10:12:00Z', checks_summary: { passed: 45, total: 67, failed: 2 }, pull_requests: [wirePull(412, 'Evict stale cache entries', 'octo-dev'), { ...wirePull(420, 'Export to CSV', 'hubot'), estimated_merge_at: '2026-12-30T10:20:00Z' }] }],
+    waiting_pull_requests: [wirePull(415, 'Bump deps', 'hubot')], pause: null } }]])
+  const batched = { batchId: 'b-1', failedChecks: 2 }
+  assert.deepEqual(await c.api.read(repo), ok({ pause: null, places: [
+    { ...batched, entry: { number: 412, position: 1, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:12:00Z') }, title: 'Evict stale cache entries', url: 'https://github.com/acme/api/pull/412', author: 'octo-dev' },
+    { ...batched, entry: { number: 420, position: 2, checks: { passed: 45, total: 67 }, estimatedMergeAt: Date.parse('2026-12-30T10:20:00Z') }, title: 'Export to CSV', url: 'https://github.com/acme/api/pull/420', author: 'hubot' },
+    { batchId: null, failedChecks: 0, entry: { number: 415, position: 3, checks: null, estimatedMergeAt: null }, title: 'Bump deps', url: 'https://github.com/acme/api/pull/415', author: 'hubot' }] }))
+})
+
+test('a reading that names no title, address, author or batch is still understood', async () => {
+  const c = client([['GET', STATUS, { status: 200, body: { batches: [{ estimated_merge_at: null, checks_summary: { passed: 1, total: 2 }, pull_requests: [{ number: 412 }] }], waiting_pull_requests: [] } }]])
+  assert.deepEqual(await c.api.read(repo), ok({ pause: null, places: [
+    { batchId: null, failedChecks: 0, entry: { number: 412, position: 1, checks: { passed: 1, total: 2 }, estimatedMergeAt: null }, title: '', url: 'https://github.com/acme/api/pull/412', author: '' }] }))
+})
+
+test('the reading says whether the queue is paused, and why', async () => {
+  for (const [pause, expected] of [
+    [{ paused: true, reason: 'Release in progress', paused_at: '2026-12-30T09:00:00Z' }, { reason: 'Release in progress' }],
+    [{ paused: true }, { reason: null }],
+    [{ paused: false, reason: 'Release in progress' }, null]
+  ]) {
+    const answer = await client([['GET', STATUS, { status: 200, body: { ...emptyStatus, pause } }]]).api.read(repo)
+    assert.deepEqual(answer, ok({ places: [], pause: expected }))
+  }
+})
+
+const JOURNAL = '/orgs/acme/repositories/api/merge-queue/merge-journal'
+const commit = (merged_at: string, pull_requests: unknown[], origin = 'queue') => ({ sha: 'abc', ref: 'main', merged_at, origin, pull_requests })
+const journalPull = (number: number) => ({ number, title: `Change ${number}`, html_url: `https://github.com/acme/api/pull/${number}`, author: { login: 'octo-dev', avatar_url: null } })
+const journal = (commits: unknown[]) => client([['GET', JOURNAL, { status: 200, body: { size: commits.length, per_page: 10, refs: ['main'], commits } }]])
+
+test('the latest merges come from one page of the journal, as many as asked for, without those the queue did not make', async () => {
+  const c = journal([
+    commit('2026-12-30T09:50:00Z', [journalPull(412), journalPull(413)]),
+    commit('2026-12-30T09:40:00Z', [journalPull(411)], 'merge_action'),
+    commit('2026-12-30T09:30:00Z', [journalPull(410)]),
+    commit('2026-12-30T09:20:00Z', [journalPull(408)])
+  ])
+  const merge = (number: number, at: string) => ({ number, title: `Change ${number}`, url: `https://github.com/acme/api/pull/${number}`, author: 'octo-dev', at: Date.parse(at) })
+  assert.deepEqual(await c.api.merges(repo, 3), ok([merge(412, '2026-12-30T09:50:00Z'), merge(413, '2026-12-30T09:50:00Z'), merge(410, '2026-12-30T09:30:00Z')]))
+  assert.deepEqual(c.fetch.calls.map(({ url }) => url), [`${API}${JOURNAL}?per_page=6`])
+})
+
+test('a merge whose title, address or author Mergify no longer holds is still listed', async () => {
+  const c = journal([commit('2026-12-30T09:50:00Z', [{ number: 412, title: null, html_url: null, author: null }])])
+  assert.deepEqual(await c.api.merges(repo, 5), ok([{ number: 412, title: '', url: 'https://github.com/acme/api/pull/412', author: '', at: Date.parse('2026-12-30T09:50:00Z') }]))
+})
+
+test('a journal that is not the expected shape is unexpected-response', async () => {
+  for (const commits of [undefined, [{ pull_requests: [] }], [commit('soon', [])]]) {
+    const c = client([['GET', JOURNAL, { status: 200, body: { commits } }]])
+    assert.deepEqual(await c.api.merges(repo, 5), refuse('unexpected-response'))
+  }
 })
 
 test('an empty queue reads cleanly', async () => {
-  assert.deepEqual(await client([['GET', STATUS, { status: 200, body: emptyStatus }]]).api.read(repo), ok({ entries: [] }))
+  assert.deepEqual(await client([['GET', STATUS, { status: 200, body: emptyStatus }]]).api.read(repo), ok({ places: [], pause: null }))
 })
 
 test('a 404 on the status means no Mergify queue', async () => {

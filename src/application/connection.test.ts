@@ -36,7 +36,7 @@ function make(over: Overrides = {}) {
     refreshes += 1
   }
   let backlogResets = 0
-  const resetBacklog = () => {
+  const resetReadings = () => {
     // The refresh that follows must find the backlog already gone.
     assert.equal(refreshes, 0)
     backlogResets += 1
@@ -49,7 +49,7 @@ function make(over: Overrides = {}) {
   }
   const seen: ConnectionState[] = []
   const changed = () => void seen.push(connection.state())
-  const connection = createConnection({ credentials, verifier, importer, store, resetBacklog, accountChanged, refresh, changed })
+  const connection = createConnection({ credentials, verifier, importer, store, resetReadings, accountChanged, refresh, changed })
   return { seen, importer, connection, credentials, verifier, store, refreshes: () => refreshes, backlogResets: () => backlogResets, accountChanges }
 }
 
@@ -274,7 +274,7 @@ for (const [how, leave] of [
 test('who is signed in is known again after a restart, and forgotten on leaving', async () => {
   const m = make()
   await m.connection.connectWithCli()
-  const restarted = createConnection({ credentials: m.credentials, verifier: m.verifier, importer: m.importer, store: m.store, resetBacklog: () => {}, accountChanged: () => {}, changed: () => {}, refresh: () => {} })
+  const restarted = createConnection({ credentials: m.credentials, verifier: m.verifier, importer: m.importer, store: m.store, resetReadings: () => {}, accountChanged: () => {}, changed: () => {}, refresh: () => {} })
   await restarted.restore()
   assert.equal(restarted.state().login, 'octo-dev')
   await restarted.disconnect()

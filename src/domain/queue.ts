@@ -2,7 +2,17 @@ export type RepositoryRef = { owner: string; name: string }
 export type PullRequestRef = { repository: RepositoryRef; number: number }
 export type PullRequestState = 'open' | 'draft' | 'merged' | 'closed'
 export type ChecksProgress = { passed: number; total: number }
+/** What has become of the checks GitHub has for a pull request; skipped and neutral ones count as passed. */
+export type ChecksTally = { passed: number; failed: number; running: number }
 export type QueueEntry = { number: number; position: number; checks: ChecksProgress | null; estimatedMergeAt: number | null }
+/**
+ * A place in the queue, whoever's pull request it is. Pull requests that are tested together share a batch;
+ * `failedChecks` counts those of it that have failed, and is 0 without one.
+ */
+export type QueuePlace = { entry: QueueEntry; title: string; url: string; author: string; batchId: string | null; failedChecks: number }
+export type QueuePause = { reason: string | null }
+/** A pull request that the queue has merged. */
+export type QueueMerge = { number: number; title: string; url: string; author: string; at: number }
 export type DepartureEvent = { number: number; at: number; merged: boolean; checksFailed: boolean; reason: string; batchId: string | null; failedChecks: string[] }
 export type QueueStanding =
   | { kind: 'not-queued' }
@@ -12,6 +22,8 @@ export type QueueStanding =
   | { kind: 'left'; at: number; checksFailed: boolean; reason: string | null; batchId: string | null; failedChecks: string[]; seen: boolean }
 /** A standing that has to do with the queue: on its way in, in it, or on show after leaving it. */
 export type QueueStay = Exclude<QueueStanding, { kind: 'not-queued' | 'merged' }>
+/** Where an open pull request is on its way through the queue. */
+export type PullRequestPhase = QueueStay['kind'] | 'ready' | 'draft'
 export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; now: number }
 export type QueueTransition = { key: string; kind: 'merged' } | { key: string; kind: 'left'; reason: string | null }
 
@@ -75,8 +87,12 @@ export function diffQueue(previous: Record<string, QueueStanding>, next: Record<
   })
 }
 
-export function isReadyToQueue(state: PullRequestState, standing: QueueStanding): boolean {
-  return state === 'open' && standing.kind === 'not-queued'
+/** Null once the pull request has merged or was closed. */
+export function phaseOf(state: PullRequestState, standing: QueueStanding): PullRequestPhase | null {
+  if (hasStay(standing)) return standing.kind
+  if (standing.kind === 'merged') return null
+  if (state === 'open') return 'ready'
+  return state === 'draft' ? 'draft' : null
 }
 
 function afterDeparture(previous: QueueStanding, departure: DepartureEvent): QueueStanding {

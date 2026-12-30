@@ -1,5 +1,5 @@
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
-import type { DepartureEvent, PullRequestRef, PullRequestState, QueueEntry, QueueStanding, RepositoryRef } from '../domain/queue.ts'
+import type { ChecksTally, DepartureEvent, PullRequestRef, PullRequestState, QueueMerge, QueuePause, QueuePlace, QueueStanding, RepositoryRef } from '../domain/queue.ts'
 import type { FailureSample, TestVerdict } from '../domain/test-health.ts'
 
 export type RefusalCode =
@@ -21,15 +21,18 @@ export function refuse(code: RefusalCode, detail: string | null = null, retryAft
   return { ok: false, refusal: retryAfterMs === undefined ? { code, detail } : { code, detail, retryAfterMs } }
 }
 
-export type QueueReading = { entries: QueueEntry[] }
+/** The whole queue in order; `pause` is null unless it is paused. */
+export type QueueReading = { places: QueuePlace[]; pause: QueuePause | null }
 /** `defaultBranch` is empty when gh reports none. */
 export type LocatedRepository = { repository: RepositoryRef; defaultBranch: string }
-export type LocatedPullRequest = { number: number; state: PullRequestState; headBranch: string; url: string }
+/** What GitHub tells of a pull request that is only for show. While not known, `title` is empty and the others are null. */
+export type PullRequestFacts = { title: string; updatedAt: number | null; checks: ChecksTally | null }
+export type LocatedPullRequest = PullRequestFacts & { number: number; state: PullRequestState; headBranch: string; url: string }
 /** `id` is the id Orca lists the workspace under, not its raw id. */
 export type LocalWorkspace = { id: string; projectId: string | null; path: string; branch: string | null }
 export type LocalProject = { id: string; path: string }
 export type LaunchedFix = { workspaceId: string; branch: string | null; agentStarted: boolean }
-export type TrackedPullRequest = {
+export type TrackedPullRequest = PullRequestFacts & {
   ref: PullRequestRef
   workspaceId: string
   projectId: string | null
@@ -54,6 +57,8 @@ export type PollIntervals = { activeMs: number; idleMs: number }
 export interface MergeQueue {
   read(repository: RepositoryRef): Promise<Result<QueueReading>>
   departuresSince(repository: RepositoryRef, since: number): Promise<Result<DepartureEvent[]>>
+  /** The latest merges of the queue, newest first. */
+  merges(repository: RepositoryRef, limit: number): Promise<Result<QueueMerge[]>>
   queue(pullRequest: PullRequestRef): Promise<Result<void>>
   dequeue(pullRequest: PullRequestRef): Promise<Result<void>>
 }
@@ -78,7 +83,8 @@ export interface TokenImporter {
 export interface PullRequestLocator {
   /** Null when the path is not a GitHub repository. */
   repository(path: string): Promise<Result<LocatedRepository | null>>
-  pullRequest(path: string, branch: string, options?: { fresh?: boolean }): Promise<Result<LocatedPullRequest | null>>
+  /** Answers from what was last heard, unless that is as old as `maxAgeMs`. */
+  pullRequest(path: string, branch: string, options?: { maxAgeMs?: number }): Promise<Result<LocatedPullRequest | null>>
   forget(): void
 }
 export interface Workspaces {

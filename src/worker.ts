@@ -19,6 +19,7 @@ import { createFixDispatcher } from './application/dispatch-fix.ts'
 import { type Clock, type Notifier, ok, type Result, refuse } from './application/ports.ts'
 import { createPullRequestOpener } from './application/open-pull-request.ts'
 import { createQueueActions } from './application/queue-pull-request.ts'
+import { createMergeHistory } from './application/merge-history.ts'
 import { createTestBacklog } from './application/test-backlog.ts'
 import { createQueueWatch, type QueueWatch } from './application/watch-queue.ts'
 import type { FixTarget } from './domain/fix-dispatch.ts'
@@ -42,7 +43,8 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   const statusBar = createStatusBar(orca)
   const notifier = createNotifier(orca, presentNotice)
   const mergify = createMergifyClient({ fetch: edge.fetch, token: () => credentials.token() })
-  const cli = createLocalCli({ execFile: edge.execFile })
+  const cli = createLocalCli({ execFile: edge.execFile, clock })
+  const history = createMergeHistory({ mergeQueue: mergify })
 
   /** A merge is also told to the panel, which draws it: the snapshot only has the pull request gone. */
   const announcer: Notifier = {
@@ -50,6 +52,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
       if (notice.kind === 'merged') {
         const { repository, number } = notice.pullRequest
         orca.panels.post('pull-request.merged', { repository: repositoryKey(repository), number })
+        history.outdate(repository)
       }
       await notifier.notify(notice)
     }
@@ -64,6 +67,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     store,
     notifier: announcer,
     clock,
+    focused: () => current.held()?.repository ?? null,
     intervals: async () => {
       const { activePollSeconds, idlePollSeconds } = await settings.read()
       return { activeMs: activePollSeconds * 1000, idleMs: idlePollSeconds * 1000 }
@@ -80,7 +84,10 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     verifier: mergify,
     importer: cli,
     store,
-    resetBacklog: backlog.reset,
+    resetReadings: () => {
+      backlog.reset()
+      history.reset()
+    },
     accountChanged: watch.accountChanged,
     changed: publish,
     refresh: () => void logged(refresh({ full: true }))
@@ -121,8 +128,34 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
       } finally {
         // The focused repository may have been refused before, and a full refresh forgets what was located.
         await current.follow()
+        followMerges(options?.full ?? false)
       }
     })
+  }
+
+  /** The focused repository, once it is known to have a queue. */
+  function focusedQueue(): RepositoryRef | null {
+    const repository = current.held()?.repository
+    if (!repository) return null
+    const read = watch.state().repositories.some(({ ref, status }) => status === 'ok' && repositoryKey(ref) === repositoryKey(repository))
+    return read ? repository : null
+  }
+
+  /** Nothing waits for the merges: they are told of when they come. */
+  function followMerges(again: boolean): void {
+    const repository = focusedQueue()
+    if (repository && again) history.outdate(repository)
+    void logged(history.follow(repository))
+  }
+
+  /** What is held of the workspace now focused is posted at once. Of another repository that may be old, so a refresh follows. */
+  async function followFocus(): Promise<void> {
+    const before = current.held()
+    await current.follow()
+    const now = current.held()
+    // While the repository was unknown, a refresh was on its way already.
+    if (before === undefined || !now) return
+    if (before === null || repositoryKey(before.repository) !== repositoryKey(now.repository)) await refresh()
   }
 
   function logError(error: unknown): void {
@@ -144,7 +177,15 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   }
 
   function view(): PresenterInput {
-    return { watch: watch.state(), connection: connection.state(), settings: settings.held(), current: current.held(), backlog: backlog.current() }
+    const focused = current.held()
+    return {
+      watch: watch.state(),
+      connection: connection.state(),
+      settings: settings.held(),
+      current: focused,
+      backlog: backlog.current(),
+      merged: focused ? history.held(focused.repository) : []
+    }
   }
 
   function publish(): void {
@@ -251,13 +292,14 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   const subscriptions = [
     watch.subscribe(publish),
     current.subscribe(publish),
+    history.subscribe(publish),
     settings.subscribe(() => {
       publish()
       // How often to poll is read by a refresh, and a longer interval may be running.
       void logged(refresh())
     }),
     workspaces.subscribe(() => void logged(refresh({ full: true }))),
-    workspaces.subscribeFocus(() => void logged(restored.then(current.follow)))
+    workspaces.subscribeFocus(() => void logged(restored.then(followFocus)))
   ]
   stop = () => {
     stopped = true

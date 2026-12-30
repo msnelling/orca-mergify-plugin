@@ -19,7 +19,7 @@ function everyShape(): TrackingState {
     base.standing
   ]
   return {
-    pullRequests: Object.fromEntries(standings.map((standing, i) => [`acme/api#${i}`, { ...base, projectId: i === 0 ? null : base.projectId, standing }])),
+    pullRequests: Object.fromEntries(standings.map((standing, i) => [`acme/api#${i}`, { ...base, projectId: i === 0 ? null : base.projectId, updatedAt: i === 0 ? null : 1, checks: i === 0 ? null : { passed: 1, failed: 2, running: 3 }, standing }])),
     lastSeenAt: { 'acme/api': 1 },
     dispatches: [
       dispatchLogin,
@@ -49,6 +49,14 @@ test('a departure whose failed tests are not learnt yet survives storage', async
   assert.deepEqual(await createTrackingStore(m.orca).load(), pending)
 })
 
+test('what an earlier version stored still loads, its missing facts unknown', async () => {
+  const older = Object.entries(stored409Left.pullRequests).map(([key, { title, updatedAt, checks, ...row }]) => [key, row])
+  const m = await mountOrca({ storage: { tracking: { ...stored409Left, pullRequests: Object.fromEntries(older) } as never } })
+  const loaded = await createTrackingStore(m.orca).load()
+  const row = stored409Left.pullRequests['acme/api#409']
+  assert.deepEqual(loaded, { ...stored409Left, pullRequests: { 'acme/api#409': { ...row, title: '', updatedAt: null, checks: null } } })
+})
+
 test('nothing stored is the empty state', async () => {
   assert.deepEqual(await createTrackingStore((await mountOrca({})).orca).load(), EMPTY_TRACKING)
 })
@@ -64,6 +72,7 @@ for (const bad of [
   { pullRequests: {}, lastSeenAt: { 'acme/api': 'yesterday' }, dispatches: [] },
   { pullRequests: { 'acme/api#409': { ...row409, standing: { kind: 'exploded' } } }, lastSeenAt: {}, dispatches: [] },
   { pullRequests: { 'acme/api#409': { ...row409, standing: { kind: 'queued', entry: { number: 409 } } } }, lastSeenAt: {}, dispatches: [] },
+  { pullRequests: { 'acme/api#409': { ...row409, checks: { passed: 1 } } }, lastSeenAt: {}, dispatches: [] },
   { pullRequests: {}, lastSeenAt: {}, dispatches: [{ ...dispatchLogin, target: { kind: 'toString' } }] },
   { pullRequests: {}, lastSeenAt: {}, dispatches: [{ ...dispatchLogin, workspaceSeen: 'no' }] }
 ])
