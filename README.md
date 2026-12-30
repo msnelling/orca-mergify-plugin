@@ -7,9 +7,15 @@
   leaves the queue unmerged.
 - On a failed pull request, lets you requeue it, quarantine a failing test, or start an agent to fix
   it.
-- Lists each repository's flaky and broken tests, with the same Quarantine and fix actions.
+- Lists a repository's flaky and broken tests, with the same Quarantine and fix actions.
 
 Quarantine and fix agents only ever run when you press for them.
+
+The panel and the status bar follow the focused workspace and show its GitHub repository only: the
+queue, the pull requests ready to join it and, once you press **Show flaky and broken tests**, the
+tests. The other repositories are still watched and notified of. When a pull request of one of them
+leaves the queue, the status bar names the repository, such as `web#409 left the queue`, until you
+focus one of its workspaces with the panel open.
 
 ## Requirements
 
