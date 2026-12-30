@@ -1,23 +1,237 @@
-// The plugin's own worker. Orca starts it on the panel's first plugin.request and transpiles
-// this file when it loads: no build step. A save restarts it and drops its in-memory state, so
-// the total lives in orca.storage (the storage:own capability).
+// The composition root: it builds the adapters and use cases, and connects them to Orca. What to do
+// is decided in the use cases, what to show in the presenter.
 import type { OrcaWorkerApi } from 'orca/worker'
+import { createLocalCli } from './adapters/local-cli.ts'
+import { createMergifyClient, type FetchLike } from './adapters/mergify-http.ts'
+import { type ExecFile, nodeExecFile } from './adapters/node-exec.ts'
+import { createCredentials } from './adapters/orca/credentials.ts'
+import { createFixAgentLauncher } from './adapters/orca/fix-agent-launcher.ts'
+import { createNotifier } from './adapters/orca/notifier.ts'
+import { createSettings } from './adapters/orca/settings.ts'
+import { createStatusBar } from './adapters/orca/status-bar.ts'
+import { createTrackingStore } from './adapters/orca/tracking-store.ts'
+import { createWorkspaces } from './adapters/orca/workspaces.ts'
+import { createConnection } from './application/connection.ts'
+import { createFixDispatcher } from './application/dispatch-fix.ts'
+import { type Clock, ok, type Result, refuse } from './application/ports.ts'
+import { createQueueActions } from './application/queue-pull-request.ts'
+import { createTestBacklog } from './application/test-backlog.ts'
+import { createQueueWatch, type QueueWatch } from './application/watch-queue.ts'
+import type { FixTarget } from './domain/fix-dispatch.ts'
+import { type PullRequestRef, parseRepositoryKey, type RepositoryRef } from './domain/queue.ts'
+import { type PresenterInput, present, presentNotice, presentStatusBar, toActionResult } from './presentation/presenter.ts'
+import type { ActionResult, FixRequest } from './presentation/protocol.ts'
 
-const TOTAL = 'total'
+/** What the worker reaches outside Orca. `schedule` answers how to cancel. */
+export type Edge = { fetch: FetchLike; execFile: ExecFile; clock: Clock & { schedule(run: () => void, delayMs: number): () => void } }
 
-async function storedTotal(orca: OrcaWorkerApi): Promise<number> {
-  const value = await orca.storage.get(TOTAL)
-  return typeof value === 'number' ? value : 0
+/** Stops what `wire` started: Orca calls `deactivate` without arguments. */
+let stop = (): void => {}
+
+/** Registers every handler before it returns, so no request can arrive too early. */
+export function wire(orca: OrcaWorkerApi, edge: Edge): void {
+  const { clock } = edge
+  const credentials = createCredentials(orca)
+  const store = createTrackingStore(orca)
+  const workspaces = createWorkspaces(orca)
+  const settings = createSettings(orca)
+  const statusBar = createStatusBar(orca)
+  const notifier = createNotifier(orca, presentNotice)
+  const mergify = createMergifyClient({ fetch: edge.fetch, token: () => credentials.token() })
+  const cli = createLocalCli({ execFile: edge.execFile })
+
+  const watch = createQueueWatch({
+    credentials,
+    mergeQueue: mergify,
+    testHealth: mergify,
+    locator: cli,
+    workspaces,
+    store,
+    notifier,
+    clock,
+    intervals: async () => (await settings.read()).intervals,
+    credentialRejected: async () => {
+      await disconnect()
+    }
+  })
+  const connection = createConnection({ credentials, verifier: mergify, importer: cli, store, refresh: () => refresh({ full: true }) })
+  const actions = createQueueActions({ mergeQueue: mergify, workspaces, store, notifier, clock, refresh: (repository) => refresh({ repository }) })
+  const backlog = createTestBacklog({ testHealth: mergify, store, refresh: (repository) => refresh({ repository }) })
+  const dispatcher = createFixDispatcher({
+    testHealth: mergify,
+    launcher: createFixAgentLauncher(orca),
+    workspaces,
+    locator: cli,
+    store,
+    clock,
+    agent: async () => (await settings.read()).agent,
+    refresh: () => refresh()
+  })
+
+  let stopped = false
+  let cancelTimer = (): void => {}
+
+  function scheduleNext(): void {
+    if (stopped) return
+    cancelTimer()
+    cancelTimer = clock.schedule(() => void logged(refresh()), watch.nextDelayMs())
+  }
+
+  /** Every refresh goes through here, whoever asks: any of them can change when the next one is due. */
+  async function refresh(options?: Parameters<QueueWatch['refresh']>[0]): Promise<void> {
+    try {
+      await watch.refresh(options)
+    } finally {
+      scheduleNext()
+    }
+  }
+
+  /** The name only: an error's message may hold the token. */
+  function logError(error: unknown): void {
+    orca.log(error instanceof Error ? error.name : 'Error')
+  }
+
+  /** For work whose failure nobody is told of. */
+  function logged(work: Promise<void>): Promise<void> {
+    return work.catch(logError)
+  }
+
+  async function attempt<T>(run: () => Promise<Result<T>>): Promise<Result<T>> {
+    try {
+      return await run()
+    } catch (error) {
+      logError(error)
+      return refuse('unknown')
+    }
+  }
+
+  async function disconnect(): Promise<Result<void>> {
+    const result = await connection.disconnect()
+    if (result.ok) backlog.reset()
+    return result
+  }
+
+  function view(): PresenterInput {
+    return { watch: watch.state(), backlog: backlog.current(), now: clock.now() }
+  }
+
+  function publish(): void {
+    const input = view()
+    orca.panels.post('state.changed', present(input))
+    void statusBar.show(presentStatusBar(input))
+  }
+
+  function repositoryOf(key: string): Result<RepositoryRef> {
+    const repository = parseRepositoryKey(key)
+    return repository ? ok(repository) : refuse('unknown')
+  }
+
+  async function trackedPullRequest(key: string): Promise<Result<PullRequestRef>> {
+    const row = (await store.load()).pullRequests[key]
+    return row ? ok(row.ref) : refuse('no-pull-request')
+  }
+
+  async function fixTargetOf(request: FixRequest): Promise<Result<FixTarget>> {
+    if (request.kind === 'check') {
+      const pullRequest = await trackedPullRequest(request.pullRequest)
+      return pullRequest.ok ? ok({ kind: 'check', pullRequest: pullRequest.value, checkName: request.checkName }) : pullRequest
+    }
+    const repository = repositoryOf(request.repository)
+    return repository.ok ? ok({ kind: 'test', repository: repository.value, testName: request.testName, testId: request.testId }) : repository
+  }
+
+  function answer<Input>(run: (input: Input) => Promise<Result<unknown>>): (input: Input) => Promise<ActionResult> {
+    return async (input) => toActionResult(await attempt(() => run(input)))
+  }
+
+  /** The use case reports its own outcome; only a throw is left to report here. */
+  function focusedCommand(command: 'queue' | 'dequeue', run: () => Promise<void>): () => Promise<void> {
+    return async () => {
+      const done = await attempt(async () => ok(await run()))
+      if (!done.ok) await notifier.notify({ kind: 'command', command, result: done })
+    }
+  }
+
+  const restored = watch.restore()
+
+  orca.panels.handle('state.get', async () => {
+    await restored
+    // The panel asks when it is shown, so what this answers is seen.
+    await logged(watch.markSeen())
+    return present(view())
+  })
+  orca.panels.handle('connection.useCli', answer(() => connection.connectWithCli()))
+  orca.panels.handle('connection.saveToken', answer(({ token }) => connection.connectWithToken(token)))
+  orca.panels.handle('queue.add', answer(({ pullRequest }) => actions.queue(pullRequest)))
+  orca.panels.handle('queue.remove', answer(({ pullRequest }) => actions.dequeue(pullRequest)))
+  orca.panels.handle(
+    'departure.dismiss',
+    answer(async ({ pullRequest }) => {
+      const tracked = await trackedPullRequest(pullRequest)
+      return tracked.ok ? ok(await watch.dismiss(pullRequest)) : tracked
+    })
+  )
+  orca.panels.handle(
+    'backlog.select',
+    answer(async ({ repository }) => {
+      const selected = repositoryOf(repository)
+      if (!selected.ok) return selected
+      await backlog.select(selected.value)
+      // The watch, which tells of every other change, knows nothing of the backlog.
+      publish()
+      return ok(undefined)
+    })
+  )
+  orca.panels.handle(
+    'test.quarantine',
+    answer(async ({ repository, testName }) => {
+      const owner = repositoryOf(repository)
+      return owner.ok ? backlog.quarantine(owner.value, testName) : owner
+    })
+  )
+  orca.panels.handle(
+    'fix.dispatch',
+    answer(async (request) => {
+      const target = await fixTargetOf(request)
+      return target.ok ? dispatcher.dispatch(target.value, request.projectId) : target
+    })
+  )
+  orca.panels.handle('fix.clear', answer(async ({ key }) => ok(await dispatcher.clear(key))))
+  orca.panels.handle('fix.open', answer(({ workspaceId }) => workspaces.open(workspaceId)))
+  orca.panels.handle('refresh', answer(async () => ok(await refresh({ full: true }))))
+
+  orca.commands.register('queue', focusedCommand('queue', () => actions.queueFocused()))
+  orca.commands.register('dequeue', focusedCommand('dequeue', () => actions.dequeueFocused()))
+  orca.commands.register('refresh', () => logged(refresh({ full: true })))
+  orca.commands.register('disconnect', async () => {
+    const result = await attempt(disconnect)
+    if (!result.ok) await notifier.notify({ kind: 'disconnect-refused', refusal: result.refusal })
+  })
+
+  const subscriptions = [watch.subscribe(publish), workspaces.subscribe(() => void logged(refresh({ full: true })))]
+  stop = () => {
+    stopped = true
+    cancelTimer()
+    for (const unsubscribe of subscriptions) unsubscribe()
+  }
+
+  void logged(restored.then(() => refresh()))
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
-  orca.panels.handle('counter.get', async () => ({ total: await storedTotal(orca) }))
-
-  orca.panels.handle('counter.add', async ({ by }) => {
-    const total = (await storedTotal(orca)) + by
-    await orca.storage.set(TOTAL, total)
-    // Every open panel hears it, so a second panel stays in step.
-    orca.panels.post('counter.changed', { total })
-    return { total }
+  wire(orca, {
+    fetch: globalThis.fetch,
+    execFile: nodeExecFile,
+    clock: {
+      now: () => Date.now(),
+      schedule: (run, delayMs) => {
+        const timer = setTimeout(run, delayMs)
+        return () => clearTimeout(timer)
+      }
+    }
   })
+}
+
+export function deactivate(): void {
+  stop()
 }

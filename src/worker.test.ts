@@ -1,14 +1,412 @@
-// Runs src/worker.ts's activate(orca) with the orca object Orca passes, over a mock host.
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import * as main from './worker'
+// Runs the whole worker over a mock Orca host, a scripted Mergify API and scripted command line tools.
+import type { JsonValue } from 'orca'
+import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
+import { type ExecScript, fakeExec } from './adapters/fake-exec.ts'
+import { type FakeRoute, type FetchCall, fakeFetch } from './adapters/fake-fetch.ts'
+import type { FetchLike } from './adapters/mergify-http.ts'
+import type { RefusalCode, TrackingState } from './application/ports.ts'
+import { stored409Left, stored409LeftWithFlakyLogin } from './application/watch-harness.ts'
+import { describeRefusal } from './presentation/presenter.ts'
+import type { Snapshot } from './presentation/protocol.ts'
+import * as main from './worker.ts'
 
-test('adds to the stored total and tells open panels', async () => {
-  const host = mockHost({ storage: { total: 2 } })
-  const worker = await mountWorker(main, { host })
-  assert.deepEqual(await worker.request('counter.get'), { total: 2 })
-  assert.deepEqual(await worker.request('counter.add', { by: 3 }), { total: 5 })
-  assert.deepEqual(worker.posts, [{ event: 'counter.changed', payload: { total: 5 } }])
-  assert.deepEqual(host.data().storage, { total: 5 })
+const TOKEN = 'mut_test_0000'
+const POLL_ACTIVE_MS = 30_000
+const POLL_IDLE_MS = 300_000
+
+const BRANCHES: Record<string, number> = { 'fix/cache-eviction': 412, 'chore/bump-deps': 418, 'fix/login-timeout': 409 }
+
+const workspace = (number: number, name: string, branch: string) => ({
+  id: `identity:ws-${number}`,
+  kind: 'worktree',
+  name,
+  projectId: 'p-api',
+  path: `/work/${name}`,
+  branch,
+  hostId: 'local'
+})
+const WORKSPACES = [workspace(412, 'api-cache', 'fix/cache-eviction'), workspace(418, 'api-deps', 'chore/bump-deps'), workspace(409, 'api-timeout', 'fix/login-timeout')]
+
+const FLAKY_LOGIN = { test_id: 't-1', test_name: 'test_login_timeout', state: null, health_status: 'flaky', failed_executions_impact: 'high' }
+
+type Boot = {
+  secrets?: Record<string, string>
+  storage?: { tracking: TrackingState }
+  settings?: Record<string, JsonValue>
+  /** Host answers that replace, or add to, the ones below. */
+  results?: Record<string, unknown>
+  /** The list id of the focused workspace. */
+  focused?: string | null
+  /** The numbers in the merge queue. */
+  queued?: number[]
+  /** Mergify never answers. */
+  hangFetch?: boolean
+  statusAnswers?: number
+  userAnswers?: number
+}
+
+function manualClock() {
+  let now = 1_700_000_000_000
+  const scheduled: { run: () => void; delayMs: number }[] = []
+  const clock = {
+    scheduled,
+    cancelled: 0,
+    now: () => now,
+    advance: (ms: number) => {
+      now += ms
+    },
+    schedule: (run: () => void, delayMs: number) => {
+      scheduled.push({ run, delayMs })
+      return () => {
+        clock.cancelled += 1
+      }
+    }
+  }
+  return clock
+}
+
+function routes({ queued = [412], statusAnswers = 200, userAnswers = 200 }: Boot): FakeRoute[] {
+  const batch = {
+    estimated_merge_at: null,
+    checks_summary: { passed: 45, total: 67 },
+    pull_requests: queued.map((number) => ({ number }))
+  }
+  return [
+    ['GET', '/user', { status: userAnswers, body: { login: 'octo-dev' } }],
+    ['GET', '/repos/acme/api/merge-queue/status', { status: statusAnswers, body: { batches: [batch], waiting_pull_requests: [] } }],
+    ['GET', '/repos/acme/api/logs', { status: 200, body: { events: [] } }],
+    ['POST', '/repos/acme/api/merge-queue/pull/', { status: 202 }],
+    ['GET', '/ci/acme/repositories/api/search/tests', { status: 200, body: { tests: [FLAKY_LOGIN] } }],
+    ['GET', '/ci/acme/repositories/api/tests/t-1/failures', { status: 200, body: { failures: [] } }]
+  ]
+}
+
+const hangingFetch = (): FetchLike & { calls: FetchCall[] } => Object.assign(() => new Promise<never>(() => {}), { calls: [] })
+
+const commandLine: ExecScript = (file, args) => {
+  const answered = (body: unknown) => ({ exitCode: 0, stdout: typeof body === 'string' ? body : JSON.stringify(body), stderr: '' })
+  if (file === 'mergify') return answered(`${TOKEN}\n`)
+  if (args[0] === 'repo') return answered({ nameWithOwner: 'acme/api', defaultBranchRef: { name: 'main' } })
+  const branch = args.at(-1) ?? ''
+  const number = BRANCHES[branch]
+  if (number === undefined) return { exitCode: 1, stdout: '', stderr: 'no pull requests found' }
+  return answered({ number, state: 'OPEN', isDraft: false, headRefName: branch, baseRefName: 'main', url: `https://github.com/acme/api/pull/${number}` })
+}
+
+async function boot(over: Boot = {}) {
+  const { secrets = { 'mergify.token': TOKEN }, storage, settings, results, focused = 'identity:ws-418' } = over
+  const clock = manualClock()
+  const fetch = over.hangFetch ? hangingFetch() : fakeFetch(routes(over))
+  const exec = fakeExec(commandLine)
+  const row = WORKSPACES.find(({ id }) => id === focused)
+  const host = mockHost({
+    secrets,
+    storage,
+    settings,
+    results: {
+      'workspace.list': { workspaces: WORKSPACES, truncated: false },
+      'project.list': { projects: [{ id: 'p-api', name: 'api', kind: 'git', hostId: 'local', path: '/work/api' }], truncated: false },
+      'workspace.readContext': row ? { workspaceId: row.id, branch: row.branch, displayName: row.name, terminals: [] } : null,
+      'workspace.create': { workspaceId: 'identity:ws-fix' },
+      'workspace.open': { opened: true },
+      ...results
+    }
+  })
+  const worker = await mountWorker({ default: (orca) => main.wire(orca, { fetch, execFile: exec, clock }), deactivate: main.deactivate }, { host })
+
+  /** Waits until the worker has nothing left to do but wait for its timer. */
+  async function settle(): Promise<void> {
+    const activity = () => host.calls.length + fetch.calls.length + exec.calls.length + worker.posts.length + clock.scheduled.length
+    let seen = -1
+    for (let quiet = 0; quiet < 5; quiet = activity() === seen ? quiet + 1 : 0) {
+      seen = activity()
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+  const barUpdates = () => host.callsOf('statusBar.update') as { id: string; text: string; tone: string; tooltip: string }[]
+  const notifications = () => host.callsOf('notifications.show') as { title: string; body?: string }[]
+  return { worker, host, fetch, exec, clock, settle, barUpdates, notifications }
+}
+
+/** The last snapshot posted to the panel; fails the test when it is not a connected one. */
+function lastConnected({ worker }: Awaited<ReturnType<typeof boot>>): Extract<Snapshot, { status: 'connected' }> {
+  const payload = worker.posts.at(-1)?.payload as Snapshot | undefined
+  assert.ok(payload?.status === 'connected')
+  return payload
+}
+
+const refused = (code: RefusalCode) => ({ ok: false, message: describeRefusal({ code, detail: null }) })
+
+const unavailable = () => {
+  throw hostError('unavailable')
+}
+
+test('without a token start-up is inert: no network, no CLI, no workspace read, and the panel is told it is disconnected', async () => {
+  const b = await boot({ secrets: {} })
+  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected' })
+  await b.settle()
+  assert.deepEqual([b.fetch.calls.length, b.exec.calls.length, b.host.callsOf('workspace.list').length], [0, 0, 0])
+  assert.deepEqual(b.worker.posts.at(-1), { event: 'state.changed', payload: { status: 'disconnected' } })
+  assert.deepEqual(b.worker.refusals, [])
+  await b.worker.deactivate()
+})
+
+test('the real activate is inert too, on a host that answers nothing, and deactivate stops its timer', async () => {
+  // A timer left running would keep the test process from ending.
+  const worker = await mountWorker(main, { host: mockHost({}) })
+  assert.deepEqual(await worker.request('state.get'), { status: 'disconnected' })
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
+})
+
+test('with a token the first refresh posts the snapshot and sets the status bar', async () => {
+  const b = await boot()
+  await b.settle()
+  assert.deepEqual(b.worker.posts.at(-1), { event: 'state.changed', payload: await b.worker.request('state.get') })
+  assert.deepEqual(b.barUpdates().at(-1), { id: 'queue', text: 'Queue 1 · #412 1st', tone: 'neutral', tooltip: 'Mergify: press to refresh' })
+  await b.worker.deactivate()
+})
+
+test('state.get answers from what is held, without waiting on Mergify', async () => {
+  const b = await boot({ hangFetch: true })
+  assert.equal((await b.worker.request('state.get')).status, 'connected')
+  await b.worker.deactivate()
+})
+
+test('state.get is the seen signal: the danger tone clears once the panel has asked', async () => {
+  const b = await boot({ storage: { tracking: stored409Left } })
+  await b.settle()
+  assert.equal(b.barUpdates().at(-1)?.tone, 'danger')
+  await b.worker.request('state.get')
+  assert.equal(b.barUpdates().at(-1)?.tone, 'neutral')
+  await b.worker.deactivate()
+})
+
+test('state.get still answers when what was tracked cannot be read', async () => {
+  const b = await boot({ results: { 'storage.get': unavailable } })
+  assert.equal((await b.worker.request('state.get')).status, 'connected')
+  await b.worker.deactivate()
+})
+
+test('the poll timer follows the watch: active while a pull request is queued, rescheduled after each tick, cancelled on deactivate', async () => {
+  const b = await boot()
+  await b.settle()
+  assert.equal(b.clock.scheduled.at(-1)?.delayMs, POLL_ACTIVE_MS)
+  const reads = b.fetch.calls.length
+  const timers = b.clock.scheduled.length
+  b.clock.advance(POLL_ACTIVE_MS)
+  b.clock.scheduled.at(-1)?.run()
+  await b.settle()
+  assert.ok(b.fetch.calls.length > reads)
+  assert.equal(b.clock.scheduled.length, timers + 1)
+  assert.equal(b.clock.scheduled.at(-1)?.delayMs, POLL_ACTIVE_MS)
+  await b.worker.deactivate()
+  assert.equal(b.clock.cancelled, b.clock.scheduled.length)
+})
+
+test('a pull request queued between two idle polls is followed at the active interval', async () => {
+  const b = await boot({ queued: [] })
+  await b.settle()
+  assert.equal(b.clock.scheduled.at(-1)?.delayMs, POLL_IDLE_MS)
+  await b.worker.request('queue.add', { pullRequest: 'acme/api#418' })
+  assert.equal(b.clock.scheduled.at(-1)?.delayMs, POLL_ACTIVE_MS)
+  assert.equal(b.clock.cancelled, b.clock.scheduled.length - 1)
+  await b.worker.deactivate()
+})
+
+test('a refresh that ends after deactivate starts no timer and posts nothing', async () => {
+  const b = await boot()
+  await b.settle()
+  const before = [b.clock.scheduled.length, b.worker.posts.length]
+  const refresh = b.worker.request('refresh')
+  await b.worker.deactivate()
+  assert.deepEqual(await refresh, { ok: true })
+  await b.settle()
+  assert.deepEqual([b.clock.scheduled.length, b.worker.posts.length], before)
+  assert.equal(b.clock.cancelled, b.clock.scheduled.length)
+})
+
+test('the Queue command acts on the focused workspace and reports by notification, returning nothing', async () => {
+  const b = await boot({ focused: 'identity:ws-418' })
+  await b.settle()
+  assert.equal(await b.worker.command('queue'), undefined)
+  assert.ok(b.fetch.calls.some((c) => c.method === 'POST' && c.url.endsWith('/merge-queue/pull/418/queue')))
+  assert.deepEqual(b.notifications().at(-1), { title: 'Queue requested for #418' })
+  await b.worker.deactivate()
+})
+
+test('a refused command notifies with the reason and does not throw', async () => {
+  const b = await boot({ focused: null })
+  await b.settle()
+  await b.worker.command('dequeue')
+  assert.deepEqual(b.notifications().at(-1), { title: 'Could not dequeue', body: 'No workspace is focused.' })
+  await b.worker.deactivate()
+})
+
+test('a command that fails unexpectedly says so too', async () => {
+  const b = await boot({ results: { 'storage.get': unavailable } })
+  await b.settle()
+  assert.equal(await b.worker.command('queue'), undefined)
+  assert.deepEqual(b.notifications().at(-1), { title: 'Could not queue', body: 'Something went wrong.' })
+  assert.ok(!b.fetch.calls.some((c) => c.method === 'POST'))
+  await b.worker.deactivate()
+})
+
+test('the Refresh command forces a full refresh; Disconnect clears the token and what was tracked', async () => {
+  const b = await boot()
+  await b.settle()
+  const before = b.exec.calls.length
+  assert.equal(await b.worker.command('refresh'), undefined)
+  assert.ok(b.exec.calls.length > before)
+  assert.equal(await b.worker.command('disconnect'), undefined)
+  assert.deepEqual(b.host.data().secrets, {})
+  assert.deepEqual(b.host.data().storage, { tracking: { pullRequests: {}, lastSeenAt: {}, dispatches: [] } })
+  assert.deepEqual(await b.worker.request('state.get'), { status: 'disconnected' })
+  await b.worker.deactivate()
+})
+
+test('Disconnect that cannot delete the token says so and stays connected', async () => {
+  const b = await boot({ results: { 'secrets.delete': unavailable } })
+  await b.settle()
+  assert.equal(await b.worker.command('disconnect'), undefined)
+  assert.equal(b.notifications().at(-1)?.title, 'Could not disconnect')
+  assert.equal((await b.worker.request('state.get')).status, 'connected')
+  await b.worker.deactivate()
+})
+
+test('a tick that fails is rescheduled with a backoff, and what was tracked survives it', async () => {
+  const b = await boot({ storage: { tracking: stored409Left }, results: { 'workspace.list': unavailable } })
+  await b.settle()
+  assert.equal(b.clock.scheduled.at(-1)?.delayMs, 60_000)
+  assert.deepEqual(b.host.data().storage, { tracking: stored409Left })
+  await b.worker.deactivate()
+})
+
+test('panel requests reach their use cases and answer with a typed result', async () => {
+  const b = await boot()
+  await b.settle()
+  assert.deepEqual(await b.worker.request('queue.add', { pullRequest: 'acme/api#418' }), { ok: true })
+  assert.deepEqual(await b.worker.request('queue.add', { pullRequest: 'acme/api#999' }), refused('no-pull-request'))
+  assert.deepEqual(await b.worker.request('queue.remove', { pullRequest: 'acme/api#412' }), { ok: true })
+  assert.deepEqual(await b.worker.request('departure.dismiss', { pullRequest: 'acme/api#999' }), refused('no-pull-request'))
+  assert.deepEqual(await b.worker.request('backlog.select', { repository: 'not a repository' }), refused('unknown'))
+  assert.deepEqual(await b.worker.request('test.quarantine', { repository: 'not a repository', testName: 'test_login_timeout' }), refused('unknown'))
+  assert.deepEqual(await b.worker.request('fix.dispatch', { kind: 'check', pullRequest: 'acme/api#999', checkName: 'ci / test', projectId: null }), refused('no-pull-request'))
+  assert.deepEqual(await b.worker.request('fix.open', { workspaceId: 'identity:ws-412' }), { ok: true })
+  assert.deepEqual(b.host.callsOf('workspace.open'), [{ workspaceId: 'identity:ws-412' }])
+  assert.deepEqual(await b.worker.request('refresh'), { ok: true })
+  await b.worker.deactivate()
+})
+
+test('a dismissed departure is gone from the next post', async () => {
+  const b = await boot({ storage: { tracking: stored409Left } })
+  await b.settle()
+  assert.deepEqual(await b.worker.request('departure.dismiss', { pullRequest: 'acme/api#409' }), { ok: true })
+  assert.deepEqual(lastConnected(b).queue.map(({ number }) => number), [412])
+  await b.worker.deactivate()
+})
+
+test('a selected backlog is posted once it has loaded, and is forgotten on disconnect', async () => {
+  const b = await boot()
+  await b.settle()
+  const tests = () => lastConnected(b).tests
+  assert.equal(tests().selected, null)
+  assert.deepEqual(await b.worker.request('backlog.select', { repository: 'acme/api' }), { ok: true })
+  assert.deepEqual([tests().selected, tests().rows.map(({ testName }) => testName)], ['acme/api', ['test_login_timeout']])
+  await b.worker.command('disconnect')
+  await b.worker.request('connection.saveToken', { token: TOKEN })
+  assert.equal(tests().selected, null)
+  await b.worker.deactivate()
+})
+
+test('connecting from the panel verifies, stores in secrets only, and the panel becomes connected', async () => {
+  const b = await boot({ secrets: {} })
+  assert.deepEqual(await b.worker.request('connection.saveToken', { token: TOKEN }), { ok: true })
+  await b.settle()
+  assert.ok(b.fetch.calls.some((c) => c.url.endsWith('/user')))
+  assert.deepEqual(b.host.data().secrets, { 'mergify.token': TOKEN })
+  assert.equal((await b.worker.request('state.get')).status, 'connected')
+  await b.worker.deactivate()
+})
+
+test('Mergify rejecting the credential during a refresh returns the plugin to not connected', async () => {
+  const b = await boot({ statusAnswers: 401, userAnswers: 401 })
+  await b.settle()
+  assert.deepEqual(b.host.data().secrets, {})
+  assert.deepEqual(b.worker.posts.at(-1)?.payload, { status: 'disconnected' })
+  await b.worker.deactivate()
+})
+
+test('a workspace event triggers a full refresh', async () => {
+  const b = await boot()
+  await b.settle()
+  const before = b.exec.calls.length
+  await b.worker.emit('workspace.created', { workspaceId: 'raw-ws-9', workspaceListId: 'identity:ws-9', kind: 'worktree', path: '/work/api-new', branch: 'feat/new' })
+  await b.settle()
+  assert.ok(b.exec.calls.length > before)
+  await b.worker.deactivate()
+})
+
+test('fix dispatch creates one workspace with the settings agent and a brief; Clear forgets it', async () => {
+  const fixing = { workspaces: [...WORKSPACES, { ...workspace(1, 'api-fix', 'fix/flaky'), id: 'identity:ws-fix' }], truncated: false }
+  const b = await boot({ storage: { tracking: stored409LeftWithFlakyLogin }, settings: { fixAgent: 'codex' }, results: { 'workspace.list': fixing } })
+  await b.settle()
+  const answer = await b.worker.request('fix.dispatch', { kind: 'test', repository: 'acme/api', testName: 'test_login_timeout', testId: 't-1', projectId: 'p-api' })
+  assert.deepEqual(answer, { ok: true })
+  const created = b.host.callsOf('workspace.create') as { agent: string; baseBranch: string; prompt: string }[]
+  assert.deepEqual([created.length, created[0].agent, created[0].baseBranch], [1, 'codex', 'main'])
+  assert.ok(created[0].prompt.includes('test_login_timeout'))
+  const dispatched = () => (b.host.data().storage.tracking as TrackingState).dispatches.map(({ key }) => key)
+  assert.deepEqual(dispatched(), ['test:acme/api:test_login_timeout'])
+  assert.deepEqual(await b.worker.request('fix.clear', { key: 'test:acme/api:test_login_timeout' }), { ok: true })
+  assert.deepEqual(dispatched(), [])
+  await b.worker.deactivate()
+})
+
+test('a failing check is dispatched at by the pull request it is tracked under', async () => {
+  const b = await boot({ storage: { tracking: stored409Left } })
+  await b.settle()
+  assert.deepEqual(await b.worker.request('fix.dispatch', { kind: 'check', pullRequest: 'acme/api#409', checkName: 'ci / test', projectId: null }), { ok: true })
+  const [created] = b.host.callsOf('workspace.create') as { prompt: string }[]
+  assert.ok(created.prompt.includes('pull request #409 of acme/api'))
+  await b.worker.deactivate()
+})
+
+test('the token reaches nothing but the Mergify API and the secrets store', async () => {
+  const b = await boot({ storage: { tracking: stored409LeftWithFlakyLogin }, secrets: {} })
+  assert.deepEqual(await b.worker.request('connection.useCli'), { ok: true })
+  await b.settle()
+  await b.worker.request('state.get')
+  await b.worker.command('queue')
+  await b.worker.request('fix.dispatch', { kind: 'test', repository: 'acme/api', testName: 'test_login_timeout', testId: 't-1', projectId: 'p-api' })
+  assert.equal(b.host.callsOf('workspace.create').length, 1)
+  const everythingElse = JSON.stringify([
+    b.worker.posts,
+    b.worker.logs,
+    b.host.data().storage,
+    b.host.data().settings,
+    b.host.calls.filter((c) => !c.method.startsWith('secrets.')),
+    b.exec.calls
+  ])
+  assert.ok(!everythingElse.includes(TOKEN))
+  assert.ok(b.fetch.calls.length > 0)
+  for (const call of b.fetch.calls) assert.ok(call.url.startsWith('https://api.mergify.com/v1/'))
+  await b.worker.deactivate()
+})
+
+test('an unexpected throw inside a handler becomes a typed refusal and a log line that carries only the error name', async () => {
+  const b = await boot({
+    results: {
+      'settings.get': () => {
+        throw new TypeError(`boom ${TOKEN}`)
+      }
+    }
+  })
+  await b.settle()
+  const logged = b.worker.logs.length
+  assert.deepEqual(await b.worker.request('refresh'), refused('unknown'))
+  assert.equal(b.worker.logs.length, logged + 1)
+  assert.match(b.worker.logs.at(-1) ?? '', /^\w*Error$/)
+  assert.deepEqual(b.worker.logs.filter((line) => line.includes(TOKEN)), [])
+  await b.worker.deactivate()
 })

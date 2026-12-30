@@ -10,6 +10,8 @@ type Manifest = {
   contributes: {
     panels?: { id: string; title: string; icon: string; entry: string; ui: string }[]
     events?: { on: string }[]
+    commands?: { id: string; title: string; when?: string }[]
+    statusBarItems?: { id: string; text: string; icon: string; tooltip: string; command: string }[]
     settings?: { key: string; type: string; default: unknown; minimum?: number; maximum?: number }[]
   }
 }
@@ -26,4 +28,13 @@ test('declares poll intervals and the fixing agent as settings', () => assert.de
 test('the panel entry is the presentation panel, with its check file beside it', () => {
   assert.deepEqual(m.contributes.panels, [{ id: 'mergify', title: 'Mergify', icon: 'branch', entry: 'src/presentation/panel.tsx', ui: 'components' }])
   assert.ok(existsSync(join(process.cwd(), 'src/presentation/panel.check.ts')))
+})
+test('four commands, and one status bar item whose press refreshes', () => {
+  assert.deepEqual(m.contributes.commands, [
+    { id: 'queue', title: 'Mergify: Queue pull request', when: 'workspace' },
+    { id: 'dequeue', title: 'Mergify: Dequeue pull request', when: 'workspace' },
+    { id: 'refresh', title: 'Mergify: Refresh' },
+    { id: 'disconnect', title: 'Mergify: Disconnect' }
+  ])
+  assert.deepEqual(m.contributes.statusBarItems, [{ id: 'queue', text: 'Mergify', icon: 'branch', tooltip: 'Mergify: press to refresh', command: 'refresh' }])
 })
