@@ -76,6 +76,11 @@ type Overrides = {
   verdicts?: Result<TestVerdict[]>
   /** Per branch, the state a fresh lookup finds, where the cached one is out of date. */
   freshState?: Record<string, PullRequestState>
+  /** What the queue read answers, in place of `reading`. */
+  read?: Result<QueueReading>
+  /** Holds every queue read until `release` is called. */
+  slowRead?: boolean
+  credentialRejected?: () => Promise<void>
 }
 
 export function harness(over: Overrides = {}) {
@@ -108,7 +113,14 @@ export function harness(over: Overrides = {}) {
     const state = options?.fresh ? over.freshState?.[branch] : undefined
     return ok(found && state ? { ...found, state } : found)
   }
-  mergeQueue.read = async () => ok(over.reading ?? { entries: [], paused: false })
+  let release = () => {}
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  mergeQueue.read = async () => {
+    if (over.slowRead) await released
+    return over.read ?? ok(over.reading ?? { entries: [], paused: false })
+  }
   mergeQueue.departuresSince = async () => over.departures ?? ok([])
   testHealth.failedTests = async () => over.failedTests ?? ok([])
   testHealth.verdicts = async () => over.verdicts ?? ok([])
@@ -123,7 +135,7 @@ export function harness(over: Overrides = {}) {
     notifier,
     clock,
     intervals: async () => ({ activeMs: 30_000, idleMs: 300_000 }),
-    credentialRejected: async () => {}
+    credentialRejected: over.credentialRejected ?? (async () => {})
   })
-  return { watch, credentials, store, workspaces, locator, mergeQueue, testHealth, notifier, clock }
+  return { watch, credentials, store, workspaces, locator, mergeQueue, testHealth, notifier, clock, release }
 }

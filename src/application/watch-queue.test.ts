@@ -24,6 +24,7 @@ import {
   wsGhFails,
   wsNotGitHub
 } from './watch-harness.ts'
+import { pollDelayMs } from './watch-queue.ts'
 
 test('without a token a refresh is inert: no host, CLI or network call', async () => {
   const h = harness({ token: null })
@@ -206,6 +207,7 @@ test('a pull request that leaves while the queue is being read is reported with 
   }
   await h.watch.refresh()
   h.mergeQueue.read = async () => ok({ entries: [], paused: false })
+  h.clock.advance(300_000)
   await h.watch.refresh()
   const standing = standingOf(h, 'acme/api#412')
   assert.equal(standing?.kind === 'left' && standing.reason, 'checks failed')
@@ -222,6 +224,7 @@ test('when departures cannot be read, a pull request missing from the reading ke
 test('a merged departure notifies once and the standing becomes merged', async () => {
   const h = harness({ tracking: stored412Queued, departures: ok([{ ...leave409, number: 412, merged: true, code: 'PR_MERGED' }]) })
   await h.watch.refresh()
+  h.clock.advance(300_000)
   await h.watch.refresh()
   assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'merged' })
   assert.deepEqual(h.notifier.notices, [{ kind: 'merged', pullRequest: ref412, branch: 'fix/cache-eviction' }])
@@ -284,6 +287,7 @@ test('verdicts of a left row are re-read on each refresh, keeping the last known
   await h.watch.refresh()
   assert.equal(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests[0]?.quarantined, true)
   h.testHealth.verdicts = async () => refuse('unavailable')
+  h.clock.advance(300_000)
   await h.watch.refresh()
   assert.equal(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests[0]?.quarantined, true)
 })
@@ -462,6 +466,7 @@ test('a departure whose row changed meanwhile is not notified and is read again'
   assert.deepEqual(h.store.current().pullRequests['acme/api#412']?.standing, requested)
   assert.deepEqual(h.notifier.notices, [])
   assert.equal(h.store.current().lastSeenAt['acme/api'], 123)
+  h.clock.advance(30_000)
   await h.watch.refresh()
   assert.deepEqual(departureReads(h).map((c) => c.args[1]), [123, 123])
 })
@@ -500,4 +505,188 @@ test('a change that returns the state it was given writes nothing and tells nobo
   await h.watch.markSeen()
   assert.equal(h.store.current(), before) // the same object: the store was not written
   assert.equal(heard, 0)
+})
+
+const queueReads = (h: Harness) => h.mergeQueue.calls.filter((c) => c.method === 'read').length
+const statusOf = (h: Harness) => h.watch.state().repositories[0]?.status
+
+test('pollDelayMs doubles per failure, is capped at 30 minutes, and never undercuts Retry-After', () => {
+  assert.equal(pollDelayMs({ baseMs: 30_000, failures: 0 }), 30_000)
+  assert.equal(pollDelayMs({ baseMs: 30_000, failures: 3 }), 240_000)
+  assert.equal(pollDelayMs({ baseMs: 30_000, failures: 20 }), 1_800_000)
+  assert.equal(pollDelayMs({ baseMs: 30_000, failures: 0, retryAfterMs: 90_000 }), 90_000)
+  assert.equal(pollDelayMs({ baseMs: 300_000, failures: 1, retryAfterMs: 1_000 }), 600_000)
+})
+
+test('a repository with a queued or requested pull request is due at the active interval, otherwise the idle one', async () => {
+  const idle = harness()
+  await idle.watch.refresh()
+  assert.equal(idle.watch.nextDelayMs(), 300_000)
+  const active = harness({ reading: { entries: [entry412], paused: false } })
+  await active.watch.refresh()
+  assert.equal(active.watch.nextDelayMs(), 30_000)
+})
+
+test('a repository that is not due is not read; a full refresh reads it anyway', async () => {
+  const h = harness()
+  await h.watch.refresh()
+  h.clock.advance(10_000)
+  await h.watch.refresh()
+  assert.equal(queueReads(h), 1)
+  await h.watch.refresh({ full: true })
+  assert.equal(queueReads(h), 2)
+})
+
+for (const [code, status] of [
+  ['no-merge-queue', 'no-queue'],
+  ['repository-inaccessible', 'inaccessible']
+] as const) {
+  test(`${code} marks the repository ${status} and stops polling it until a full refresh`, async () => {
+    const h = harness({ read: refuse(code) })
+    await h.watch.refresh()
+    assert.equal(h.watch.nextDelayMs(), 300_000)
+    h.clock.advance(3_600_000)
+    await h.watch.refresh()
+    assert.equal(statusOf(h), status)
+    assert.equal(queueReads(h), 1)
+    assert.equal(h.watch.nextDelayMs(), 300_000)
+    await h.watch.refresh({ full: true })
+    assert.equal(queueReads(h), 2)
+  })
+}
+
+for (const code of ['rate-limited', 'unavailable', 'unexpected-response', 'configuration-invalid'] as const) {
+  test(`${code} backs the repository off, keeps its standings, and recovers`, async () => {
+    const h = harness({ tracking: stored412Queued, read: refuse(code, null, code === 'rate-limited' ? 120_000 : undefined) })
+    await h.watch.refresh()
+    const repository = h.watch.state().repositories[0]
+    assert.ok(repository)
+    assert.deepEqual([repository.status, repository.failures], ['failing', 1])
+    assert.equal(repository.dueAt - h.clock.now(), code === 'rate-limited' ? 120_000 : 60_000)
+    assert.equal(standingOf(h, 'acme/api#412')?.kind, 'queued')
+    assert.equal(h.notifier.notices.length, 0)
+    h.mergeQueue.read = async () => ok({ entries: [entry412], paused: false })
+    h.clock.advance(120_000)
+    await h.watch.refresh()
+    assert.deepEqual([statusOf(h), h.watch.state().repositories[0]?.failures], ['ok', 0])
+  })
+}
+
+test('a repository left unread keeps its problem on show', async () => {
+  const h = harness({ read: refuse('unavailable') })
+  await h.watch.refresh()
+  await h.watch.refresh()
+  assert.equal(queueReads(h), 1)
+  assert.deepEqual(h.watch.state().problems.map((p) => p.code), ['unavailable'])
+})
+
+test('a refused departures read backs the repository off too', async () => {
+  const h = harness({ tracking: stored412Queued, departures: refuse('rate-limited', null, 120_000) })
+  await h.watch.refresh()
+  assert.equal(statusOf(h), 'failing')
+  assert.equal(h.watch.nextDelayMs(), 120_000)
+})
+
+test('another token starts with no repository marks', async () => {
+  const h = harness({ read: refuse('repository-inaccessible') })
+  await h.watch.refresh()
+  await h.credentials.store('mut_b')
+  await h.watch.refresh()
+  assert.equal(queueReads(h), 2)
+})
+
+test('a rejected credential disconnects through the callback and stops the refresh', async () => {
+  let rejected = 0
+  const h = harness({
+    tracking: stored412Queued,
+    read: refuse('credential-rejected'),
+    credentialRejected: async () => {
+      rejected++
+    }
+  })
+  await h.watch.refresh()
+  assert.equal(rejected, 1)
+  assert.equal(h.watch.state().connected, false)
+  assert.equal(h.notifier.notices.length, 0)
+  assert.deepEqual(h.store.current(), stored412Queued)
+})
+
+test('a credential rejected while departures are read saves nothing either', async () => {
+  let rejected = 0
+  const h = harness({
+    tracking: stored412Queued,
+    departures: refuse('credential-rejected'),
+    credentialRejected: async () => {
+      rejected++
+    }
+  })
+  await h.watch.refresh()
+  assert.equal(rejected, 1)
+  assert.equal(h.watch.state().connected, false)
+  assert.deepEqual(h.store.current(), stored412Queued)
+})
+
+test('the callback may itself refresh: a rejected credential does not wait on its own refresh', async () => {
+  const h: Harness = harness({
+    read: refuse('credential-rejected'),
+    credentialRejected: async () => {
+      await h.credentials.clear()
+      await h.watch.refresh({ full: true })
+    }
+  })
+  await h.watch.refresh() // would never resolve if the callback ran inside the flight
+  assert.equal(h.watch.state().connected, false)
+})
+
+test('callers waiting on a refresh that is rejected do not report the rejection again', async () => {
+  let rejected = 0
+  const h = harness({
+    slowRead: true,
+    read: refuse('credential-rejected'),
+    credentialRejected: async () => {
+      rejected++
+    }
+  })
+  const first = h.watch.refresh()
+  const second = h.watch.refresh({ full: true })
+  h.release()
+  await Promise.all([first, second])
+  assert.equal(rejected, 1)
+  assert.equal(queueReads(h), 1)
+})
+
+test('a rejection of a token that has since been replaced does not disconnect the new one', async () => {
+  let rejected = 0
+  const h = harness({
+    credentialRejected: async () => {
+      rejected++
+    }
+  })
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  await h.credentials.store('mut_b')
+  read.release(refuse('credential-rejected'))
+  await refresh
+  assert.equal(rejected, 0)
+})
+
+test('nextDelayMs is the idle interval when disconnected or without repositories, and never under one second', async () => {
+  const h = harness({ token: null })
+  await h.watch.refresh()
+  assert.equal(h.watch.nextDelayMs(), 300_000)
+  const due = harness()
+  await due.watch.refresh()
+  due.clock.advance(400_000)
+  assert.equal(due.watch.nextDelayMs(), 1_000)
+})
+
+test('refreshes never overlap: a call made during one waits for it, and a full call then runs once more', async () => {
+  const h = harness({ slowRead: true })
+  const first = h.watch.refresh()
+  const second = h.watch.refresh()
+  const third = h.watch.refresh({ full: true })
+  h.release()
+  await Promise.all([first, second, third])
+  assert.equal(queueReads(h), 2) // the first, then one full run for the waiters
 })
