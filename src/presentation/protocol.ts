@@ -19,32 +19,60 @@ export type TestRow = {
 export type CheckRow = { key: string; name: string; canFix: boolean; fix: FixState }
 /** `position` counts from 1; `estimatedMergeAt` is in epoch milliseconds, and may have passed. */
 export type QueueProgress = { position: number; checks: { passed: number; total: number } | null; estimatedMergeAt: number | null }
-/** Only a queued row has `progress`; `reason` is why Mergify says a row left. */
-export type QueueRow = {
+/** The checks GitHub has for a pull request; skipped and neutral ones count as passed. */
+export type ChecksTally = { passed: number; failed: number; running: number }
+/**
+ * A pull request of one of the user's workspaces. `isFocused` when that workspace is the focused one. `title` is empty,
+ * and `updatedAt` (epoch milliseconds) and `checks` are null, while not known. Only a queued one has `progress`; `reason`
+ * is why Mergify says one left.
+ */
+export type PullRequestRow = {
   key: string
   number: number
+  title: string
   branch: string
   url: string
   projectId: string | null
-  kind: 'requested' | 'queued' | 'left'
+  isFocused: boolean
+  kind: 'draft' | 'ready' | 'requested' | 'queued' | 'left'
+  updatedAt: number | null
+  checks: ChecksTally | null
   progress: QueueProgress | null
   reason: string | null
   tests: TestRow[]
-  checks: CheckRow[]
+  failedChecks: CheckRow[]
 }
-export type ReadyRow = { key: string; number: number; branch: string; url: string }
-/** Empty until the tests have been loaded: they never are without a press. */
-export type TestsSection = { note: string | null; rows: TestRow[] }
+/** A place in the merge queue, whoever's pull request it is. Pull requests that are tested together share a `batch`; those still waiting have none. */
+export type QueuePlace = {
+  key: string
+  number: number
+  title: string
+  url: string
+  author: string
+  isOwn: boolean
+  position: number
+  batch: string | null
+  checks: { passed: number; total: number; failed: number } | null
+  estimatedMergeAt: number | null
+}
+/** A pull request the queue has merged; `at` is in epoch milliseconds. */
+export type MergedRow = { number: number; title: string; url: string; author: string; at: number }
+/** Empty until the tests have been loaded: they never are without being asked for. */
+export type TestsSection = { isLoaded: boolean; note: string | null; rows: TestRow[] }
 /**
- * `defaultBranch` is empty when it is not known. `placeholder` is what to say of a queue that has nothing to show, or is not there; `tests`
- * is null when there is no queue to go with them.
+ * `pullRequests` are the user's own: the focused one first, then those that left, are queued, requested, ready and draft.
+ * `line` is the whole queue in order. `placeholder` is what to say in place of a queue that has not been read or is not
+ * there; an empty `line` without one is an empty queue. `pause` is set while the queue is paused. `merged` holds the latest
+ * few, newest first. `tests` is null when there is no queue to go with them.
  */
 export type RepositoryView = {
   name: string
   defaultBranch: string
-  queue: QueueRow[]
-  ready: ReadyRow[]
-  placeholder: 'loading' | 'nothing' | 'no-queue' | null
+  pullRequests: PullRequestRow[]
+  line: QueuePlace[]
+  pause: { reason: string | null } | null
+  merged: MergedRow[]
+  placeholder: 'loading' | 'no-queue' | null
   tests: TestsSection | null
   unseenDepartures: number
 }
