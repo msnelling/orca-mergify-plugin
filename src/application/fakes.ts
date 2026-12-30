@@ -1,4 +1,19 @@
-import { type Credentials, EMPTY_TRACKING, ok, type TokenImporter, type TokenVerifier, type TrackingState, type TrackingStore } from './ports.ts'
+import {
+  type Clock,
+  type Credentials,
+  EMPTY_TRACKING,
+  type MergeQueue,
+  type Notice,
+  type Notifier,
+  ok,
+  type PullRequestLocator,
+  type TestHealth,
+  type TokenImporter,
+  type TokenVerifier,
+  type TrackingState,
+  type TrackingStore,
+  type Workspaces
+} from './ports.ts'
 
 export type Call = { method: string; args: unknown[] }
 
@@ -50,4 +65,70 @@ export function fakeStore(initial: TrackingState = EMPTY_TRACKING) {
     }
   })
   return Object.assign(port, { current: () => saved })
+}
+
+export function fakeWorkspaces() {
+  const listeners = new Set<() => void>()
+  const port = recorded<Workspaces>({
+    local: async () => [],
+    projects: async () => [],
+    focused: async () => null,
+    open: async () => ok(undefined),
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+  })
+  return Object.assign(port, {
+    fire: () => {
+      for (const listener of listeners) listener()
+    }
+  })
+}
+
+export function fakeLocator() {
+  return recorded<PullRequestLocator>({
+    repository: async () => ok(null),
+    pullRequest: async () => ok(null),
+    forget: () => {}
+  })
+}
+
+export function fakeMergeQueue() {
+  return recorded<MergeQueue>({
+    read: async () => ok({ entries: [], paused: false }),
+    departuresSince: async () => ok([]),
+    queue: async () => ok(undefined),
+    dequeue: async () => ok(undefined)
+  })
+}
+
+export function fakeTestHealth() {
+  return recorded<TestHealth>({
+    backlog: async () => ok({ tests: [], truncated: false }),
+    verdicts: async () => ok([]),
+    failedTests: async () => ok([]),
+    failures: async () => ok([]),
+    quarantine: async () => ok(undefined)
+  })
+}
+
+export function fakeNotifier() {
+  const notices: Notice[] = []
+  const port = recorded<Notifier>({
+    notify: async (notice) => {
+      notices.push(notice)
+    }
+  })
+  return Object.assign(port, { notices })
+}
+
+export function fakeClock(start = 1_700_000_000_000) {
+  let now = start
+  const port = recorded<Clock>({ now: () => now })
+  return Object.assign(port, {
+    advance: (ms: number) => {
+      now += ms
+    }
+  })
 }
