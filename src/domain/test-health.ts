@@ -17,8 +17,8 @@ export function offersFix(v: TestVerdict, context: RowContext): boolean {
 }
 
 /** A failed check is offered a fix only when its failure has no named tests to offer one instead. */
-export function offersCheckFix({ checksFailed, failedTests }: { checksFailed: boolean; failedTests: readonly TestVerdict[] }): boolean {
-  return checksFailed && failedTests.length === 0
+export function offersCheckFix({ checksFailed, failedTests }: { checksFailed: boolean; failedTests: readonly TestVerdict[] | null }): boolean {
+  return checksFailed && failedTests?.length === 0
 }
 
 /** Healthy only if every verdict under the name is: one name can be several tests, one per job. */

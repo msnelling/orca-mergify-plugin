@@ -24,6 +24,7 @@ test('Fix is offered for a failed check only when checks failed and no failed te
   assert.equal(offersCheckFix({ checksFailed: true, failedTests: [] }), true)
   assert.equal(offersCheckFix({ checksFailed: true, failedTests: [v({})] }), false)
   assert.equal(offersCheckFix({ checksFailed: false, failedTests: [] }), false)
+  assert.equal(offersCheckFix({ checksFailed: true, failedTests: null }), false)
 })
 
 test('a test name is healthy only if every verdict under it is, and there is one', () => {

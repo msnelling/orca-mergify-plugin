@@ -1,4 +1,4 @@
-import { BACKLOG_LIMIT, type Notice, type Refusal, type RefusalCode, type Result, type StatusBarModel, type TrackedPullRequest } from '../application/ports.ts'
+import type { Notice, Refusal, RefusalCode, Result, StatusBarModel, TrackedPullRequest } from '../application/ports.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
 import type { RepositoryStatus, WatchState } from '../application/watch-queue.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
@@ -21,7 +21,7 @@ type Offers = {
 
 const REASON_LIMIT = 120
 const TOOLTIP_REFRESH = 'Mergify: press to refresh'
-const TRUNCATED_NOTE = `Showing the first ${BACKLOG_LIMIT} tests.`
+const TRUNCATED_NOTE = 'Not all tests are shown.'
 const KIND_ORDER: Record<QueueStay['kind'], number> = { queued: 0, requested: 1, left: 2 }
 
 const SENTENCES: Record<RefusalCode, string> = {
@@ -175,7 +175,7 @@ function queueRow(row: ShownRow, offers: Offers, now: number): QueueRow {
     projectId,
     kind: standing.kind,
     summary: summaryOf(standing, now),
-    tests: hasLeft(row) ? row.failedTests.map((test) => testRow(ref.repository, test, 'failed-pull-request', offers)) : [],
+    tests: hasLeft(row) ? (row.failedTests ?? []).map((test) => testRow(ref.repository, test, 'failed-pull-request', offers)) : [],
     checks: hasLeft(row) ? checkRows(row, offers) : []
   }
 }

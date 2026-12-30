@@ -41,6 +41,14 @@ test('every shape a state can take survives storage', async () => {
   assert.deepEqual(await createTrackingStore(m.orca).load(), everyShape())
 })
 
+test('a departure whose failed tests are not learnt yet survives storage', async () => {
+  const m = await mountOrca({})
+  const rows = Object.entries(stored409Left.pullRequests).map(([key, row]) => [key, { ...row, failedTests: null }])
+  const pending = { ...stored409Left, pullRequests: Object.fromEntries(rows) }
+  await createTrackingStore(m.orca).update(() => pending)
+  assert.deepEqual(await createTrackingStore(m.orca).load(), pending)
+})
+
 test('nothing stored is the empty state', async () => {
   assert.deepEqual(await createTrackingStore((await mountOrca({})).orca).load(), EMPTY_TRACKING)
 })

@@ -38,6 +38,7 @@ import {
   type TrackingStore,
   type Workspaces
 } from './ports.ts'
+import { isEmptyState } from './test-backlog.ts'
 
 export type RepositoryStatus = 'ok' | 'no-queue' | 'inaccessible' | 'failing'
 /** A repository, how reading it last went (`refusal` is why it failed), and when to read it again. */
@@ -345,20 +346,29 @@ export function createQueueWatch(deps: {
     return { ...row, state, standing: nextStanding(row.standing, { entry, departure, state, now: clock.now() }) }
   }
 
-  async function failedTestNames(repository: RepositoryRef, standing: QueueStanding): Promise<string[]> {
-    if (standing.kind !== 'left' || standing.batchId === null) return []
-    const names = await testHealth.failedTests(repository, standing.batchId)
-    return names.ok ? names.value : []
+  async function lookUpFailedTests(repository: RepositoryRef, batchId: string | null): Promise<Result<TestVerdict[]>> {
+    if (batchId === null) return ok([])
+    const names = await testHealth.failedTests(repository, batchId)
+    if (!names.ok) return names
+    return names.value.length === 0 ? ok([]) : testHealth.verdicts(repository, names.value)
   }
 
-  /** Names are looked up once, on departure; their verdicts on every refresh, as they change. */
-  async function failedTestsOf(row: TrackedPullRequest, justLeft: boolean): Promise<TestVerdict[]> {
-    if (row.standing.kind !== 'left') return []
-    const lastKnown = justLeft ? [] : row.failedTests
-    const names = justLeft ? await failedTestNames(row.ref.repository, row.standing) : lastKnown.map((test) => test.name)
-    if (names.length === 0) return lastKnown
-    const verdicts = await testHealth.verdicts(row.ref.repository, names)
-    return verdicts.ok ? verdicts.value : lastKnown
+  /** Looked up until Mergify answers; from then on only their verdicts are re-read, as those change. */
+  async function failedTestsOf({ ref, standing, failedTests }: TrackedPullRequest, justLeft: boolean, problems: Problems): Promise<TestVerdict[] | null> {
+    if (standing.kind !== 'left') return []
+    const known = justLeft ? null : failedTests
+    if (known === null) {
+      const found = await lookUpFailedTests(ref.repository, standing.batchId)
+      if (found.ok) return found.value
+      const { code } = found.refusal
+      // No later refresh would be told anything else.
+      if (isEmptyState(code) || code === 'repository-inaccessible') return []
+      record(found.refusal, problems)
+      return null
+    }
+    if (known.length === 0) return known
+    const verdicts = await testHealth.verdicts(ref.repository, known.map((test) => test.name))
+    return verdicts.ok ? verdicts.value : known
   }
 
   async function resolveStandings(rows: Rows, readings: Readings, local: LocalWorkspace[], located: RepositoriesByPath, lastSeenAt: TrackingState['lastSeenAt'], problems: Problems): Promise<Resolution> {
@@ -386,7 +396,7 @@ export function createQueueWatch(deps: {
       const transitions = new Map(diffQueue(standingsOf(Object.fromEntries(own)), standingsOf(resolved)).map((transition) => [transition.key, transition]))
       for (const [rowKey, row] of Object.entries(resolved)) {
         const transition = transitions.get(rowKey)
-        resolution.pullRequests[rowKey] = { ...row, failedTests: await failedTestsOf(row, transition?.kind === 'left') }
+        resolution.pullRequests[rowKey] = { ...row, failedTests: await failedTestsOf(row, transition?.kind === 'left', problems) }
         if (transition) resolution.notices.set(rowKey, noticeFor(transition, row))
       }
     }

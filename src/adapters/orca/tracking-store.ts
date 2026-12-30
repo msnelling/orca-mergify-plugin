@@ -103,7 +103,7 @@ const isTrackedPullRequest = shape<TrackedPullRequest>({
   url: isString,
   state: oneOf<PullRequestState>({ open: true, draft: true, merged: true, closed: true }),
   standing: isStanding,
-  failedTests: arrayOf(isVerdict)
+  failedTests: nullable(arrayOf(isVerdict))
 })
 
 type Target<K extends FixTarget['kind']> = Extract<FixTarget, { kind: K }>

@@ -37,7 +37,8 @@ export type TrackedPullRequest = {
   url: string
   state: PullRequestState
   standing: QueueStanding
-  failedTests: TestVerdict[]
+  /** Null while Mergify has not yet answered which tests failed on departure. */
+  failedTests: TestVerdict[] | null
 }
 export type TrackingState = { pullRequests: Record<string, TrackedPullRequest>; lastSeenAt: Record<string, number>; dispatches: FixDispatch[] }
 export const EMPTY_TRACKING: TrackingState = { pullRequests: {}, lastSeenAt: {}, dispatches: [] }

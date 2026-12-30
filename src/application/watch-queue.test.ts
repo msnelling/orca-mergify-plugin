@@ -361,6 +361,23 @@ test('with no batch id, or when Test Engine refuses, the row lists failed checks
   }
 })
 
+test('failed tests Mergify could not be asked for on departure are asked for again, and the refusal is on show', async () => {
+  const answered = { failedTests: ok(['test_login_timeout']), verdicts: ok([flakyLogin]) }
+  for (const [method, code] of [['failedTests', 'rate-limited'], ['verdicts', 'unavailable']] as const) {
+    const h = harness({ tracking: stored409Queued, departures: ok([leave409]), ...answered, [method]: refuse(code) })
+    await h.watch.refresh()
+    assert.equal(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests, null)
+    assert.deepEqual(h.watch.state().problems.map((p) => p.code), [code])
+    h.testHealth.failedTests = async () => answered.failedTests
+    h.testHealth.verdicts = async () => answered.verdicts
+    h.clock.advance(300_000)
+    await h.watch.refresh()
+    assert.deepEqual(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests, [flakyLogin])
+    assert.deepEqual(h.watch.state().problems, [])
+    assert.equal(h.notifier.notices.length, 1)
+  }
+})
+
 test('a left pull request found on start-up is still reported', async () => {
   const h = harness({ tracking: stored409Queued, departures: ok([leave409]) }) // the stored state says queued; Orca was closed
   await h.watch.restore()
@@ -433,11 +450,11 @@ test('a refused lookup keeps it queued', async () => {
 test('verdicts of a left row are re-read on each refresh, keeping the last known ones on failure', async () => {
   const h = harness({ tracking: stored409LeftWithFlakyLogin, verdicts: ok([{ ...flakyLogin, quarantined: true }]) })
   await h.watch.refresh()
-  assert.equal(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests[0]?.quarantined, true)
+  assert.equal(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests?.[0]?.quarantined, true)
   h.testHealth.verdicts = async () => refuse('unavailable')
   h.clock.advance(300_000)
   await h.watch.refresh()
-  assert.equal(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests[0]?.quarantined, true)
+  assert.equal(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests?.[0]?.quarantined, true)
 })
 
 test('a pull request back in the queue no longer lists the tests of its last departure', async () => {

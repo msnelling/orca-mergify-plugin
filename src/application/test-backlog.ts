@@ -16,7 +16,7 @@ export type TestBacklog = {
 type EmptyState = Exclude<TestAvailability, 'available'>
 const EMPTY_STATES: ReadonlySet<RefusalCode> = new Set<EmptyState>(['quarantine-not-in-plan', 'test-engine-not-set-up', 'branch-not-tracked'])
 
-function isEmptyState(code: RefusalCode): code is EmptyState {
+export function isEmptyState(code: RefusalCode): code is EmptyState {
   return EMPTY_STATES.has(code)
 }
 

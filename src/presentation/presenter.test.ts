@@ -104,6 +104,11 @@ test('with no failed tests, a checks-failed row offers Fix per check; any other 
   assert.deepEqual(checks(false).map((c) => c.canFix), [false])
 })
 
+test('a failed row whose tests are not learnt yet lists none, and offers no Fix for its checks', () => {
+  const [left] = shown(state({ rows: [{ ...left409, failedTests: null }] })).queue
+  assert.deepEqual([left.tests, left.checks.map((c) => c.canFix)], [[], [false]])
+})
+
 test('a target with an agent at work shows the workspace instead of the Fix offer', () => {
   const [t] = shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }], dispatches: [dispatchLogin] })).queue[0].tests
   assert.deepEqual([t.key, t.canFix, t.fix], ['test:acme/api:test_login_timeout', false, { workspaceId: 'identity:ws-fix', agentStarted: true }])
@@ -158,7 +163,7 @@ test('a host that does not answer is a note, and what is held stays on show', ()
 
 test('the tests section offers every covered repository and shows the selected backlog', () => {
   const s = shown(state(), view('available', { tests: [flakyLogin, brokenInvoice], truncated: true }))
-  assert.deepEqual([s.tests.repositories, s.tests.selected, s.tests.note], [['acme/api'], 'acme/api', 'Showing the first 200 tests.'])
+  assert.deepEqual([s.tests.repositories, s.tests.selected, s.tests.note], [['acme/api'], 'acme/api', 'Not all tests are shown.'])
   assert.deepEqual(s.tests.rows.map((t) => [t.key, t.verdict, t.canQuarantine, t.canFix]), [
     ['test:acme/api:test_login_timeout', 'flaky · high impact', true, true],
     ['test:acme/api:test_invoice_totals', 'broken', true, true]

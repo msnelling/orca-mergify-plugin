@@ -77,7 +77,7 @@ export function createWorkspaces(orca: OrcaWorkerApi): Workspaces {
         await orca.host.call('workspace.open', { workspaceId })
         return ok(undefined)
       } catch {
-        return refuse('unavailable')
+        return refuse('host-unavailable')
       }
     },
     subscribe: (listener) => {
