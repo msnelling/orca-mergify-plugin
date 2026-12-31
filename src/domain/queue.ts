@@ -32,7 +32,7 @@ export type PullRequestPhase = QueueStay['kind'] | 'open' | 'draft'
 export type QueueReadiness = 'ready' | 'waiting'
 /** `isUnqueued`: whether Mergify lists it as one nobody has asked to queue. */
 export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; isUnqueued: boolean; now: number }
-/** How a pull request stands with the queue; `readiness` is null unless Mergify lists it as one nobody has asked to queue. */
+/** How a pull request stands with the queue. `readiness` is null when it is in the queue or asked for, and when Mergify does not say. */
 export type QueueRow = { state: PullRequestState; standing: QueueStanding; readiness: QueueReadiness | null }
 export type QueueTransition = { key: string; kind: 'merged' | 'cancelled' } | { key: string; kind: 'left'; reason: string | null }
 

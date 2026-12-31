@@ -200,9 +200,8 @@ function latestByNumber(events: DepartureEvent[]): Departures {
   return new Map([...events].sort((a, b) => a.at - b.at).map((event) => [event.number, event]))
 }
 
-function noticeFor(transition: QueueTransition, { ref, branch }: TrackedPullRequest): Notice {
-  const about = { pullRequest: ref, branch }
-  return transition.kind === 'left' ? { kind: 'left', ...about, reason: transition.reason } : { kind: transition.kind, ...about }
+function noticeFor({ key: _, ...transition }: QueueTransition, { ref, branch }: TrackedPullRequest): Notice {
+  return { ...transition, pullRequest: ref, branch }
 }
 
 /** Compares by value, as the store hands out copies; an absent standing equals only another absent one. */
@@ -421,7 +420,7 @@ export function createQueueWatch(deps: {
       for (const [rowKey, row] of followed) {
         resolved[rowKey] = await resolveRow(row, entries.get(row.ref.number) ?? null, departures, readinessOf(row), () => freshState(row))
       }
-      const transitions = new Map(diffQueue(Object.fromEntries(followed), resolved).map((transition) => [transition.key, transition]))
+      const transitions = new Map(diffQueue(rows, resolved).map((transition) => [transition.key, transition]))
       for (const [rowKey, row] of Object.entries(resolved)) {
         const transition = transitions.get(rowKey)
         resolution.pullRequests[rowKey] = { ...row, failedTests: await failedTestsOf(row, transition?.kind === 'left', problems) }

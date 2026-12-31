@@ -85,12 +85,12 @@ export function createQueueActions(deps: {
 
   function dequeue(key: string): Promise<Result<void>> {
     return ask(key, async ({ ref, standing }) => {
-      const result = await mergeQueue.dequeue(ref)
+      const answer = await mergeQueue.dequeue(ref)
       // Mergify cancels a waiting request by itself, as on a push. One it no longer knows of is as good as taken back.
-      const isCancelled = !result.ok && result.refusal.code === 'not-queued' && standing.kind === 'requested'
-      if (!result.ok && !isCancelled) return result
-      await withdrawRequest(key)
-      return ok(undefined)
+      const isCancelled = !answer.ok && answer.refusal.code === 'not-queued' && standing.kind === 'requested'
+      const result = isCancelled ? ok(undefined) : answer
+      if (result.ok) await withdrawRequest(key)
+      return result
     })
   }
 
