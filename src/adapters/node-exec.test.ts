@@ -71,10 +71,13 @@ test('rejects, carrying no output, when the output outgrows the buffer', async (
   )
 })
 
-/** The fixed error and nothing else: no `code`, `path` or argument, not even as a hidden property. */
+/** What Node adds to an error of a child process. */
+const TELLTALE = ['code', 'errno', 'syscall', 'path', 'spawnargs', 'cmd', 'killed', 'signal', 'stdout', 'stderr', 'cause']
+
+/** The fixed error and nothing of the call, not even as a hidden property. Bun adds where in the source it was made. */
 const isSanitised = (error: unknown) => {
   assert.equal(exposed(error), JSON.stringify({ message: FAILED }))
-  assert.deepEqual(Object.getOwnPropertyNames(error).sort(), ['message', 'stack'])
+  assert.deepEqual(Object.getOwnPropertyNames(error).filter((name) => TELLTALE.includes(name)), [])
   assert.ok(!(error as Error).stack?.includes('mut_test_0000'))
   return true
 }

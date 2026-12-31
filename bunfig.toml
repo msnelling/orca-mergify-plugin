@@ -1,0 +1,7 @@
+[lint]
+# Copies of released packages, which are never edited here.
+ignorePatterns = ["src/vendor/"]
+maxWarnings = 0
+
+[test]
+preload = ["./test-preload.ts"]
