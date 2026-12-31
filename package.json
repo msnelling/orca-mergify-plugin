@@ -2,8 +2,8 @@
   "name": "orca-mergify-plugin",
   "private": true,
   "scripts": {
-    "typecheck": "tsc -p .",
-    "lint": "biome lint --error-on-warnings .",
+    "typecheck": "bun run --bun tsc -p .",
+    "lint": "bun run --bun biome lint --error-on-warnings .",
     "test": "orca plugin test ."
   },
   "devDependencies": {

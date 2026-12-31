@@ -24,13 +24,16 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 
 ## Commands
 
-- **Tooling:** Bun, never npm or npx. Run `bun install` once first; the dependencies are for
-  development only.
+- **Tooling:** Bun for everything, never npm, npx or Node. In a fresh checkout or worktree run
+  `bun install` and `orca plugin types .` (writes Orca's types to `.orca/`, which git ignores) before
+  anything else.
+- **Scripts:** `bun run` alone starts a tool under Node when its first line asks for it, so start
+  tools with `bun run --bun <tool>` in `package.json`.
 - **Type-check:** `bun run typecheck` (Orca's transpile never type-checks). `orca plugin validate .`
   checks the manifest the way Orca will load it.
 - **Tests:** `bun run test` runs every `*.test.ts(x)` under the folder; there is no narrower scope,
   so run them all for any change. It calls `orca plugin test`, not Bun's own runner, because only
-  Orca supplies `orca/testing`. `orca plugin check .` renders nothing
+  Orca supplies `orca/testing`; Orca runs them on Node, the one exception to Bun. `orca plugin check .` renders nothing
   here, as it covers panels made of Orca's components only: the panel's screens are pure functions
   in `src/presentation/panel/view.ts`, tested on the markup they return.
 - **Lint:** `bun run lint` (Biome; warnings fail). Fix a finding in the code rather than suppressing
@@ -39,10 +42,28 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
   npm. Never edit them; replace them with a newer release.
 - **Pre-commit hook:** none.
 
+## Live plugin
+
+- **Hot reload:** with `orca plugin dev watch .` running, every edit in that folder loads into the
+  user's Orca. Make changes in a separate `git worktree` and bring them over once the checks pass.
+- **Look at it:** `orca plugin dev request . state.get --json` prints what the panel is sent (and marks
+  departures as seen); `orca plugin shot local.mergify --width 380 --out <file>.png --json` takes a
+  picture. For states that are not live, render `view()` with `src/presentation/fixtures.ts`.
+- **Never press or request** Queue, Leave, Cancel request, Quarantine or Fix: they act on real pull
+  requests.
+
+## Public repository
+
+- No real token, person, email, repository name or home path in code, fixtures, docs or commits.
+  Use `acme/api`, `acme/web`, `octo-dev`, `mona`, `hubot` and `mut_test_0000`.
+- The Mergify token goes only to `api.mergify.com`: never to the panel, logs, storage, errors or
+  an agent's brief.
+
 ## Workflow
 
 - **Commit messages:** Conventional Commits.
-- **Branching:** the base branch is `main`; work happens on feature branches.
+- **Branching:** the base branch is `main`; work happens on feature branches. `main` is protected:
+  changes go in by pull request, squash-merged, with every review thread resolved.
 - **Plans and specs:** `docs/plans`. `/x:shipit` archives a shipped branch's plans to
   `docs/plans/archive`; they stay put while the branch is open.
 - **PR labels:** choose from the repository's own label list (`gh label list`) the labels that
