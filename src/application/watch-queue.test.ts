@@ -205,7 +205,7 @@ test('the queue of a repository with a requested or queued row is read even when
   for (const tracking of [stored409Requested, stored409Queued]) {
     const h = harness({ tracking, workspaces: [], projects: [], read: ok(readingOf({ ...entry412, number: 409 })) })
     await h.watch.refresh()
-    assert.deepEqual(h.mergeQueue.calls.filter((c) => c.method === 'read').map((c) => c.args), [[repo]])
+    assert.deepEqual(h.mergeQueue.calls.filter((c) => c.method === 'read').map((c) => c.args), [[repo, 'main']])
     assert.deepEqual(h.watch.state().repositories.map((r) => [r.ref, r.status]), [[repo, 'ok']])
     assert.equal(standingOf(h, 'acme/api#409')?.kind, 'queued')
   }
@@ -1457,6 +1457,60 @@ test('a row takes the facts of the latest lookup, and keeps those it has while g
   h.locator.pullRequest = async () => refuse('unavailable')
   await h.watch.refresh()
   assert.deepEqual(factsOf(), facts)
+})
+
+const branchesRead = (h: Harness) => h.mergeQueue.calls.filter(({ method }) => method === 'read').map(({ args }) => args[1])
+/** #418 is to merge into `release`; the queue of each branch answers with these. */
+function twoQueues(queues: Record<string, Result<QueueReading>>, over: Parameters<typeof harness>[0] = {}) {
+  const h = harness({ workspaces: [ws418], pullRequests: { 'chore/bump-deps': { ...openPullRequest(418, 'chore/bump-deps'), base: 'release' } }, ...over })
+  h.mergeQueue.read = async (_, branch) => queues[branch ?? ''] ?? ok(readingOf())
+  return h
+}
+const entry418 = { ...entry412, number: 418 }
+
+test('a pull request is looked for in the queue of the branch it is to merge into, and the queue on show is that of the default branch', async () => {
+  const h = twoQueues({ main: ok(readingOf(entry412)), release: ok(readingOf(entry418)) })
+  await h.watch.refresh()
+  assert.deepEqual(standingOf(h, 'acme/api#418'), { kind: 'queued', entry: entry418 })
+  assert.deepEqual(queueOf(h), readingOf(entry412))
+})
+
+test('a pull request that was taken to have left is back once the queue of its branch lists it', async () => {
+  const h = twoQueues({ release: ok(readingOf(entry418)) })
+  await h.watch.refresh()
+  await setStanding(h, 'acme/api#418', { kind: 'left', at: h.clock.now(), checksFailed: false, reason: null, batchId: null, failedChecks: [], seen: true })
+  h.clock.advance(300_000)
+  await h.watch.refresh()
+  assert.equal(standingOf(h, 'acme/api#418')?.kind, 'queued')
+})
+
+test('while the queue of its branch cannot be read, a queued pull request keeps its standing', async () => {
+  const queues: Record<string, Result<QueueReading>> = { release: ok(readingOf(entry418)) }
+  const h = twoQueues(queues)
+  await h.watch.refresh()
+  queues.release = refuse('unavailable')
+  h.clock.advance(30_000)
+  await h.watch.refresh()
+  assert.deepEqual([standingOf(h, 'acme/api#418')?.kind, h.watch.state().repositories[0]?.status, h.notifier.notices], ['queued', 'failing', []])
+})
+
+test('the queue of each branch is read once, and none for a pull request that is closed', async () => {
+  const release = (number: number, branch: string) => ({ ...openPullRequest(number, branch), base: 'release' })
+  const h = twoQueues({}, {
+    workspaces: [ws409, ws412, ws418],
+    pullRequests: { 'chore/bump-deps': release(418, 'chore/bump-deps'), 'fix/cache-eviction': release(412, 'fix/cache-eviction'), 'fix/login-timeout': { ...openPullRequest(409, 'fix/login-timeout'), state: 'closed', base: 'old-release' } }
+  })
+  await h.watch.refresh()
+  assert.deepEqual(branchesRead(h), ['main', 'release'])
+})
+
+test('with the default branch unknown the branches of the pull requests are read, and with none of those Mergify chooses the queue', async () => {
+  for (const [workspaces, expected] of [[[ws418], ['release']], [[], [null]]] as const) {
+    const h = twoQueues({}, { workspaces: [...workspaces] })
+    h.locator.repository = async () => ok({ repository: repo, defaultBranch: '' })
+    await h.watch.refresh()
+    assert.deepEqual(branchesRead(h), expected)
+  }
 })
 
 const listing = (readiness: [number, 'ready' | 'waiting'][]) => async () => ok(new Map(readiness))
