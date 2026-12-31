@@ -1,0 +1,51 @@
+name: Commit lint
+
+# Checks that a pull request's title and each of its commits is a Conventional Commit, by the rules in
+# package.json that the commit hook applies. The title becomes the commit on main, and release-please works
+# out the next version and the changelog from those commits.
+#
+# Advisory, never a required check: the release pull request starts no workflows, so a required check would
+# never report on it and would block every release.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: commitlint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  commitlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the pull request with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      # The prepare script needs Orca and pre-commit, which are not here.
+      - name: Install commitlint
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      # The title is passed as a variable, so that nothing in it is run.
+      - name: Lint the title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: printf '%s\n' "$PR_TITLE" | bunx commitlint
+
+      - name: Lint the commits
+        if: ${{ !cancelled() }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bunx commitlint --from "$BASE_SHA" --to "$HEAD_SHA"
