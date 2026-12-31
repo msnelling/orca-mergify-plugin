@@ -1,0 +1,28 @@
+name: Release
+
+# Keeps one pull request open that raises the version in orca-plugin.json and writes CHANGELOG.md from the
+# commits merged since the last release. Merging that pull request is the release: this then tags the merge
+# vX.Y.Z, which is what Orca's plugin directory lists. How a release is cut is in release-please-config.json.
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# One at a time, and none cut short: a run may be half way through tagging.
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the release branch, the tag and the GitHub release
+      pull-requests: write # the release pull request
+      issues: write # its labels
+    steps:
+      - name: Open or update the release pull request, or tag a merged one
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4

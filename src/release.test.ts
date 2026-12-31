@@ -10,3 +10,11 @@ test('the manifest is written as release-please rewrites it, so that a release c
   const text = read('orca-plugin.json')
   assert.equal(text, `${JSON.stringify(JSON.parse(text), undefined, 2)}\n`)
 })
+
+test('release-please counts from the version the manifest states', () => {
+  assert.deepEqual(JSON.parse(read('.release-please-manifest.json')), { '.': JSON.parse(read('orca-plugin.json')).version })
+})
+
+test('release-please raises the version where the manifest states it', () => {
+  assert.deepEqual(JSON.parse(read('release-please-config.json')).packages['.']['extra-files'], [{ type: 'json', path: 'orca-plugin.json', jsonpath: '$.version' }])
+})
