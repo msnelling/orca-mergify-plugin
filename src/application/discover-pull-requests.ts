@@ -22,8 +22,8 @@ export type Discovery = {
 }
 type Report = (refusal: Refusal) => void
 export type PullRequestDiscovery = {
-  /** Refused when Orca did not list the workspaces and projects to look in; `report` hears of each lookup that was refused. A full one forgets the lookups before. */
-  discover(known: Known, options: { full: boolean; report: Report }): Promise<Result<Discovery>>
+  /** Refused when Orca did not list the workspaces and projects to look in; `report` hears of each lookup that was refused. */
+  discover(known: Known, report: Report): Promise<Result<Discovery>>
 }
 
 /** Null is a path that is not a GitHub repository; undefined, one whose lookup was refused. */
@@ -172,9 +172,8 @@ export function createPullRequestDiscovery({ locator, workspaces, shown: reposit
   }
 
   return {
-    discover: async (known, { full, report }) => {
+    discover: async (known, report) => {
       const { tracked } = known
-      if (full) locator.forget()
       const listed = await workspaces.local()
       if (!listed.ok) return listed
       const listedProjects = await workspaces.projects()

@@ -23,7 +23,7 @@ function make({ workspaces: local = [], mine = ok([patch423]), theirs, shown }: 
   const discovery = createPullRequestDiscovery({ locator, workspaces, shown: () => shown ?? null, includesOthers: async () => theirs !== undefined })
   const refusals: Refusal[] = []
   async function discover(tracked: Rows = {}, others: Rows = {}): Promise<Discovery> {
-    const found = await discovery.discover({ tracked, others }, { full: false, report: (refusal) => refusals.push(refusal) })
+    const found = await discovery.discover({ tracked, others }, (refusal) => refusals.push(refusal))
     assert.ok(found.ok)
     return found.value
   }

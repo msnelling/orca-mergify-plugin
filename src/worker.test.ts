@@ -43,6 +43,8 @@ type Boot = {
   /** The pull requests the queue has merged, by its event log. */
   merged?: number[]
   journalAnswers?: number
+  /** What the command line tools answer, in place of the below. */
+  exec?: ExecScript
   /** Mergify never answers. */
   hangFetch?: boolean
   statusAnswers?: number
@@ -121,7 +123,7 @@ async function boot(over: Boot = {}) {
   const { secrets = { 'mergify.token': TOKEN }, storage, settings, results, focused = 'identity:ws-418' } = over
   const clock = manualClock()
   const fetch = over.hangFetch ? hangingFetch() : fakeFetch(routes(over))
-  const exec = fakeExec(commandLine)
+  const exec = fakeExec(over.exec ?? commandLine)
   const host = mockHost({
     secrets,
     storage,
@@ -544,6 +546,19 @@ test('a repository that could not be looked up when it was focused is looked up 
   assert.equal(lastConnected(b).repository, 'unknown')
   b.host.respond('workspace.readContext', contextOf('identity:ws-418'))
   b.clock.scheduled.at(-1)?.run()
+  await b.settle()
+  assert.equal(lastShown(b).name, 'acme/api')
+  await b.worker.deactivate()
+})
+
+test('one press of Refresh is enough to show a checkout that has been given a remote on GitHub since', async () => {
+  let hasRemote = false
+  const exec: ExecScript = (file, args, options) => (args[0] === 'repo' && !hasRemote ? { exitCode: 1, stdout: '', stderr: 'no git remotes found' } : commandLine(file, args, options))
+  const b = await boot({ exec })
+  await b.settle()
+  assert.equal(lastConnected(b).repository, 'none')
+  hasRemote = true
+  await b.worker.request('state.refresh')
   await b.settle()
   assert.equal(lastShown(b).name, 'acme/api')
   await b.worker.deactivate()

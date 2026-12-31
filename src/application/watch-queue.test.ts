@@ -245,14 +245,6 @@ test('a refused lookup on an unchanged branch keeps the row', async () => {
   }
 })
 
-test('a full refresh forgets the locator cache; a plain one does not', async () => {
-  const h = harness()
-  await h.watch.refresh()
-  assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 0)
-  await h.watch.refresh({ full: true })
-  assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 1)
-})
-
 test('subscribers hear each completed refresh and the tracking is saved', async () => {
   const h = harness()
   const heard: number[] = []
@@ -534,7 +526,6 @@ test('dismiss removes a left row and refreshes, which finds the pull request aga
     assert.deepEqual(await h.watch.dismiss('acme/api#409'), ok(undefined))
     assert.equal(published[0], false)
     assert.equal(standingOf(h, 'acme/api#412')?.kind, 'queued')
-    assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 0)
     assert.deepEqual(h.watch.state().tracking, h.store.current())
     const row = h.store.current().pullRequests['acme/api#409']
     rows.push(row && [row.standing, row.failedTests])
@@ -1271,13 +1262,12 @@ function twoRepositories(over: Parameters<typeof harness>[0] = {}) {
   return h
 }
 
-test('a named repository is read now though it is not due, and the lookup cache is kept', async () => {
+test('a named repository is read now though it is not due', async () => {
   const h = harness()
   await h.watch.refresh()
   h.clock.advance(10_000)
   await h.watch.refresh({ repository: repo })
   assert.equal(queueReads(h), 2)
-  assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 0)
 })
 
 test('naming a repository that is backing off does not read it', async () => {
@@ -1346,7 +1336,6 @@ test('a repository named by a run that failed is read by the next plain one, onc
   assert.equal(queueReads(h), 2)
   await h.watch.refresh()
   assert.deepEqual(reposRead(h).slice(2), [web])
-  assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 0)
   await h.watch.refresh()
   assert.equal(queueReads(h), 3)
 })

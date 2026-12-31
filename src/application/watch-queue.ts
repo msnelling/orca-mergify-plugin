@@ -62,7 +62,7 @@ export type QueueWatch = {
   restore(): Promise<void>
   /**
    * Never overlaps itself. A plain refresh reads only the repositories that are due, and `repository`
-   * unless it is backing off; a full one reads them all and forgets the lookups. After a failed run
+   * unless it is backing off; a full one reads them all. After a failed run
    * the next one still reads the repositories named for it.
    */
   refresh(options?: { full?: boolean; repository?: RepositoryRef }): Promise<void>
@@ -459,7 +459,7 @@ export function createQueueWatch(deps: {
     const loaded = await store.load()
     const held = watched.token === token ? watched : { repositories: new Map() as Repositories, others: null }
     const problems: Problems = new Map()
-    const discovered = await discovery.discover({ tracked: loaded.pullRequests, others: held.others?.rows ?? {} }, { full, report: (refusal) => record(refusal, problems) })
+    const discovered = await discovery.discover({ tracked: loaded.pullRequests, others: held.others?.rows ?? {} }, (refusal) => record(refusal, problems))
     if (!discovered.ok) return discovered
     const { rows, others, repositories: located, listedWorkspaces, freshState } = discovered.value
     const covered = coveredRepositories(located, rows)

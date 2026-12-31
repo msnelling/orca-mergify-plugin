@@ -130,6 +130,8 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
 
   function refresh(options?: Parameters<QueueWatch['refresh']>[0]): Promise<void> {
     return thenReschedule(async () => {
+      // Before anything is looked up again: what is on show and the watch share the answers of gh.
+      if (options?.full) cli.forget()
       // First, as what is on show decides what the watch looks up. It may have been refused before.
       await current.follow()
       try {
