@@ -30,11 +30,14 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
   Orca's types to `.orca/` (ignored by git).
 - **Type-check:** `bun check` (Orca's transpile never type-checks). `orca plugin validate .`
   checks the manifest the way Orca will load it.
-- **Tests:** `bun run test` runs every `*.test.ts(x)` under the folder; there is no narrower scope,
-  so run them all for any change. It calls `orca plugin test`, not Bun's own runner, because only
-  Orca supplies `orca/testing`; Orca runs them on Node, the one exception to Bun.
-  `orca plugin check .` renders nothing here, as it covers panels made of Orca's components only: the
-  panel's screens are pure functions in `src/presentation/panel/view.ts`, tested on the markup they return.
+- **Tests:** `bun test` runs them all, `bun test src/domain` those of a folder or file. Before a pull
+  request also run `orca plugin test .`: it runs them on Node and loads the sources as Orca does, with
+  its checks on imports, which `bun test` skips.
+- **`orca/testing`:** `test-preload.ts` finds it inside the installed Orca app. If an Orca update moves
+  it, `bun test` says so; correct the path there.
+- **Panel:** `orca plugin check .` renders nothing here, as it covers panels made of Orca's components
+  only. The panel's screens are pure functions in `src/presentation/panel/view.ts`, tested on the
+  markup they return.
 - **Lint:** `bun lint` (set up in `bunfig.toml`; warnings fail). Fix a finding in the code
   rather than suppressing it.
 - **Vendored code:** `src/vendor` holds copies of released packages, as a panel cannot import from

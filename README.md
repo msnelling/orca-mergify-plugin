@@ -73,7 +73,8 @@ bun install
 orca plugin types .        # writes the Orca typings the type-check needs to .orca/types/
 bun check
 bun lint
-bun run test
+bun test
+orca plugin test .        # the same tests as Orca itself runs them; once before a pull request
 orca plugin validate .
 orca plugin dev watch .    # loads this folder into Orca and prints its logs and reloads; Ctrl-C unloads it
 ```

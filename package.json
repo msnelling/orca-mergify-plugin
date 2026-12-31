@@ -1,9 +1,6 @@
 {
   "name": "orca-mergify-plugin",
   "private": true,
-  "scripts": {
-    "test": "orca plugin test ."
-  },
   "devDependencies": {
     "@types/node": "^26.6.12"
   }
