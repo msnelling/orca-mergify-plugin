@@ -78,6 +78,9 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
   `duplicate`, `invalid`, `wontfix`, `question`, `good first issue` or `help wanted`.
 - **Draft CI:** the only workflow is Claude's review, `.github/workflows/claude-code-review.yml`. It is
   advisory and runs on drafts too, on each push. Its rules are in `.claude/agents/code-reviewer.md`.
+- **Dependency updates:** Renovate (`renovate.json5`) opens them on Mondays, security fixes at once, and
+  never merges. Before merging one, check out its branch, install, and run
+  `pre-commit run --all-files` and `orca plugin test .`.
 - **Production telemetry:** none.
 
 ## Review feedback
