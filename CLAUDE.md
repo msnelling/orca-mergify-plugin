@@ -63,7 +63,8 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 ## Public repository
 
 - No real token, person, email, repository name or home path in code, fixtures, docs or commits.
-  Use `acme/api`, `acme/web`, `octo-dev`, `mona`, `hubot` and `mut_test_0000`.
+  Use `acme/api`, `acme/web`, `octo-dev`, `mona`, `hubot` and `mut_test_0000`. The exceptions are the
+  copyright line in `LICENSE` and this repository's own address.
 - The Mergify token goes only to `api.mergify.com`: never to the panel, logs, storage, errors or
   an agent's brief.
 
