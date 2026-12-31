@@ -1,4 +1,3 @@
-/// <reference lib="es2023.array" />
 /** What a test is called, the file it is in, and what stands between the two, as far as its name tells. */
 type TestName = { short: string; file: string | null; group: string | null }
 
@@ -27,7 +26,7 @@ export function readTestName(name: string): TestName {
   const steps = splitOutside(name, STEP)
   const parts = (steps.length > 1 ? steps : splitOutside(name, SCOPE)).map((part) => part.trim()).filter((part) => part !== '')
   const short = parts.pop() ?? name
-  const fileAt = parts.findLastIndex((part) => FILE.test(part))
+  const fileAt = parts.findIndex((part) => FILE.test(part))
   const group = parts.slice(fileAt + 1).join(STEP)
   return { short, file: parts[fileAt]?.split('/').at(-1) ?? null, group: group === '' ? null : group }
 }
