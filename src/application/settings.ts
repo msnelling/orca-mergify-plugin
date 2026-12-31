@@ -2,6 +2,7 @@
 
 export const BROWSERS = ['system browser', 'orca browser'] as const
 export const AGENTS = ['claude', 'codex', 'gemini', 'opencode', 'cursor', 'copilot'] as const
+export const FIX_PULL_REQUESTS = ['ready for review', 'draft'] as const
 /** How often to poll, in seconds: while a pull request is queued, and otherwise. */
 export const POLLS = {
   activePollSeconds: { fallback: 30, minimum: 10, maximum: 600 },
@@ -11,6 +12,7 @@ export const POLLS = {
 export type PluginSettings = {
   openPullRequestsIn: (typeof BROWSERS)[number]
   fixAgent: (typeof AGENTS)[number]
+  fixPullRequestsAs: (typeof FIX_PULL_REQUESTS)[number]
   activePollSeconds: number
   idlePollSeconds: number
 }
@@ -29,6 +31,7 @@ export function settingsFrom(stored: Record<string, unknown>): PluginSettings {
   return {
     openPullRequestsIn: choice(stored.openPullRequestsIn, BROWSERS),
     fixAgent: choice(stored.fixAgent, AGENTS),
+    fixPullRequestsAs: choice(stored.fixPullRequestsAs, FIX_PULL_REQUESTS),
     activePollSeconds: seconds(stored.activePollSeconds, POLLS.activePollSeconds),
     idlePollSeconds: seconds(stored.idlePollSeconds, POLLS.idlePollSeconds)
   }

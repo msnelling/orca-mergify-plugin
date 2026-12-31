@@ -347,7 +347,8 @@ const chosen = (markup: string) => [...markup.matchAll(/<option value="([^"]*)" 
 
 test('the settings show what is set, each with a label, and the account to disconnect', () => {
   const { markup, text, labels } = settingsWith({})
-  assert.deepEqual(chosen(markup), [['system browser', 'Your default browser'], ['claude', 'Claude'], ['30', '30 seconds'], ['300', '5 minutes']])
+  assert.deepEqual(chosen(markup), [['system browser', 'Your default browser'], ['claude', 'Claude'], ['ready for review', 'Ready for review'], ['30', '30 seconds'], ['300', '5 minutes']])
+  assert.deepEqual(chosen(settingsWith({ fixPullRequestsAs: 'draft' }).markup)[2], ['draft', 'Draft'])
   for (const [, id] of markup.matchAll(/<select id="([^"]*)"/g)) assert.ok(markup.includes(`<label for="${id}">`))
   assert.deepEqual(labels, ['Back', 'Disconnect'])
   assert.equal(count(text, 'Signed in as octo-dev'), 1)
@@ -356,12 +357,12 @@ test('the settings show what is set, each with a label, and the account to disco
 test("choosing Orca's browser says what it needs; an interval set elsewhere is still offered", () => {
   assert.ok(!settingsWith({}).text.includes('signed in to GitHub'))
   assert.ok(settingsWith({ openPullRequestsIn: 'orca browser' }).text.includes("signed in to GitHub in Orca's browser"))
-  assert.deepEqual(chosen(settingsWith({ activePollSeconds: 45, idlePollSeconds: 3600 }).markup).slice(2), [['45', '45 seconds'], ['3600', '1 hour']])
+  assert.deepEqual(chosen(settingsWith({ activePollSeconds: 45, idlePollSeconds: 3600 }).markup).slice(3), [['45', '45 seconds'], ['3600', '1 hour']])
 })
 
 test('a refused setting says so beside it', () => {
   const { markup } = settingsWith({}, { refusal: { subject: 'setting fixAgent', message: 'Orca did not answer.' } })
-  assert.match(markup, /name="fixAgent"[\s\S]*role="alert">Orca did not answer\.<\/p><\/div>\s*<div class="setting"><label for="setting-activePollSeconds"/)
+  assert.match(markup, /name="fixAgent"[\s\S]*role="alert">Orca did not answer\.<\/p><\/div>\s*<div class="setting"><label for="setting-fixPullRequestsAs"/)
 })
 
 test('the pull request that has a card is not told again in the line', () => {
