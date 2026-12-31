@@ -5,7 +5,8 @@ export type FailureSample = { exceptionType: string; message: string; count: num
 export type TestAvailability = 'available' | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked'
 export type RowContext = 'failed-pull-request' | 'backlog'
 
-const HEALTH_RANK: Record<Health, number> = { healthy: 0, dormant: 1, flaky: 2, broken: 3 }
+/** The worse, the higher. */
+export const HEALTH_RANK: Record<Health, number> = { healthy: 0, dormant: 1, flaky: 2, broken: 3 }
 const IMPACT_RANK: Record<Impact, number> = { low: 1, medium: 2, high: 3 }
 
 export function offersQuarantine(v: TestVerdict): boolean {
@@ -41,7 +42,7 @@ export function quarantineReason(fixBranch: string | null): string {
   return fixBranch === null ? `${origin}.` : `${origin}; a fix is in progress on ${fixBranch}.`
 }
 
-function isFailing(health: Health): boolean {
+export function isFailing(health: Health): boolean {
   return health === 'flaky' || health === 'broken'
 }
 
@@ -54,6 +55,6 @@ function combine(a: TestVerdict, b: TestVerdict): TestVerdict {
   }
 }
 
-function impactRank(impact: Impact | null): number {
+export function impactRank(impact: Impact | null): number {
   return impact === null ? 0 : IMPACT_RANK[impact]
 }
