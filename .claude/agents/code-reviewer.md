@@ -16,8 +16,8 @@ that describe it. Take the change from whoever asked for the review; without one
 
 ## What to look for, in this order
 
-1. **Security.** The Mergify token goes only to `api.mergify.com`. Nothing personal and no real name, repository
-   or path is in a file, as the repository is public. What the panel shows from outside is escaped.
+1. **Security.** The Mergify token goes only to `api.mergify.com`. What a file may name
+   or reveal follows the "Public repository" section of `CLAUDE.md`. What the panel shows from outside is escaped.
 2. **Architecture.** Dependencies point inwards, and the domain is free of Orca and Mergify types. The cause is
    fixed, not the symptom.
 3. **Correctness.** Edge cases, races between polling and a press, failures that are swallowed or shown wrongly.

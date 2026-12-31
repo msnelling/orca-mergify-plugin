@@ -58,7 +58,7 @@ The panel and the status bar follow the focused workspace and show its GitHub re
 - **The merge queue** is shown whole. Pull requests that are tested together stand under a heading that says
   what their batch is doing, with the groups it is split into while Mergify looks for the one that failed.
 - **Your other pull requests** and what merged last come next.
-- **Flaky tests** have a tab of their own.
+- The **Flaky tests** tab lists the flaky and broken ones.
 - **Other repositories** with something in their queue are at the bottom.
 
 Press a pull request's name to open it. With no repository in focus, the panel shows the queue and your pull
@@ -92,8 +92,7 @@ src/application     use cases, written against ports
 src/adapters        the Mergify API and the local CLIs
 src/adapters/orca   the Orca host
 src/presentation    presenter, and the panel's page in panel/
-src/vendor          copies of released packages: idiomorph 0.9.0 (0BSD), the Geist font 1.10.0
-                    (OFL) and the licence of Lucide 1.97.0 (ISC), whose icons are in panel/icons.ts
+src/vendor          copies of released packages
 src/worker.ts       composition root
 ```
 
@@ -118,6 +117,13 @@ orca plugin dev watch .    # loads this folder into Orca and prints its logs and
 
 ## Licence
 
-[MIT](LICENSE), apart from the packages in `src/vendor`, which keep the licences beside them, and the icon. That
-is the letter from Mergify's own, without its disc, used to show what the plugin works with: it is Mergify's
-trademark, and the plugin is not made or endorsed by them.
+[MIT](LICENSE), except for these, which keep their own licences:
+
+- idiomorph 0.9.0 (0BSD), in `src/vendor/idiomorph`.
+- The Geist font 1.10.0 (OFL), in `src/vendor/geist`.
+- The Lucide icons 1.97.0 (ISC). Their shapes are in `src/presentation/panel/icons.ts` and their licence is in
+  `src/vendor/lucide`.
+
+The MIT licence does not cover the plugin's icon either. It is the letter from Mergify's own, without its disc,
+used to show what the plugin works with. It is Mergify's trademark, and the plugin is not made or endorsed by
+them.
