@@ -1,12 +1,14 @@
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
 import type { ChecksTally, DepartureEvent, PullRequestRef, PullRequestState, QueueMerge, QueuePause, FormingBatch, QueueBatch, QueuePlace, QueueReadiness, QueueStanding, RepositoryRef } from '../domain/queue.ts'
-import type { FailureSample, TestVerdict } from '../domain/test-health.ts'
+import type { TestFacts } from '../domain/test-facts.ts'
+import type { FailureSample, Health, TestVerdict } from '../domain/test-health.ts'
+import type { Quarantine, TestReading } from '../domain/tracked-test.ts'
 
 export type RefusalCode =
   | 'not-connected' | 'credential-rejected' | 'secrets-unavailable' | 'invalid-token' | 'cli-missing' | 'cli-not-logged-in'
   | 'repository-inaccessible' | 'no-merge-queue' | 'already-queued' | 'queue-requested' | 'leaving-queue' | 'not-queueable'
   | 'not-queued' | 'draft-pull-request' | 'pull-request-not-found' | 'command-restricted' | 'write-role-required' | 'configuration-invalid'
-  | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked' | 'already-quarantined' | 'ambiguous-test-name'
+  | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked' | 'already-quarantined' | 'not-quarantined' | 'ambiguous-test-name'
   | 'rate-limited' | 'unavailable' | 'unexpected-response' | 'no-pull-request' | 'no-workspace' | 'no-project'
   | 'no-default-branch' | 'duplicate-dispatch' | 'setup-failed' | 'brief-too-long' | 'host-unavailable' | 'unknown'
 /** `program` is the command line tool that refused, when one did. */
@@ -70,6 +72,15 @@ export interface MergeQueue {
 /** The most rows `TestHealth.backlog` reads, one per test, pipeline and job; past it the backlog is truncated. */
 export const BACKLOG_LIMIT = 200
 export interface TestHealth {
+  /** At most `BACKLOG_LIMIT` rows of the default branch; of a name, only those of that exact one. */
+  tests(repository: RepositoryRef, which: { healths: readonly Health[] } | { name: string }): Promise<Result<{ readings: TestReading[]; truncated: boolean }>>
+  /** Those of every branch, at most `BACKLOG_LIMIT`. */
+  quarantines(repository: RepositoryRef): Promise<Result<{ quarantines: Quarantine[]; truncated: boolean }>>
+  healthyCount(repository: RepositoryRef): Promise<Result<number>>
+  /** Refused only when nothing at all could be read. */
+  facts(repository: RepositoryRef, testId: string): Promise<Result<TestFacts>>
+  /** One that is already gone counts as lifted. */
+  lift(repository: RepositoryRef, quarantineId: string): Promise<Result<void>>
   backlog(repository: RepositoryRef): Promise<Result<{ tests: TestVerdict[]; truncated: boolean }>>
   /** One verdict per test id. */
   verdicts(repository: RepositoryRef, testNames: readonly string[]): Promise<Result<TestVerdict[]>>

@@ -598,6 +598,104 @@ test('a 404 with no error_code means Test Engine is not set up, on every Test En
     assert.deepEqual(answer, refuse('test-engine-not-set-up', 'Not found'))
 })
 
+const TEST = '/ci/acme/repositories/api/tests/t-1'
+const HEALTHY = '/ci/acme/repositories/api/tests/stats/healthy_tests'
+const placed = { pipeline_name: 'CI', job_name: 'unit', health_status_started_at: null }
+const wireQuarantine = {
+  id: 'q-1', test_id: 't-1', test_name: 'test_login_timeout', state: 'quarantined', health_status: null, source: 'auto', reason: 'Flaky',
+  created_at: '2026-12-20T00:00:00Z', unquarantine_when_healthy: true, branch_name: 'main', pipeline_name: null, job_name: null
+}
+const wireProfile = {
+  failure_ratio: 0.006, success_ratio: 0.994, last_failure_at: '2026-12-31T02:25:46Z', last_success_at: null, test_filepath: 'tests/audit.spec.ts',
+  test_function_name: 'opens the details', test_framework: 'playwright', test_framework_version: '1.66.1', test_programming_language: 'nodejs'
+}
+const wireChange = { at: '2026-12-31T02:25:46Z', health_status: 'flaky', exception_type: 'Error', pull_request: { id: 1, number: 580, title: 'Regenerate the release notes', user: { login: 'mona' } } }
+const wireFailure = { id: 'f-1', exception_type: 'TimeoutError', exception_message: 'login took 31s', failure_count: 14, last_failure_at: '2026-12-31T02:25:46Z' }
+const profile = {
+  failureRate: 0.006, successRate: 0.994, lastFailureAt: Date.parse('2026-12-31T02:25:46Z'), lastSuccessAt: null, file: 'tests/audit.spec.ts',
+  functionName: 'opens the details', framework: 'playwright', frameworkVersion: '1.66.1', language: 'nodejs'
+}
+const answered = (body: unknown) => ({ status: 200, body })
+const down = { status: 500, body: { detail: 'Down.' } }
+
+test('tests are read by health, one reading for each row', async () => {
+  const row = testRow('t-1', { pipeline_name: 'Nightly', job_name: 'e2e', state: 'quarantined', health_status_started_at: '2026-12-31T02:00:00Z' })
+  const c = client([['GET', SEARCH, testPage([row])]])
+  assert.deepEqual(await c.api.tests(repo, { healths: ['flaky', 'broken'] }), ok({ truncated: false, readings: [
+    { testId: 't-1', name: 'test_login_timeout', health: 'flaky', impact: 'low', since: Date.parse('2026-12-31T02:00:00Z'), place: { pipeline: 'Nightly', job: 'e2e' }, state: 'quarantined' }
+  ] }))
+  assert.equal(c.fetch.calls[0].url, `${API}${SEARCH}?health_status=flaky&health_status=broken&per_page=100`)
+})
+
+test('a state other than the two there are reads as none; more rows than the limit are cut and told', async () => {
+  const c = client([['GET', SEARCH, testPage([testRow('t-1', { ...placed, state: 'paused' })], '2')]])
+  const answer = await c.api.tests(repo, { healths: ['dormant'] })
+  assert.deepEqual(answer.ok && [answer.value.truncated, answer.value.readings[0].state], [true, null])
+  assert.equal(c.fetch.calls.length, BACKLOG_LIMIT / 100)
+})
+
+test('a name is asked for as it is, and what a pattern in it matched besides is dropped', async () => {
+  const c = client([['GET', SEARCH, testPage([testRow('t-1', { ...placed, test_name: 'test_a*' }), testRow('t-2', { ...placed, test_name: 'test_ab' })])]])
+  const answer = await c.api.tests(repo, { name: 'test_a*' })
+  assert.deepEqual(answer.ok && answer.value.readings.map(({ testId }) => testId), ['t-1'])
+  assert.equal(c.fetch.calls[0].url, `${API}${SEARCH}?test_name=test_a*&per_page=100`)
+})
+
+test('quarantines keep their scope, source and reason', async () => {
+  const c = client([['GET', TEST_STATES, answered({ test_states: [wireQuarantine] })]])
+  assert.deepEqual(await c.api.quarantines(repo), ok({ truncated: false, quarantines: [
+    { id: 'q-1', testId: 't-1', name: 'test_login_timeout', health: null, byHand: false, reason: 'Flaky', at: Date.parse('2026-12-20T00:00:00Z'), endsWhenHealthy: true, branch: 'main', pipeline: null, job: null }
+  ] }))
+  assert.equal(c.fetch.calls[0].url, `${API}${TEST_STATES}?state=quarantined&per_page=100`)
+})
+
+test('the healthy ones are counted', async () => {
+  const c = client([['GET', HEALTHY, answered({ stat: 'healthy_tests', value: 1284, value_over_time: [] })]])
+  assert.deepEqual(await c.api.healthyCount(repo), ok(1284))
+})
+
+test('the facts of a test are its profile, the changes of its health and its failures', async () => {
+  const c = client([['GET', `${TEST}/health-transitions`, answered({ transitions: [wireChange, { ...wireChange, exception_type: null, pull_request: null }] })], ['GET', `${TEST}/failures`, answered({ failures: [wireFailure] })], ['GET', TEST, answered(wireProfile)]])
+  const at = Date.parse('2026-12-31T02:25:46Z')
+  assert.deepEqual(await c.api.facts(repo, 't-1'), ok({
+    profile,
+    changes: [{ at, health: 'flaky', exceptionType: 'Error', pullRequest: { number: 580, title: 'Regenerate the release notes' } }, { at, health: 'flaky', exceptionType: null, pullRequest: null }],
+    failures: [{ exceptionType: 'TimeoutError', message: 'login took 31s', count: 14, lastAt: at }]
+  }))
+  assert.deepEqual(c.fetch.calls.map(({ url }) => url).sort(), [`${API}${TEST}`, `${API}${TEST}/failures`, `${API}${TEST}/health-transitions?window=90d`])
+})
+
+test('what Mergify will not tell of a test is left out; only when it tells nothing is that refused', async () => {
+  const onlyProfile = client([['GET', `${TEST}/`, down], ['GET', TEST, answered(wireProfile)]])
+  assert.deepEqual(await onlyProfile.api.facts(repo, 't-1'), ok({ profile, changes: [], failures: [] }))
+  const onlyFailures = client([['GET', `${TEST}/failures`, answered({ failures: [wireFailure] })], ['GET', TEST, down]])
+  const answer = await onlyFailures.api.facts(repo, 't-1')
+  assert.deepEqual(answer.ok && [answer.value.profile, answer.value.changes, answer.value.failures.length], [null, [], 1])
+  assert.deepEqual(await client([['GET', TEST, down]]).api.facts(repo, 't-1'), refuse('unavailable', 'Down.'))
+})
+
+test('lifting deletes the quarantine by its id; one that is gone is lifted already', async () => {
+  const c = client([['DELETE', TEST_STATES, { status: 204 }]])
+  assert.deepEqual(await c.api.lift(repo, 'q/1'), ok(undefined))
+  assert.deepEqual([c.fetch.calls[0].method, c.fetch.calls[0].url], ['DELETE', `${API}${TEST_STATES}/q%2F1`])
+  assert.deepEqual(await client([['DELETE', TEST_STATES, { status: 404, body: { detail: 'Not found' } }]]).api.lift(repo, 'q-1'), ok(undefined))
+  const denied = client([['DELETE', TEST_STATES, { status: 403, body: { detail: 'Role.', error_code: 'REPOSITORY_WRITE_ROLE_REQUIRED' } }]])
+  assert.deepEqual(await denied.api.lift(repo, 'q-1'), refuse('write-role-required', 'Role.'))
+})
+
+test('a plan without quarantine refuses the quarantines and the healthy count as such', async () => {
+  const c = client([['GET', '/ci/', { status: 402, body: { detail: 'Plan.', error_code: 'SUBSCRIPTION_FEATURE_REQUIRED' } }]])
+  for (const answer of [await c.api.quarantines(repo), await c.api.healthyCount(repo)]) assert.deepEqual(answer, refuse('quarantine-not-in-plan', 'Plan.'))
+})
+
+test('answers about tests that are not of the expected shape are unexpected-response', async () => {
+  const c = (body: unknown) => client([['GET', '/ci/', answered(body)]]).api
+  for (const body of [{}, { tests: [testRow('t-1', { ...placed, job_name: undefined })] }]) assert.deepEqual(await c(body).tests(repo, { healths: ['flaky'] }), refuse('unexpected-response'))
+  for (const body of [{}, { test_states: [{ ...wireQuarantine, created_at: 'soon' }] }]) assert.deepEqual(await c(body).quarantines(repo), refuse('unexpected-response'))
+  assert.deepEqual(await c({ value: '1284' }).healthyCount(repo), refuse('unexpected-response'))
+  assert.deepEqual(await c({}).facts(repo, 't-1'), refuse('unexpected-response'))
+})
+
 const UNQUEUED = '/repos/acme/api/merge-queue/unqueued-pulls'
 const unqueuedPage = (pulls: [number, string][], next?: string) => ({
   status: 200, body: { pull_requests: pulls.map(([number, state]) => ({ number, state, title: 'x' })) }, headers: next ? { Link: `<${next}>; rel="next"` } : undefined

@@ -70,6 +70,7 @@ const SENTENCES: Record<RefusalCode, string> = {
   'test-engine-not-set-up': 'Test Engine is not set up for this repository.',
   'branch-not-tracked': "Mergify does not track tests on this repository's default branch.",
   'already-quarantined': 'This test is already quarantined.',
+  'not-quarantined': 'This test is not quarantined.',
   'ambiguous-test-name': 'More than one test has this name.',
   'rate-limited': 'Mergify is limiting requests; try again shortly.',
   unavailable: 'Mergify is not answering.',

@@ -13,6 +13,8 @@ import {
 } from '../application/ports.ts'
 import { type BatchStage, type DepartureEvent, type PullRequestRef, type QueueBatch, type QueueMerge, type QueuePlace, type RepositoryRef, pullRequestUrl } from '../domain/queue.ts'
 import { type FailureSample, type Health, type Impact, mergeVerdicts, type TestVerdict } from '../domain/test-health.ts'
+import type { HealthChange, TestFacts, TestFailure, TestProfile } from '../domain/test-facts.ts'
+import type { Quarantine, TestReading } from '../domain/tracked-test.ts'
 import { arrayOf, type Guard, isBoolean, isHealth, isImpact, isNumber, isObject, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
 
 export type FetchLike = (
@@ -109,6 +111,36 @@ type WireTest = {
   failed_executions_impact: Impact | null
 }
 type WireSearch = { tests: WireTest[] }
+type WireReading = WireTest & { pipeline_name: string; job_name: string; health_status_started_at: string | null }
+type WireReadings = { tests: WireReading[] }
+/** Null for a branch, pipeline or job means every one. */
+type WireQuarantine = {
+  id: string
+  test_id: string
+  test_name: string
+  health_status: Health | null
+  source: string
+  reason: string
+  created_at: string
+  unquarantine_when_healthy: boolean
+  branch_name: string | null
+  pipeline_name: string | null
+  job_name: string | null
+}
+type WireQuarantines = { test_states: WireQuarantine[] }
+type WireProfile = {
+  failure_ratio: number
+  success_ratio: number
+  last_failure_at: string | null
+  last_success_at: string | null
+  test_filepath: string | null
+  test_function_name: string | null
+  test_framework: string | null
+  test_framework_version: string | null
+  test_programming_language: string | null
+}
+type WireTransitions = { transitions: { at: string; health_status: Health; exception_type: string | null; pull_request: { number: number; title: string } | null }[] }
+type WireTestFailures = { failures: { exception_type: string; exception_message: string; failure_count: number; last_failure_at: string }[] }
 type WireFailureFirst = { failed_jobs: { failing_tests: string[] }[] }
 type WireFailure = { exception_type: string; exception_message: string; failure_count: number }
 type WireFailures = { failures: WireFailure[] }
@@ -176,13 +208,62 @@ const isLeaveEvent = shape<WireLeaveEvent>({
 
 const isLogs = shape<WireLogs>({ events: arrayOf(isLeaveEvent) })
 
-const isTest = shape<WireTest>({
+const testFields = {
   test_id: isString,
   test_name: isString,
   state: nullable(isString),
   health_status: isHealth,
   failed_executions_impact: nullable(isImpact)
+}
+const isTest = shape<WireTest>(testFields)
+const isReading = shape<WireReading>({ ...testFields, pipeline_name: isString, job_name: isString, health_status_started_at: nullable(isTimestamp) })
+const isReadings = shape<WireReadings>({ tests: arrayOf(isReading) })
+
+const isQuarantine = shape<WireQuarantine>({
+  id: isString,
+  test_id: isString,
+  test_name: isString,
+  health_status: nullable(isHealth),
+  source: isString,
+  reason: isString,
+  created_at: isTimestamp,
+  unquarantine_when_healthy: isBoolean,
+  branch_name: nullable(isString),
+  pipeline_name: nullable(isString),
+  job_name: nullable(isString)
 })
+const isQuarantines = shape<WireQuarantines>({ test_states: arrayOf(isQuarantine) })
+
+const isProfile = shape<WireProfile>({
+  failure_ratio: isNumber,
+  success_ratio: isNumber,
+  last_failure_at: nullable(isTimestamp),
+  last_success_at: nullable(isTimestamp),
+  test_filepath: nullable(isString),
+  test_function_name: nullable(isString),
+  test_framework: nullable(isString),
+  test_framework_version: nullable(isString),
+  test_programming_language: nullable(isString)
+})
+
+const isTransitions = shape<WireTransitions>({
+  transitions: arrayOf(
+    shape<WireTransitions['transitions'][number]>({
+      at: isTimestamp,
+      health_status: isHealth,
+      exception_type: nullable(isString),
+      pull_request: nullable(shape<{ number: number; title: string }>({ number: isNumber, title: isString }))
+    })
+  )
+})
+
+const isTestFailures = shape<WireTestFailures>({
+  failures: arrayOf(
+    shape<WireTestFailures['failures'][number]>({ exception_type: isString, exception_message: isString, failure_count: isNumber, last_failure_at: isTimestamp })
+  )
+})
+
+const isStat = shape<{ value: number }>({ value: isNumber })
 
 const isSearch = shape<WireSearch>({ tests: arrayOf(isTest) })
 
@@ -206,6 +287,59 @@ const toVerdicts = (pages: readonly WireSearch[]): TestVerdict[] =>
       }))
     )
   )
+
+const toTestReading = (row: WireReading): TestReading => ({
+  testId: row.test_id,
+  name: row.test_name,
+  health: row.health_status,
+  impact: row.failed_executions_impact,
+  since: timeOf(row.health_status_started_at),
+  place: { pipeline: row.pipeline_name, job: row.job_name },
+  state: row.state === 'quarantined' || row.state === 'skipped' ? row.state : null
+})
+
+const toQuarantine = (state: WireQuarantine): Quarantine => ({
+  id: state.id,
+  testId: state.test_id,
+  name: state.test_name,
+  health: state.health_status,
+  byHand: state.source === 'manual',
+  reason: state.reason,
+  at: Date.parse(state.created_at),
+  endsWhenHealthy: state.unquarantine_when_healthy,
+  branch: state.branch_name,
+  pipeline: state.pipeline_name,
+  job: state.job_name
+})
+
+/** Mergify gives the ratios as shares from 0 to 1. */
+const toProfile = (wire: WireProfile): TestProfile => ({
+  failureRate: wire.failure_ratio,
+  successRate: wire.success_ratio,
+  lastFailureAt: timeOf(wire.last_failure_at),
+  lastSuccessAt: timeOf(wire.last_success_at),
+  file: wire.test_filepath,
+  functionName: wire.test_function_name,
+  framework: wire.test_framework,
+  frameworkVersion: wire.test_framework_version,
+  language: wire.test_programming_language
+})
+
+const toChanges = ({ transitions }: WireTransitions): HealthChange[] =>
+  transitions.map(({ at, health_status, exception_type, pull_request }) => ({
+    at: Date.parse(at),
+    health: health_status,
+    exceptionType: exception_type,
+    pullRequest: pull_request && { number: pull_request.number, title: pull_request.title }
+  }))
+
+const toTestFailures = ({ failures }: WireTestFailures): TestFailure[] =>
+  failures.map((failure) => ({
+    exceptionType: failure.exception_type,
+    message: failure.exception_message,
+    count: failure.failure_count,
+    lastAt: Date.parse(failure.last_failure_at)
+  }))
 
 const toFailedTests = ({ failed_jobs }: WireFailureFirst) =>
   [...new Set(failed_jobs.flatMap((job) => job.failing_tests))].slice(0, FAILED_TEST_LIMIT)
@@ -388,6 +522,7 @@ const journalPath = ({ owner, name }: RepositoryRef) =>
 const testEnginePath = ({ owner, name }: RepositoryRef) =>
   `/ci/${encodeURIComponent(owner)}/repositories/${encodeURIComponent(name)}`
 const testSearchPath = (repository: RepositoryRef) => `${testEnginePath(repository)}/search/tests`
+const testStatesPath = (repository: RepositoryRef) => `${testEnginePath(repository)}/test-states`
 const pullRequestPath = ({ repository, number }: PullRequestRef) =>
   `${repositoryPath(repository)}/merge-queue/pull/${number}`
 
@@ -522,6 +657,39 @@ export function createMergifyClient(deps: {
       query: { ...filter, ...SEARCH_PAGE_SIZE }
     })
 
+  async function tests(repository: RepositoryRef, which: { healths: readonly Health[] } | { name: string }): Promise<Result<{ readings: TestReading[]; truncated: boolean }>> {
+    const filter: Record<string, string | readonly string[]> = 'name' in which ? { test_name: which.name } : { health_status: which.healths }
+    const answer = await readPages(testSearchPath(repository), isReadings, { ...TEST_ENGINE, limit: BACKLOG_PAGE_LIMIT, query: { ...filter, ...SEARCH_PAGE_SIZE } })
+    if (!answer.ok) return answer
+    const { pages, truncated } = answer.value
+    const readings = pages.flatMap((page) => page.tests.map(toTestReading))
+    // Mergify takes a name for a pattern, which can match other tests too.
+    return ok({ readings: 'name' in which ? readings.filter(({ name }) => name === which.name) : readings, truncated })
+  }
+
+  async function quarantines(repository: RepositoryRef): Promise<Result<{ quarantines: Quarantine[]; truncated: boolean }>> {
+    const answer = await readPages(testStatesPath(repository), isQuarantines, { ...TEST_ENGINE, limit: BACKLOG_PAGE_LIMIT, query: { state: 'quarantined', ...SEARCH_PAGE_SIZE } })
+    if (!answer.ok) return answer
+    const { pages, truncated } = answer.value
+    return ok({ quarantines: pages.flatMap((page) => page.test_states.map(toQuarantine)), truncated })
+  }
+
+  async function facts(repository: RepositoryRef, testId: string): Promise<Result<TestFacts>> {
+    const path = `${testEnginePath(repository)}/tests/${encodeURIComponent(testId)}`
+    const [profile, changes, failures] = await Promise.all([
+      get(path, isProfile, toProfile, TEST_ENGINE),
+      get(`${path}/health-transitions`, isTransitions, toChanges, { ...TEST_ENGINE, query: { window: '90d' } }),
+      get(`${path}/failures`, isTestFailures, toTestFailures, TEST_ENGINE)
+    ])
+    if (!profile.ok && !changes.ok && !failures.ok) return profile
+    return ok({ profile: profile.ok ? profile.value : null, changes: changes.ok ? changes.value : [], failures: failures.ok ? failures.value : [] })
+  }
+
+  async function lift(repository: RepositoryRef, quarantineId: string): Promise<Result<void>> {
+    const answer = await request('DELETE', `${testStatesPath(repository)}/${encodeURIComponent(quarantineId)}`, { notFound: 'not-quarantined' })
+    return answer.ok || answer.refusal.code === 'not-quarantined' ? ok(undefined) : answer
+  }
+
   async function backlog(repository: RepositoryRef): Promise<Result<{ tests: TestVerdict[]; truncated: boolean }>> {
     const answer = await searchTests(repository, { health_status: ['flaky', 'broken'] }, BACKLOG_PAGE_LIMIT)
     if (!answer.ok) return answer
@@ -544,7 +712,7 @@ export function createMergifyClient(deps: {
   }
 
   async function quarantine(repository: RepositoryRef, testName: string, reason: string): Promise<Result<void>> {
-    const answer = await request('POST', `${testEnginePath(repository)}/test-states`, {
+    const answer = await request('POST', testStatesPath(repository), {
       ...TEST_ENGINE,
       body: { state: 'quarantined', test_name: testName, reason, unquarantine_when_healthy: true }
     })
@@ -563,6 +731,11 @@ export function createMergifyClient(deps: {
     merges,
     queue: (pullRequest) => command(pullRequest, 'queue'),
     dequeue: (pullRequest) => command(pullRequest, 'dequeue'),
+    tests,
+    quarantines,
+    healthyCount: (repository) => get(`${testEnginePath(repository)}/tests/stats/healthy_tests`, isStat, ({ value }) => value, TEST_ENGINE),
+    facts,
+    lift,
     backlog,
     verdicts,
     failedTests: (repository, batchId) =>

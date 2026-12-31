@@ -469,7 +469,7 @@ test("every refusal code has its own sentence, and Mergify's detail follows when
     'not-connected': true, 'credential-rejected': true, 'secrets-unavailable': true, 'invalid-token': true, 'cli-missing': true, 'cli-not-logged-in': true,
     'repository-inaccessible': true, 'no-merge-queue': true, 'already-queued': true, 'queue-requested': true, 'leaving-queue': true, 'not-queueable': true,
     'not-queued': true, 'draft-pull-request': true, 'pull-request-not-found': true, 'command-restricted': true, 'write-role-required': true, 'configuration-invalid': true,
-    'quarantine-not-in-plan': true, 'test-engine-not-set-up': true, 'branch-not-tracked': true, 'already-quarantined': true, 'ambiguous-test-name': true,
+    'quarantine-not-in-plan': true, 'test-engine-not-set-up': true, 'branch-not-tracked': true, 'already-quarantined': true, 'not-quarantined': true, 'ambiguous-test-name': true,
     'rate-limited': true, 'unavailable': true, 'unexpected-response': true, 'no-pull-request': true, 'no-workspace': true, 'no-project': true,
     'no-default-branch': true, 'duplicate-dispatch': true, 'setup-failed': true, 'brief-too-long': true, 'host-unavailable': true, 'unknown': true
   }
