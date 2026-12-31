@@ -12,12 +12,9 @@ test('Quarantine is offered for flaky and broken tests that are not quarantined'
   for (const health of ['healthy', 'dormant'] as const) assert.equal(offersQuarantine(v({ health })), false)
 })
 
-test('Fix is offered for flaky tests on a failed pull request, and for flaky and broken ones in the backlog', () => {
-  assert.equal(offersFix(v({}), 'failed-pull-request'), true)
-  assert.equal(offersFix(v({ health: 'broken' }), 'failed-pull-request'), false)
-  assert.equal(offersFix(v({ health: 'broken' }), 'backlog'), true)
-  assert.equal(offersFix(v({ quarantined: true }), 'backlog'), true) // quarantine does not fix the fault
-  for (const health of ['healthy', 'dormant'] as const) assert.equal(offersFix(v({ health }), 'backlog'), false)
+test('on a failed pull request Fix is offered for flaky tests only, quarantined or not', () => {
+  assert.deepEqual([offersFix(v({})), offersFix(v({ quarantined: true }))], [true, true])
+  for (const health of ['broken', 'healthy', 'dormant'] as const) assert.equal(offersFix(v({ health })), false)
 })
 
 test('Fix is offered for a failed check only when checks failed and no failed test is known to offer it for instead', () => {

@@ -1,13 +1,12 @@
 // The merge queue of one repository, laid out as Orca's own pull request sidebar is.
-import type { CheckRow, ChecksTally, FixRequest, FixState, MergedRow, PullRequestRow, RepositoryView, TestRow, TestsSection, WatchedSummary } from '../protocol.ts'
+import type { CheckRow, ChecksTally, FixRequest, MergedRow, PullRequestRow, RepositoryView, TestRow, WatchedSummary } from '../protocol.ts'
+import { agentBadge, fixControls, quarantineButton } from './fix-view.ts'
 import { type Html, html, type Part } from './html.ts'
 import { icon } from './icons.ts'
 import { queueLine, type Shown } from './line-view.ts'
-import { type PanelModel, type Press, TESTS } from './model.ts'
-import { ago, badge, busyLine, button, capitalised, iconButton, leaveQueue, type Look, opener, ordinal, refusalAt, section, tab } from './parts.ts'
-
-/** More tests than this are shown only when asked for. */
-const TESTS_AT_FIRST = 15
+import type { PanelModel, Press } from './model.ts'
+import { ago, badge, busyLine, button, capitalised, iconButton, leaveQueue, opener, ordinal, refusalAt, section, tab } from './parts.ts'
+import { testsScreen, unhealthyCount } from './tests-view.ts'
 
 // Actions
 
@@ -16,48 +15,32 @@ const dismiss = (key: string): Press => ({ do: 'request', name: 'departure.dismi
 
 // What failed
 
-type Failure = { key: string; subject: string; canFix: boolean; fix: FixState; request: FixRequest }
-
-function fixControls(model: PanelModel, look: Look, { key, subject, canFix, fix, request }: Failure): Part {
-  if (fix) {
-    return [
-      button(model, 'secondary', 'Open its workspace', { do: 'request', name: 'fix.open', input: { workspaceId: fix.workspaceId }, subject }, 'Opening…'),
-      button(model, 'quiet', 'Clear', { do: 'request', name: 'fix.clear', input: { key }, subject }, 'Clearing…')
-    ]
-  }
-  return canFix && button(model, look, 'Fix with agent', { do: 'request', name: 'fix.dispatch', input: request, subject }, 'Starting an agent…')
-}
-
-function agentBadge(fix: FixState): Html | null {
-  return fix && (fix.agentStarted ? badge('good', 'Agent working') : badge('warn', 'Agent did not start'))
-}
-
 /**
- * A row that opens to what can be done about it. `place` tells apart the rows of one test: two pull requests can fail on it.
- * `projectId` is the project of the row's pull request; null leaves the choice to the worker.
+ * A failed test, opened to what can be done about it. `pullRequest` tells apart the rows of one test: two pull requests can fail
+ * on it.
  */
-function testItem(model: PanelModel, look: Look, row: TestRow, place: string, projectId: string | null, isOpen: boolean): Html {
+function testItem(model: PanelModel, row: TestRow, pullRequest: string, projectId: string | null): Html {
   const { key, repository, testName, testId, health, impact, quarantined, canQuarantine, canFix, fix } = row
-  const subject = `${place} ${key}`
+  const subject = `${pullRequest} ${key}`
   const request: FixRequest = { kind: 'test', repository, testName, testId, projectId }
   const controls: Part[] = [
-    fixControls(model, look, { key, subject, canFix, fix, request }),
-    canQuarantine && button(model, 'secondary', 'Quarantine', { do: 'request', name: 'test.quarantine', input: { repository, testName }, subject }, 'Quarantining…')
+    fixControls(model, { key, subject, canFix, fix, request }),
+    canQuarantine && quarantineButton(model, repository, testName, subject)
   ]
   const verdict = `${capitalised(health)}${impact === null ? '' : `, ${impact} impact`}`
   // The latest that was done about it takes the place of the verdict, which then stands in the opened row.
-  const doing = agentBadge(fix) || (quarantined ? badge('plain', 'Quarantined') : null)
+  const doing = agentBadge(fix) || (quarantined ? badge('held', 'Quarantined') : null)
   const summary = html`${icon(health === 'broken' ? 'circle-x' : 'triangle-alert', health === 'broken' ? 'bad' : 'warn')}
     <span class="grow name" title="${testName}">${testName}</span>${doing ?? html`<span class="fact">${verdict}</span>`}`
   if (!controls.some(Boolean)) return html`<li id="${subject}"><div class="row">${summary}</div></li>`
-  return html`<li id="${subject}"><details${isOpen && html` open`}><summary class="row">${summary}${icon('chevron-right', 'chevron')}</summary>
+  return html`<li id="${subject}"><details open><summary class="row">${summary}${icon('chevron-right', 'chevron')}</summary>
     ${doing !== null && html`<p class="fine verdict">${verdict}${quarantined && fix !== null && ', quarantined'}</p>`}<div class="actions">${controls}</div></details>${refusalAt(model, subject)}</li>`
 }
 
 function checkItem(model: PanelModel, { key, name, canFix, fix }: CheckRow, pullRequest: string, projectId: string | null): Html {
   const request: FixRequest = { kind: 'check', pullRequest, checkName: name, projectId }
   return html`<li id="failed ${key}"><div class="row">${icon('circle-x', 'bad')}<span class="grow name" title="${name}">${name}</span>${agentBadge(fix)}</div>
-    ${(canFix || fix) && html`<div class="actions">${fixControls(model, 'primary', { key, subject: key, canFix, fix, request })}</div>`}${refusalAt(model, key)}</li>`
+    ${(canFix || fix) && html`<div class="actions">${fixControls(model, { key, subject: key, canFix, fix, request })}</div>`}${refusalAt(model, key)}</li>`
 }
 
 // The user's pull requests
@@ -126,7 +109,7 @@ function card({ model, now }: Shown, row: PullRequestRow): Html {
       ${mainAction(model, row, canFix)}${refusalAt(model, key)}
     </div>
     ${checks && checks.passed + checks.failed + checks.running > 0 && tally(checks)}
-    ${tests.length + listed.length > 0 && html`<ul>${tests.map((test) => testItem(model, 'primary', test, key, projectId, true))}${listed.map((check) => checkItem(model, check, key, projectId))}</ul>`}
+    ${tests.length + listed.length > 0 && html`<ul>${tests.map((test) => testItem(model, test, key, projectId))}${listed.map((check) => checkItem(model, check, key, projectId))}</ul>`}
   </section>`
 }
 
@@ -199,21 +182,7 @@ function lineSection(shown: Shown, view: RepositoryView, focused: string | null)
   return section('line', 'list-ordered', 'Merge queue', null, into, html`${pauseNote(pause)}${content()}`)
 }
 
-// The tests, and what has merged
-
-export const loadTests = (repository: string): Press => ({ do: 'load-tests', repository })
-
-function testsTab(model: PanelModel, repository: string, { isLoaded, note, rows }: TestsSection): Html {
-  const shown = model.allTests ? rows : rows.slice(0, TESTS_AT_FIRST)
-  const isLoading = model.pending.has(JSON.stringify(loadTests(repository)))
-  const content = (): Part => {
-    if (!isLoaded && isLoading) return busyLine('Reading the test results')
-    if (rows.length === 0) return html`<p class="block quiet">${note ?? (isLoaded ? 'No flaky or broken tests.' : 'The test results have not been read.')}</p>`
-    return html`<ul>${shown.map((row) => testItem(model, 'secondary', row, TESTS, null, false))}</ul>
-      ${shown.length < rows.length && html`<div class="actions">${button(model, 'quiet', `Show all ${rows.length}`, { do: 'all-tests' })}</div>`}${note !== null && html`<p class="fine block">${note}</p>`}`
-  }
-  return html`${refusalAt(model, TESTS)}${content()}`
-}
+// What has merged
 
 function mergedSection({ model, now }: Shown, repository: string, rows: readonly MergedRow[]): Part {
   if (rows.length === 0) return null
@@ -234,6 +203,6 @@ export function repositoryScreen(model: PanelModel, view: RepositoryView, elsewh
   const focused = pullRequests.find(({ isFocused }) => isFocused)?.key ?? null
   if (placeholder === 'no-queue') return html`${cards.map((row) => card(shown, row))}<p class="block quiet">This repository has no merge queue.${elsewhere}</p>`
   const isOnTests = tests !== null && model.tab === 'tests'
-  return html`${tests && html`<nav class="tabs" aria-label="View">${tab(model, 'queue', 'Queue', placeholder === null ? view.line.length : null)}${tab(model, 'tests', 'Flaky tests', tests.isLoaded ? tests.rows.length : null)}</nav>`}
-    ${isOnTests ? testsTab(model, name, tests) : html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused)}${waitingToJoin(shown, others)}${mergedSection(shown, name, merged)}`}`
+  return html`${tests && html`<nav class="tabs" aria-label="View">${tab(model, 'queue', 'Queue', placeholder === null ? view.line.length : null)}${tab(model, 'tests', 'Tests', unhealthyCount(tests))}</nav>`}
+    ${isOnTests ? testsScreen(model, name, tests, now) : html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused)}${waitingToJoin(shown, others)}${mergedSection(shown, name, merged)}`}`
 }

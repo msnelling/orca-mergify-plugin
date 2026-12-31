@@ -1,10 +1,13 @@
 // The panel <-> worker contract, declared once: the panel's page and worker.ts both read it.
 import type { BatchStage } from '../domain/queue.ts'
 import type { PluginSettings } from '../application/settings.ts'
+import type { Health } from '../domain/test-health.ts'
+import type { TestState } from '../domain/tracked-test.ts'
 
 export type ActionResult = { ok: true } | { ok: false; message: string }
 /** `agentStarted` is false when Orca made the workspace but could not start the agent in it. */
 export type FixState = { workspaceId: string; agentStarted: boolean } | null
+/** A test that failed on a pull request. */
 export type TestRow = {
   key: string
   repository: string
@@ -16,6 +19,38 @@ export type TestRow = {
   canQuarantine: boolean
   canFix: boolean
   fix: FixState
+}
+/** `isMore` when there are more than could be counted. */
+export type Figure = { count: number; isMore: boolean }
+/** How many tests there are of each kind, null where that is not known; a quarantined one can be of another kind too. */
+export type TestFigures = { broken: Figure; flaky: Figure; quarantined: Figure | null; dormant: Figure | null; healthy: number | null }
+/** `byHand` or by Mergify itself, `at` in epoch milliseconds. `covers` names the pipeline and job, and is null when it covers all. */
+export type QuarantineRow = { byHand: boolean; at: number; reason: string; endsWhenHealthy: boolean; covers: string | null }
+/**
+ * What is known of one test, null where Mergify does not tell; times are in epoch milliseconds, the rate is from 0 to 1.
+ * `since` is the pull request after which it entered its health, `changes` are oldest first, and `failure` is the latest.
+ */
+export type FactsRow = {
+  failureRate: number | null
+  lastFailureAt: number | null
+  since: { key: string; number: number; title: string; url: string } | null
+  changes: { at: number; health: Health }[]
+  failure: { type: string; message: string; count: number } | null
+  otherFailures: number
+}
+/** A test of the repository on show. `health` is null when it has not run lately; `facts` is null until they have been read. */
+export type TrackedTestRow = Omit<TestRow, 'testId' | 'health' | 'quarantined'> & {
+  testId: string
+  shortName: string
+  file: string | null
+  group: string | null
+  health: Health | null
+  since: number | null
+  places: string[]
+  state: TestState
+  quarantines: QuarantineRow[]
+  canLift: boolean
+  facts: FactsRow | 'unreadable' | null
 }
 export type CheckRow = { key: string; name: string; canFix: boolean; fix: FixState }
 /** `position` counts from 1; `estimatedMergeAt` is in epoch milliseconds, and may have passed. */
@@ -62,8 +97,8 @@ export type BatchRow = { stage: BatchStage; checks: { passed: number; total: num
 export type FormingRow = { pullRequests: string[]; target: number; startsBy: number | null }
 /** A pull request the queue has merged; `at` is in epoch milliseconds. */
 export type MergedRow = { number: number; title: string; url: string; author: string; at: number }
-/** Empty until the tests have been loaded: they never are without being asked for. */
-export type TestsSection = { isLoaded: boolean; note: string | null; rows: TestRow[] }
+/** Empty until the tests have been loaded: they never are without being asked for. `figures` is null when there is nothing to count. */
+export type TestsSection = { isLoaded: boolean; note: string | null; figures: TestFigures | null; rows: TrackedTestRow[] }
 /**
  * `pullRequests` are the user's own: the focused one first, then those that left, are queued, requested, open and draft.
  * `line` is the whole queue in order. `placeholder` is what to say in place of a queue that has yet to be read, could not be, or is not
@@ -123,6 +158,9 @@ declare module 'orca' {
     'departure.dismiss': { input: { pullRequest: string }; output: ActionResult }
     'backlog.select': { input: { repository: string }; output: ActionResult }
     'test.quarantine': { input: { repository: string; testName: string }; output: ActionResult }
+    'test.lift': { input: { repository: string; testId: string }; output: ActionResult }
+    /** What is known of one test comes with the next state. */
+    'test.read': { input: { repository: string; testId: string }; output: ActionResult }
     'fix.dispatch': { input: FixRequest; output: ActionResult }
     'fix.clear': { input: { key: string }; output: ActionResult }
     'fix.open': { input: { workspaceId: string }; output: ActionResult }

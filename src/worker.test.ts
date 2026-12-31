@@ -28,7 +28,15 @@ const WORKSPACES = [
   WEB_WORKSPACE
 ]
 
-const FLAKY_LOGIN = { test_id: 't-1', test_name: 'test_login_timeout', state: null, health_status: 'flaky', failed_executions_impact: 'high' }
+const FLAKY_LOGIN = { test_id: 't-1', test_name: 'test_login_timeout', state: null, health_status: 'flaky', failed_executions_impact: 'high', pipeline_name: 'CI', job_name: 'unit', health_status_started_at: '2023-11-14T20:00:00Z' }
+const quarantineOf = (id: string, branch: string) => ({
+  id, test_id: 't-1', test_name: 'test_login_timeout', health_status: 'flaky', source: 'manual', reason: 'Times out', created_at: '2023-11-14T20:00:00Z',
+  unquarantine_when_healthy: false, branch_name: branch, pipeline_name: null, job_name: null
+})
+const FACTS_LOGIN = {
+  failure_ratio: 0.082, success_ratio: 0.918, last_failure_at: '2023-11-14T22:00:00Z', last_success_at: null, test_filepath: null,
+  test_function_name: null, test_framework: null, test_framework_version: null, test_programming_language: null
+}
 
 type Boot = {
   secrets?: Record<string, string>
@@ -91,8 +99,14 @@ function routes({ queued = [412], merged = [], statusAnswers = 200, userAnswers 
     ['GET', '/repos/acme/api/logs', { status: 200, get body() { return { events: merged.map(mergeEvent) } } }],
     ['GET', JOURNAL, { status: journalAnswers, body: { commits: [journalCommit] } }],
     ['POST', '/repos/acme/api/merge-queue/pull/', { status: 202 }],
+    ['GET', '/ci/acme/repositories/api/search/tests?health_status=dormant', { status: 200, body: { tests: [] } }],
+    ['GET', '/ci/acme/repositories/api/test-states', { status: 200, body: { test_states: [quarantineOf('q-main', 'main'), quarantineOf('q-old', 'release')] } }],
+    ['DELETE', '/ci/acme/repositories/api/test-states/', { status: 204 }],
+    ['GET', '/ci/acme/repositories/api/tests/stats/healthy_tests', { status: 200, body: { value: 1284 } }],
     ['GET', '/ci/acme/repositories/api/search/tests', { status: 200, body: { tests: [FLAKY_LOGIN] } }],
-    ['GET', '/ci/acme/repositories/api/tests/t-1/failures', { status: 200, body: { failures: [] } }]
+    ['GET', '/ci/acme/repositories/api/tests/t-1/failures', { status: 200, body: { failures: [{ exception_type: 'TimeoutError', exception_message: 'login took 31s', failure_count: 14, last_failure_at: '2023-11-14T22:00:00Z' }] } }],
+    ['GET', '/ci/acme/repositories/api/tests/t-1/health-transitions', { status: 200, body: { transitions: [] } }],
+    ['GET', '/ci/acme/repositories/api/tests/t-1', { status: 200, body: FACTS_LOGIN }]
   ]
 }
 
@@ -355,6 +369,7 @@ test('panel requests reach their use cases and answer with a typed result', asyn
   assert.deepEqual(await b.worker.request('departure.dismiss', { pullRequest: 'acme/api#999' }), refused('no-pull-request'))
   assert.deepEqual(await b.worker.request('backlog.select', { repository: 'not a repository' }), refused('unknown'))
   assert.deepEqual(await b.worker.request('test.quarantine', { repository: 'not a repository', testName: 'test_login_timeout' }), refused('unknown'))
+  for (const name of ['test.lift', 'test.read'] as const) assert.deepEqual(await b.worker.request(name, { repository: 'not a repository', testId: 't-1' }), refused('unknown'))
   assert.deepEqual(await b.worker.request('fix.dispatch', { kind: 'check', pullRequest: 'acme/api#999', checkName: 'ci / test', projectId: null }), refused('no-pull-request'))
   assert.deepEqual(await b.worker.request('fix.open', { workspaceId: 'identity:ws-412' }), { ok: true })
   assert.deepEqual(b.host.callsOf('workspace.open'), [{ workspaceId: 'identity:ws-412' }])
@@ -377,7 +392,7 @@ test('the backlog of the repository on show is posted once it has loaded, comes 
   const b = await boot()
   await b.settle()
   const tests = () => lastShown(b).tests
-  const notLoaded = { isLoaded: false, note: null, rows: [] }
+  const notLoaded = { isLoaded: false, note: null, figures: null, rows: [] }
   assert.deepEqual(tests(), notLoaded)
   assert.deepEqual(await b.worker.request('backlog.select', { repository: 'acme/api' }), { ok: true })
   const loaded = tests()
@@ -389,6 +404,29 @@ test('the backlog of the repository on show is posted once it has loaded, comes 
   await b.worker.request('connection.saveToken', { token: TOKEN })
   await b.settle()
   assert.deepEqual(tests(), notLoaded)
+  await b.worker.deactivate()
+})
+
+test('what is known of a test is posted once it is asked for', async () => {
+  const b = await boot()
+  await b.settle()
+  await b.worker.request('backlog.select', { repository: 'acme/api' })
+  assert.equal(lastShown(b).tests?.rows[0].facts, null)
+  assert.deepEqual(await b.worker.request('test.read', { repository: 'acme/api', testId: 't-1' }), { ok: true })
+  const facts = lastShown(b).tests?.rows[0].facts
+  assert.ok(facts && facts !== 'unreadable')
+  assert.deepEqual([facts.failureRate, facts.failure?.type], [0.082, 'TimeoutError'])
+  await b.worker.deactivate()
+})
+
+test('lifting removes the quarantines Mergify lists for the test on the default branch, and no other', async () => {
+  const b = await boot()
+  await b.settle()
+  await b.worker.request('backlog.select', { repository: 'acme/api' })
+  const deleted = () => b.fetch.calls.filter(({ method }) => method === 'DELETE').map(({ url }) => url.split('/').at(-1))
+  assert.deepEqual([lastShown(b).tests?.rows[0].quarantines.length, deleted()], [1, []])
+  assert.deepEqual(await b.worker.request('test.lift', { repository: 'acme/api', testId: 't-1' }), { ok: true })
+  assert.deepEqual(deleted(), ['q-main'])
   await b.worker.deactivate()
 })
 
@@ -636,7 +674,7 @@ test('fix dispatch creates one workspace with the settings agent and a brief, an
   assert.deepEqual(answer, { ok: true })
   const created = b.host.callsOf('workspace.create') as { agent: string; baseBranch: string; prompt: string }[]
   assert.deepEqual([created.length, created[0].agent, created[0].baseBranch], [1, 'codex', 'main'])
-  assert.ok(created[0].prompt.includes('test_login_timeout'))
+  for (const part of ['test_login_timeout', '8.2%', 'TimeoutError']) assert.ok(created[0].prompt.includes(part), part)
   const dispatched = () => (b.host.data().storage.tracking as TrackingState).dispatches.map(({ key }) => key)
   assert.deepEqual(dispatched(), ['test:acme/api:test_login_timeout'])
   assert.deepEqual(await b.worker.request('fix.clear', { key: 'test:acme/api:test_login_timeout' }), { ok: true })

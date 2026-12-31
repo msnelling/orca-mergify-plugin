@@ -1,32 +1,14 @@
 import { assert, test } from 'orca/testing'
 import { DEFAULT_SETTINGS, type PluginSettings } from '../../application/settings.ts'
 import * as fixtures from '../fixtures.ts'
-import type { PullRequestRow, RepositoryView, Snapshot } from '../protocol.ts'
-import { CONNECTION, INITIAL, type PanelModel, type Press } from './model.ts'
+import type { PullRequestRow, Snapshot } from '../protocol.ts'
+import { CONNECTION, type PanelModel } from './model.ts'
 import { tokenHint } from './connect-view.ts'
-import { view } from './view.ts'
+import { count, draw, drawView, icons } from './draw-panel.ts'
 
 const TOKEN = 'mut_test_0000'
 const now = fixtures.NOW
 
-const UNESCAPED: Record<string, string> = { '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>', '&amp;': '&' }
-const plain = (markup: string) => markup.replace(/&\w+;|&#39;/g, (entity) => UNESCAPED[entity] ?? entity)
-/** What can be read, each run of text on its own. */
-const textsIn = (markup: string) => markup.split(/<[^>]*>/).map((text) => plain(text).replace(/\s+/g, ' ').trim()).filter((text) => text !== '')
-
-function draw(snapshot: Snapshot | null, over: Partial<PanelModel> = {}) {
-  const whole = view({ ...INITIAL, snapshot, ...over }, now).markup
-  const spoken = /^<p id="spoken"[^>]*>([^<]*)<\/p>/.exec(whole)
-  assert.ok(spoken)
-  const markup = whole.slice(spoken[0].length).trim()
-  const buttons = [...markup.matchAll(/<button type="button" class="(\w+)"([^>]*) data-press="([^"]*)"([^>]*)>([^<]*)</g)].map(([, look, attributes, press, rest, label]) => ({
-    look, label: label === '' ? plain(/aria-label="([^"]*)"/.exec(attributes)?.[1] ?? '') : plain(label), press: JSON.parse(plain(press)) as Press, isPending: rest.includes('aria-disabled="true"')
-  }))
-  return { markup, spoken: plain(spoken[1]), text: textsIn(markup).join(' | '), buttons, labels: buttons.filter(({ look }) => look !== 'open' && look !== 'tab').map(({ label }) => label) }
-}
-const drawView = (repository: RepositoryView, over?: Partial<PanelModel>) => draw(fixtures.connectedTo(repository), over)
-const count = (text: string, part: string) => text.split(part).length - 1
-const icons = (markup: string) => [...markup.matchAll(/<svg class="icon (\w*)/g)].map(([, look]) => look)
 
 test('until the worker answers it says that it is loading; when it does not, it can be asked again', () => {
   assert.equal(draw(null).text, 'Loading')
@@ -91,7 +73,7 @@ const action = (over: Partial<PullRequestRow>) => card(over).buttons.filter(({ l
 
 test("the focused workspace's pull request comes first, with its title, state, checks and the one thing to do", () => {
   const { text } = draw(fixtures.ready)
-  assert.match(text, /^api \| Queue \| 0 \| Flaky tests \| 3 \| #418 \| Ready \| Drop the unused queue settings \| Updated 10m ago \| Add to merge queue \| 22 passing \| Merge queue \|/)
+  assert.match(text, /^api \| Queue \| 0 \| Tests \| 4 \| #418 \| Ready \| Drop the unused queue settings \| Updated 10m ago \| Add to merge queue \| 22 passing \| Merge queue \|/)
 })
 
 test('what can be done follows its state', () => {
@@ -217,46 +199,15 @@ test('two pull requests that failed on one test each have a row of their own, an
 
 // Tests, and what has merged
 
-const onTests = { tab: 'tests' as const }
-
-test('the queue and the tests each have a tab, with how many there are', () => {
-  const queue = draw(fixtures.queued)
-  assert.match(queue.text, /^api \| Queue \| 4 \| Flaky tests \| 3 \| #412/)
-  assert.match(queue.markup, /aria-current="true"[^>]*>Queue/)
-  assert.ok(!queue.text.includes('test_invoice_totals'))
-  const tests = draw(fixtures.queued, onTests)
-  assert.match(tests.markup, /aria-current="true"[^>]*>Flaky tests/)
-  assert.match(tests.text, /^api \| Queue \| 4 \| Flaky tests \| 3 \| test_login_timeout \| Agent working .* test_invoice_totals \| Broken/)
-  assert.ok(!tests.text.includes('Evict cache entries') && !tests.markup.includes('<details open>'))
-  assert.deepEqual(tests.buttons.filter(({ label }) => label.startsWith('Flaky') || label.startsWith('Queue')).map(({ press }) => press), [{ do: 'show-tab', tab: 'queue' }, { do: 'show-tab', tab: 'tests' }])
-})
-
 test('a count that is not known is left out, and without a queue there are no tabs', () => {
-  assert.match(drawView({ ...fixtures.emptyView, placeholder: 'loading' }).text, /^api \| Queue \| Flaky tests \| Merge queue/)
+  assert.match(drawView({ ...fixtures.emptyView, placeholder: 'loading' }).text, /^api \| Queue \| Tests \| Merge queue/)
   for (const tab of ['queue', 'tests'] as const) assert.match(draw(fixtures.noQueue, { tab }).text, /^docs \| This repository has no merge queue/)
 })
 
 test('Refresh reads what is on show', () => {
   const pressOf = (over: Partial<PanelModel>) => draw(fixtures.ready, over).buttons.find(({ label }) => label === 'Refresh')?.press
-  assert.deepEqual(pressOf(onTests), { do: 'load-tests', repository: 'acme/api' })
+  assert.deepEqual(pressOf({ tab: 'tests' }), { do: 'load-tests', repository: 'acme/api' })
   assert.ok(JSON.stringify(pressOf({})).includes('state.refresh'))
-})
-
-test('a long list of tests is cut until it is asked for', () => {
-  const rows = Array.from({ length: 20 }, (_, n) => ({ ...fixtures.test1, key: `test:${n}`, testName: `test_${n}` }))
-  const many = { ...fixtures.emptyView, tests: { isLoaded: true, note: null, rows } }
-  assert.ok(drawView(many, onTests).labels.includes('Show all 20') && !drawView(many, onTests).text.includes('test_19'))
-  const all = drawView(many, { ...onTests, allTests: true })
-  assert.ok(all.text.includes('test_19') && !all.labels.includes('Show all 20'))
-})
-
-test('tests that are being read, are none, or cannot be read are said to be so', () => {
-  const pending = new Set([JSON.stringify({ do: 'load-tests', repository: 'acme/api' })])
-  assert.ok(draw(fixtures.empty, { ...onTests, pending }).text.includes('Reading the test results'))
-  assert.ok(draw(fixtures.empty, onTests).text.includes('The test results have not been read'))
-  const withTests = (tests: RepositoryView['tests']) => drawView({ ...fixtures.emptyView, tests }, onTests).text
-  assert.ok(withTests({ isLoaded: true, note: null, rows: [] }).includes('No flaky or broken tests'))
-  assert.equal(count(withTests({ isLoaded: true, note: 'Test Engine is not set up for this repository.', rows: [] }), 'Test Engine is not set up'), 1)
 })
 
 test('what has merged is listed with who and when, and one that has just merged is marked', () => {
