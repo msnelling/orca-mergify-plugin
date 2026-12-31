@@ -45,9 +45,10 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
   rather than suppressing it.
 - **Vendored code:** `src/vendor` holds copies of released packages, as a panel cannot import from
   npm. Never edit them; replace them with a newer release.
-- **Pre-commit hook:** `.pre-commit-config.yaml` runs the lockfile check, lint, type-check, tests and
-  manifest check when a file they depend on is staged, and commitlint on the message. Nothing on GitHub
-  repeats them, so never commit with `--no-verify`. `pre-commit run --all-files` runs all but commitlint.
+- **Pre-commit hook:** `.pre-commit-config.yaml` runs lint, type-check, tests and the
+  manifest check on every commit, the lockfile check when a dependency changes, and commitlint on the
+  message. Nothing on GitHub repeats them, so never commit with `--no-verify`.
+  `pre-commit run --all-files` runs all but commitlint.
 
 ## Live plugin
 

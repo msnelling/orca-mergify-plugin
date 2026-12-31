@@ -18,10 +18,12 @@ concurrency:
 
 jobs:
   review:
-    # Pull requests from forks do not get the token, and those of bots are dependency updates.
+    # Pull requests from forks do not get the token, and those of bots are dependency updates. The action
+    # fails when a bot sets it off, such as by updating the branch of someone's pull request.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.type != 'Bot'
+      github.event.pull_request.user.type != 'Bot' &&
+      github.event.sender.type != 'Bot'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -46,10 +48,13 @@ jobs:
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The default permission mode denies what the allow list does not name. The action would otherwise use
+          # auto mode, which can let more through, and its token can write to the repository.
           # A subagent still running in the background is lost when the run ends, and the review with it.
           claude_args: |
             --model opus
-            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review:*),Read,Write,Grep,Glob"
+            --permission-mode default
+            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review ${{ github.event.pull_request.number }} --comment --body-file review.md),Read,Write,Grep,Glob"
             --disallowedTools "Agent,Task,SendMessage,ScheduleWakeup,Monitor,Workflow"
           prompt: |
             Review pull request #${{ github.event.pull_request.number }} of ${{ github.repository }}.

@@ -51,7 +51,7 @@ a breaking-change guard, security scanners, Renovate updates of `src/vendor`.
 1. A commit from a linked worktree, where git sets `GIT_DIR` for hooks: the checks still pass (Task 1, step 5).
 2. A branch or worktree without `.pre-commit-config.yaml`, sharing the same hooks folder: commits still work
    (Task 1, step 6).
-3. A commit that touches only documentation: the code checks are skipped (Task 1, step 5).
+3. A commit that only deletes a module still in use: the commit fails (Task 1, step 4).
 4. Claude finishes without posting: the job fails (Task 2, step 2).
 5. A pull request that edits the workflow: the action skips itself and the job stays green (Task 2, step 2).
 6. A `package.json` edited without its lockfile: the commit fails (Task 1, step 4).
@@ -81,13 +81,14 @@ a breaking-change guard, security scanners, Renovate updates of `src/vendor`.
 | id | entry | stage | files | pass_filenames |
 | --- | --- | --- | --- | --- |
 | `lockfile` | `bun install --frozen-lockfile --ignore-scripts` | pre-commit | `^(package\.json\|bun\.lock)$` | false |
-| `lint` | `bun lint` | pre-commit | code | false |
-| `type-check` | `bun check` | pre-commit | code | false |
-| `tests` | `bun test` | pre-commit | code | false |
-| `manifest` | `orca plugin validate .` | pre-commit | `^(orca-plugin\.json\|src/.*)$` | false |
+| `lint` | `bun lint` | pre-commit | always | false |
+| `type-check` | `bun check` | pre-commit | always | false |
+| `tests` | `bun test` | pre-commit | always | false |
+| `manifest` | `orca plugin validate .` | pre-commit | always | false |
 | `commit-msg` | `bunx commitlint --edit` | commit-msg | all | true |
 
-  "Code" is one YAML anchor: `^(src/.*|test-preload\.ts|orca-plugin\.json|package\.json|bun\.lock|bunfig\.toml|tsconfig\.json)$`.
+  "Always" is `always_run: true`: pre-commit does not match deleted files against `files`, so a pattern would miss a
+  commit that only deletes. Those four checks take about a second.
   The commit stages are set per hook with `stages`.
 
 - [ ] **Step 3: Install and run everything.** `bun install --frozen-lockfile`, then `pre-commit run --all-files`.
@@ -100,7 +101,7 @@ a breaking-change guard, security scanners, Renovate updates of `src/vendor`.
 - [ ] **Step 5: Update the documents and commit from this worktree.** In `CLAUDE.md`, the fresh checkout step is
   `bun install --frozen-lockfile` alone, and "Pre-commit hook" says what runs and when. In `README.md`, Develop does the same and
   names `pre-commit` (`brew install pre-commit`) as needed. Commit this plan first, alone, as
-  `docs: plan pre-commit checks, Claude review and Renovate` (expected: the code hooks say `Skipped`), then the rest as
+  `docs: plan pre-commit checks, Claude review and Renovate`, then the rest as
   `chore: check every commit with pre-commit`.
 
 - [ ] **Step 6: Commit without the config.** In a temporary `git worktree` at `b61a084`, run
@@ -127,13 +128,14 @@ a breaking-change guard, security scanners, Renovate updates of `src/vendor`.
 - [ ] **Step 2: Write the workflow.**
   - Trigger: `pull_request` with `types: [opened, synchronize]`. Drafts are reviewed too.
   - Concurrency: group `claude-review-<number>`, `cancel-in-progress: true`. Timeout: 30 minutes.
-  - Job condition: `github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot'`.
+  - Job condition: `github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && github.event.sender.type != 'Bot'`.
   - Permissions: `contents: read`, `pull-requests: write`, `id-token: write`; `permissions: {}` at the top.
   - Steps: record the start time in UTC; check out the head commit with `persist-credentials: false`; run the
     action (`id: review`); verify.
   - Action: `claude_code_oauth_token` from the secret `CLAUDE_CODE_OAUTH_TOKEN`; no `github_token`, so that the
-    review comes from `claude[bot]`; `--model opus`;
-    `--allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review:*),Read,Write,Grep,Glob"`;
+    review comes from `claude[bot]`; `--model opus`; `--permission-mode default`, as the action's own default, auto
+    mode, does not hold Claude to the allow list;
+    `--allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review <number> --comment --body-file review.md),Read,Write,Grep,Glob"`;
     `--disallowedTools "Agent,Task,SendMessage,ScheduleWakeup,Monitor,Workflow"`, as a subagent left in the
     background is abandoned when the run ends.
   - Prompt: follow the playbook in this session; read the change with `gh pr diff`; write the review to `review.md`
@@ -171,5 +173,6 @@ a breaking-change guard, security scanners, Renovate updates of `src/vendor`.
 ### After merging
 
 - [ ] **Renovate:** the owner gives its GitHub App access to the repository; its Dependency Dashboard issue appears.
+  Dependabot alerts are turned on in the repository's settings, as Renovate's security fixes start from them.
 - [ ] **Review:** open the next pull request and confirm that `claude[bot]` posts one review and the
   job is green. This cannot be checked earlier.
