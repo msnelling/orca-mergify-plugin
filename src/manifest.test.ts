@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import { assert, test } from 'orca/testing'
-import { AGENTS, BROWSERS, DEFAULT_SETTINGS, FIX_PULL_REQUESTS, POLLS } from './application/settings.ts'
+import { AGENTS, BROWSERS, DEFAULT_SETTINGS, FIX_PULL_REQUESTS, POLLS, PULL_REQUESTS_FROM } from './application/settings.ts'
 
 type Manifest = {
   engines: { orca: string }
@@ -29,6 +29,7 @@ test('declares the settings with the defaults, the choices and the bounds the co
     m.contributes.settings?.map((s) => [s.key, s.type, s.default, s.enum, s.minimum, s.maximum]),
     [
       ['openPullRequestsIn', 'string', DEFAULT_SETTINGS.openPullRequestsIn, [...BROWSERS], undefined, undefined],
+      ['showPullRequestsFrom', 'string', DEFAULT_SETTINGS.showPullRequestsFrom, [...PULL_REQUESTS_FROM], undefined, undefined],
       poll('activePollSeconds'),
       poll('idlePollSeconds'),
       ['fixAgent', 'string', DEFAULT_SETTINGS.fixAgent, [...AGENTS], undefined, undefined],

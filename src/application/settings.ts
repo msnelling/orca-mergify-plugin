@@ -1,6 +1,7 @@
 // The settings orca-plugin.json declares, which Orca also shows on its own page. Their values read as they do there.
 
 export const BROWSERS = ['system browser', 'orca browser'] as const
+export const PULL_REQUESTS_FROM = ['just me', 'everyone'] as const
 export const AGENTS = ['claude', 'codex', 'gemini', 'opencode', 'cursor', 'copilot'] as const
 export const FIX_PULL_REQUESTS = ['ready for review', 'draft'] as const
 /** How often to poll, in seconds: while a pull request is queued, and otherwise. */
@@ -11,6 +12,7 @@ export const POLLS = {
 
 export type PluginSettings = {
   openPullRequestsIn: (typeof BROWSERS)[number]
+  showPullRequestsFrom: (typeof PULL_REQUESTS_FROM)[number]
   fixAgent: (typeof AGENTS)[number]
   fixPullRequestsAs: (typeof FIX_PULL_REQUESTS)[number]
   activePollSeconds: number
@@ -30,6 +32,7 @@ function seconds(value: unknown, { fallback, minimum, maximum }: { fallback: num
 export function settingsFrom(stored: Record<string, unknown>): PluginSettings {
   return {
     openPullRequestsIn: choice(stored.openPullRequestsIn, BROWSERS),
+    showPullRequestsFrom: choice(stored.showPullRequestsFrom, PULL_REQUESTS_FROM),
     fixAgent: choice(stored.fixAgent, AGENTS),
     fixPullRequestsAs: choice(stored.fixPullRequestsAs, FIX_PULL_REQUESTS),
     activePollSeconds: seconds(stored.activePollSeconds, POLLS.activePollSeconds),

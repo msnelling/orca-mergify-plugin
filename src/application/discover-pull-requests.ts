@@ -1,14 +1,18 @@
-import { hasStay, pullRequestKey, type PullRequestState, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
+import { hasStay, pullRequestKey, type PullRequestRef, type PullRequestState, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { lookupPath } from './current-repository.ts'
-import { type LocalProject, type LocalWorkspace, type LocatedPullRequest, type LocatedRepository, ok, type PullRequestLocator, type Refusal, type Result, type TrackedPullRequest, type TrackingState, type Workspaces } from './ports.ts'
+import { type LocalProject, type LocalWorkspace, type LocatedPullRequest, type LocatedRepository, ok, type PullRequestAuthors, type PullRequestLocator, type Refusal, type Result, type TrackedPullRequest, type TrackingState, type Workspaces } from './ports.ts'
 import { pullRequestOf } from './workspace-pull-request.ts'
 
 export type Rows = TrackingState['pullRequests']
 /** What is answered when a pull request can no longer be asked about: no checkout of its repository is left. */
 export type FreshState = PullRequestState | 'out-of-reach' | null
+/** What was held before: the pull requests that are followed, and those of others. */
+export type Known = { tracked: Rows; others: Rows }
 export type Discovery = {
   /** The pull requests to follow, those that were tracked with what had been learnt of their stay in the queue. */
   rows: Rows
+  /** The other open ones, with how they were last known to stand. Null unless they are to be shown. */
+  others: Rows | null
   /** By key, the repositories checked out here. */
   repositories: ReadonlyMap<string, LocatedRepository>
   listedWorkspaces: ReadonlySet<string>
@@ -21,7 +25,7 @@ export type Discovery = {
 }
 export type PullRequestDiscovery = {
   /** Refused when Orca did not list where to look; `report` hears of each lookup that was refused. A full one forgets the lookups before. */
-  discover(tracked: Rows, options: { full: boolean; report: (refusal: Refusal) => void }): Promise<Result<Discovery>>
+  discover(known: Known, options: { full: boolean; report: (refusal: Refusal) => void }): Promise<Result<Discovery>>
 }
 
 type Report = (refusal: Refusal) => void
@@ -31,7 +35,7 @@ type RepositoriesByPath = Map<string, LocatedRepository | null | undefined>
 type UnansweredBranches = ReadonlyMap<string, string>
 /** By key, each repository with one of the paths it is checked out at. */
 type Checkouts = ReadonlyMap<string, LocatedRepository & { path: string }>
-/** By repository key, the open pull requests of the user, where they could be listed. */
+/** By repository key, its open pull requests, where they could be listed. */
 type OpenLists = ReadonlyMap<string, LocatedPullRequest[]>
 type WorkspaceLink = Pick<TrackedPullRequest, 'workspaceId' | 'projectId'>
 
@@ -63,21 +67,36 @@ function rowOf(repository: RepositoryRef, { number, headBranch, ...told }: Locat
   return [key, { ref, workspaceId, projectId, branch: headBranch, ...told, standing, readiness, failedTests }]
 }
 
+function rowsWhere(rows: Rows, isKept: (row: TrackedPullRequest, key: string) => boolean): Rows {
+  return Object.fromEntries(Object.entries(rows).filter(([key, row]) => isKept(row, key)))
+}
+
 /**
- * The rows that outlast a refresh which may not find them again: a stay in the queue is followed to
+ * The followed rows that outlast a refresh which may not find them again: a stay in the queue is followed to
  * its end, and a departure stays on show, whatever became of the workspace; any other row lasts only
  * while the lookup that would find it could not answer.
  */
 function carriedOver(rows: Rows, isUnanswered: (row: TrackedPullRequest) => boolean): Rows {
-  return Object.fromEntries(Object.entries(rows).filter(([, row]) => hasStay(row.standing) || isUnanswered(row)))
+  return rowsWhere(rows, (row) => hasStay(row.standing) || isUnanswered(row))
+}
+
+/** The listed pull requests, with what is held of them and of their workspaces. */
+function rowsIn(lists: OpenLists, checkouts: Checkouts, links: Readonly<Record<string, WorkspaceLink>>, held: Rows): Rows {
+  return Object.fromEntries(
+    [...checkouts].flatMap(([key, { repository }]) =>
+      (lists.get(key) ?? []).map((pullRequest) => rowOf(repository, pullRequest, links[pullRequestKey({ repository, number: pullRequest.number })] ?? NO_WORKSPACE, held))
+    )
+  )
 }
 
 /** Finds the pull requests to follow: those checked out here, and those the user has opened in the same repositories. How they stand in the queue is for the watch to learn. */
-export function createPullRequestDiscovery({ locator, workspaces, focused }: {
+export function createPullRequestDiscovery({ locator, workspaces, focused, includesOthers }: {
   locator: PullRequestLocator
   workspaces: Workspaces
   /** The repository on show, if one is. */
   focused: () => RepositoryRef | null
+  /** Whether the pull requests of others are to be shown too. */
+  includesOthers: () => Promise<boolean>
 }): PullRequestDiscovery {
   /** Asked once per path that `lookupPath` answers, so once per project. */
   async function locateRepositories(projects: LocalProject[], local: LocalWorkspace[], report: Report): Promise<RepositoriesByPath> {
@@ -111,8 +130,8 @@ export function createPullRequestDiscovery({ locator, workspaces, focused }: {
     return row?.state === 'open' || row?.state === 'draft' || isListed ? maxAgeIn(repository) : undefined
   }
 
-  async function listOpen(checkouts: Checkouts, report: Report): Promise<OpenLists> {
-    const asked = await Promise.all([...checkouts].map(async ([key, { path, repository }]) => ({ key, lookup: await locator.openPullRequests(path, { from: 'me', maxAgeMs: maxAgeIn(repository) }) })))
+  async function listOpen(from: PullRequestAuthors, checkouts: Checkouts, report: Report): Promise<OpenLists> {
+    const asked = await Promise.all([...checkouts].map(async ([key, { path, repository }]) => ({ key, lookup: await locator.openPullRequests(path, { from, maxAgeMs: maxAgeIn(repository) }) })))
     const lists = new Map<string, LocatedPullRequest[]>()
     for (const { key, lookup } of asked) {
       if (lookup.ok) lists.set(key, lookup.value)
@@ -162,7 +181,7 @@ export function createPullRequestDiscovery({ locator, workspaces, focused }: {
   }
 
   return {
-    discover: async (tracked, { full, report }) => {
+    discover: async ({ tracked, others }, { full, report }) => {
       if (full) locator.forget()
       const listed = await workspaces.local()
       if (!listed.ok) return listed
@@ -171,16 +190,16 @@ export function createPullRequestDiscovery({ locator, workspaces, focused }: {
       const local = listed.value
       const located = await locateRepositories(listedProjects.value, local, report)
       const checkouts = checkoutsOf(located)
-      const lists = await listOpen(checkouts, report)
-      const { found, unanswered } = await locatePullRequests(local, located, tracked, lists, report)
+      const [mine, everyones] = await Promise.all([listOpen('me', checkouts, report), (await includesOthers()) ? listOpen('everyone', checkouts, report) : null])
+      const { found, unanswered } = await locatePullRequests(local, located, tracked, mine, report)
       /** A repository that is not known to be checked out may be at a path whose lookup was refused. */
-      const isUnlisted = (key: string) => (checkouts.has(key) ? !lists.has(key) : [...located.values()].includes(undefined))
-      const carried = carriedOver(tracked, ({ ref, workspaceId, branch }) => (workspaceId === null ? isUnlisted(repositoryKey(ref.repository)) : unanswered.get(workspaceId) === branch))
-      const opened = [...checkouts].flatMap(([key, { repository }]) =>
-        (lists.get(key) ?? []).map((pullRequest) => rowOf(repository, pullRequest, carried[pullRequestKey({ repository, number: pullRequest.number })] ?? NO_WORKSPACE, tracked))
-      )
+      const isMissingFrom = (lists: OpenLists, { repository }: PullRequestRef) => (checkouts.has(repositoryKey(repository)) ? !lists.has(repositoryKey(repository)) : [...located.values()].includes(undefined))
+      const carried = carriedOver(tracked, ({ ref, workspaceId, branch }) => (workspaceId === null ? isMissingFrom(mine, ref) : unanswered.get(workspaceId) === branch))
+      const rows = { ...carried, ...rowsIn(mine, checkouts, carried, tracked), ...found }
+      const open = everyones && { ...rowsWhere(others, ({ ref }) => isMissingFrom(everyones, ref)), ...rowsIn(everyones, checkouts, {}, { ...others, ...tracked }) }
       return ok({
-        rows: { ...carried, ...Object.fromEntries(opened), ...found },
+        rows,
+        others: open && rowsWhere(open, (_, key) => !(key in rows)),
         repositories: checkouts,
         listedWorkspaces: new Set(local.map(({ id }) => id)),
         freshState: (row) => freshState(row, local, located, report)

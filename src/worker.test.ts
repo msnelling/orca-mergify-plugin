@@ -98,15 +98,17 @@ function routes({ queued = [412], merged = [], statusAnswers = 200, userAnswers 
 
 const hangingFetch = (): FetchLike & { calls: FetchCall[] } => Object.assign(() => new Promise<never>(() => {}), { calls: [] })
 
+const pullRequestJson = (number: number, branch: string) => ({ number, state: 'OPEN', isDraft: false, headRefName: branch, baseRefName: 'main', url: `https://github.com/acme/api/pull/${number}` })
+
 const commandLine: ExecScript = (file, args, { cwd }) => {
   if (file === 'orca') return answered({ ok: true, result: { tabs: [] } })
   if (file === 'mergify') return answered(`${TOKEN}\n`)
   if (args[0] === 'repo') return answered({ nameWithOwner: cwd === webProject.path ? 'acme/web' : 'acme/api', defaultBranchRef: { name: 'main' } })
-  if (args[1] === 'list') return answered([])
+  if (args[1] === 'list') return answered(cwd === '/work/api' && args.at(-1) === '--search=-author:app/mergify' ? [pullRequestJson(430, 'renovate/linter')] : [])
   const branch = args.at(-1) ?? ''
   const number = BRANCHES[branch]
   if (number === undefined) return { exitCode: 1, stdout: '', stderr: 'no pull requests found' }
-  return answered({ number, state: 'OPEN', isDraft: false, headRefName: branch, baseRefName: 'main', url: `https://github.com/acme/api/pull/${number}` })
+  return answered(pullRequestJson(number, branch))
 }
 
 /** What Orca says of the focused workspace. */
@@ -652,6 +654,22 @@ test('a failing check is dispatched at by the pull request it is tracked under',
   assert.deepEqual(await b.worker.request('fix.dispatch', { kind: 'check', pullRequest: 'acme/api#409', checkName: 'ci / test', projectId: null }), { ok: true })
   const [created] = b.host.callsOf('workspace.create') as { prompt: string }[]
   assert.ok(created.prompt.includes('pull request #409 of acme/api'))
+  await b.worker.deactivate()
+})
+
+test('with the setting for it the pull requests of others are shown, and one that is queued becomes one of the user', async () => {
+  const b = await boot()
+  await b.settle()
+  const numbers = async () => {
+    const { pullRequests, others } = viewIn((await b.worker.request('state.get')) as Snapshot)
+    return { own: pullRequests.map(({ number }) => number).includes(430), others: others.map(({ number }) => number) }
+  }
+  assert.deepEqual(await numbers(), { own: false, others: [] })
+  await b.worker.request('settings.change', { key: 'showPullRequestsFrom', value: 'everyone' })
+  await b.settle()
+  assert.deepEqual(await numbers(), { own: false, others: [430] })
+  assert.deepEqual(await b.worker.request('queue.add', { pullRequest: 'acme/api#430' }), { ok: true })
+  assert.deepEqual(await numbers(), { own: true, others: [] })
   await b.worker.deactivate()
 })
 

@@ -66,6 +66,7 @@ export type MergedRow = { number: number; title: string; url: string; author: st
 export type TestsSection = { isLoaded: boolean; note: string | null; rows: TestRow[] }
 /**
  * `pullRequests` are the user's own: the focused one first, then those that left, are queued, requested, open and draft.
+ * `others` are the open ones of other people, in the same order, while the settings have them shown.
  * `line` is the whole queue in order. `placeholder` is what to say in place of a queue that has yet to be read, could not be, or is not
  * there; an empty `line` without one is an empty queue. `pause` is set while the queue is paused. `merged` holds the latest
  * few, newest first. `tests` is null when there is no queue to go with them.
@@ -74,6 +75,7 @@ export type RepositoryView = {
   name: string
   defaultBranch: string
   pullRequests: PullRequestRow[]
+  others: PullRequestRow[]
   line: QueuePlace[]
   batches: BatchRow[]
   forming: FormingRow[]

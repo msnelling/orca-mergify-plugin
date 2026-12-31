@@ -92,6 +92,8 @@ type Overrides = {
   pullRequests?: Record<string, LocatedPullRequest | null>
   /** The open pull requests of the user, checked out or not. */
   mine?: LocatedPullRequest[]
+  /** The open pull requests of everyone, which are listed only when these are given; looked at on each listing. */
+  everyones?: LocatedPullRequest[]
   departures?: Result<DepartureEvent[]>
   failedTests?: Result<string[]>
   verdicts?: Result<TestVerdict[]>
@@ -134,7 +136,7 @@ export function harness(over: Overrides = {}) {
     const state = options?.maxAgeMs === 0 ? over.freshState?.[branch] : undefined
     return ok(found && state ? { ...found, state } : found)
   }
-  locator.openPullRequests = async () => (over.locatorRefusal ? refuse(over.locatorRefusal) : ok(over.mine ?? []))
+  locator.openPullRequests = async (_, { from }) => (over.locatorRefusal ? refuse(over.locatorRefusal) : ok((from === 'me' ? over.mine : over.everyones) ?? []))
   mergeQueue.read = async () => over.read ?? ok(readingOf())
   mergeQueue.departuresSince = async () => over.departures ?? ok([])
   testHealth.failedTests = async () => over.failedTests ?? ok([])
@@ -144,7 +146,7 @@ export function harness(over: Overrides = {}) {
     credentials,
     mergeQueue,
     testHealth,
-    discovery: createPullRequestDiscovery({ locator, workspaces, focused: () => over.focused ?? null }),
+    discovery: createPullRequestDiscovery({ locator, workspaces, focused: () => over.focused ?? null, includesOthers: async () => over.everyones !== undefined }),
     store,
     notifier,
     clock,

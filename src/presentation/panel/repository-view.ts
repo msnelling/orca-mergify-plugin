@@ -143,17 +143,16 @@ function checksSaid({ kind, checks }: PullRequestRow): Part {
   return html`<span class="spoken">${checks.failed > 0 ? 'Checks failed' : 'Checks running'}</span>`
 }
 
-/** One line for a pull request of the user's: what can be done about it takes the place of its state. */
-function ownRow(model: PanelModel, row: PullRequestRow): Html {
+/** One line for a pull request that has no card: what can be done about it takes the place of its state. */
+function compactRow(model: PanelModel, row: PullRequestRow): Html {
   const { key, kind, readiness, number, title, branch, url } = row
   const label = readiness === 'waiting' ? 'Queue when ready' : 'Queue'
   return html`<li id="own ${key}"><div class="row">${stateIcon(row)}${opener(model, key, url, html`<i>#${number}</i> ${title || branch}`)}${checksSaid(row)}
     ${kind === 'open' ? button(model, readiness === 'waiting' ? 'quiet' : 'secondary', label, queue(key), 'Adding…', `#${number}`) : standingBadge(row)}</div>${refusalAt(model, key)}</li>`
 }
 
-/** What does not stand in the line. */
-function waitingToJoin({ model }: Shown, rows: readonly PullRequestRow[]): Part {
-  return rows.length > 0 && section('own', 'git-pull-request', 'Your other pull requests', rows.length, null, html`<ul>${rows.map((row) => ownRow(model, row))}</ul>`)
+function rowsSection({ model }: Shown, id: 'own' | 'others', title: string, rows: readonly PullRequestRow[]): Part {
+  return rows.length > 0 && section(id, 'git-pull-request', title, rows.length, null, html`<ul>${rows.map((row) => compactRow(model, row))}</ul>`)
 }
 
 // The line
@@ -182,7 +181,7 @@ export function overview(model: PanelModel, watching: readonly WatchedSummary[],
     const { line, pullRequests } = summary
     const inLine = new Set(line.map(({ key }) => key))
     const others = pullRequests.filter(({ key }) => !inLine.has(key))
-    const rest = pullRequests.length === 0 ? html`<p class="row"><span class="quiet">No pull requests of yours</span></p>` : others.length > 0 && html`<ul>${others.map((row) => ownRow(model, row))}</ul>`
+    const rest = pullRequests.length === 0 ? html`<p class="row"><span class="quiet">No pull requests of yours</span></p>` : others.length > 0 && html`<ul>${others.map((row) => compactRow(model, row))}</ul>`
     return otherQueue({ model, now }, summary, rest)
   })}`
 }
@@ -226,14 +225,15 @@ function mergedSection({ model, now }: Shown, repository: string, rows: readonly
 
 /** `elsewhere` says which other repositories are watched. */
 export function repositoryScreen(model: PanelModel, view: RepositoryView, elsewhere: string, now: number): Html {
-  const { name, pullRequests, tests, merged, placeholder } = view
+  const { name, pullRequests, others, tests, merged, placeholder } = view
   const shown = { model, now }
   const cards = pullRequests.filter(({ isFocused, kind }) => isFocused || kind === 'left')
   const inLine = new Set(view.line.map(({ key }) => key))
-  const others = pullRequests.filter((row) => !cards.includes(row) && !inLine.has(row.key))
+  /** What stands neither in a card nor in the line. */
+  const remaining = (rows: readonly PullRequestRow[]) => rows.filter((row) => !cards.includes(row) && !inLine.has(row.key))
   const focused = pullRequests.find(({ isFocused }) => isFocused)?.key ?? null
   if (placeholder === 'no-queue') return html`${cards.map((row) => card(shown, row))}<p class="block quiet">This repository has no merge queue.${elsewhere}</p>`
   const isOnTests = tests !== null && model.tab === 'tests'
   return html`${tests && html`<nav class="tabs" aria-label="View">${tab(model, 'queue', 'Queue', placeholder === null ? view.line.length : null)}${tab(model, 'tests', 'Flaky tests', tests.isLoaded ? tests.rows.length : null)}</nav>`}
-    ${isOnTests ? testsTab(model, name, tests) : html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused)}${waitingToJoin(shown, others)}${mergedSection(shown, name, merged)}`}`
+    ${isOnTests ? testsTab(model, name, tests) : html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused)}${rowsSection(shown, 'own', 'Your other pull requests', remaining(pullRequests))}${rowsSection(shown, 'others', 'Pull requests from others', remaining(others))}${mergedSection(shown, name, merged)}`}`
 }

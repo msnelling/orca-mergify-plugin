@@ -126,6 +126,15 @@ test('the others that are not queued have rows of their own; those that are stan
   assert.match(draw(fixtures.ready).text, /#421 \| Paginate the export \| Checks failed \| Queue when ready \| #422 \| Try the new parser \| Draft/)
 })
 
+test('the open pull requests of others stand below those of the user, without those in the line', () => {
+  const others = [fixtures.own(430, 'Bump the linter', { readiness: 'waiting' }), fixtures.own(414, 'Show who invited a member', { kind: 'queued' })]
+  const { text, buttons } = drawView({ ...fixtures.queuedView, others })
+  assert.match(text, /Your other pull requests \| 1 \| #418 .* Pull requests from others \| 1 \| #430 \| Bump the linter \| Queue when ready \| Recently merged/)
+  assert.equal(count(text, 'Show who invited a member'), 1)
+  assert.ok(buttons.some(({ press }) => 'name' in press && press.name === 'queue.add' && press.input.pullRequest === 'acme/api#430'))
+  assert.ok(!draw(fixtures.queued).text.includes('from others'))
+})
+
 // The line
 
 test('the whole queue is shown in order, whoever is in it, by batch with the progress of its checks', () => {
@@ -347,8 +356,8 @@ const chosen = (markup: string) => [...markup.matchAll(/<option value="([^"]*)" 
 
 test('the settings show what is set, each with a label, and the account to disconnect', () => {
   const { markup, text, labels } = settingsWith({})
-  assert.deepEqual(chosen(markup), [['system browser', 'Your default browser'], ['claude', 'Claude'], ['ready for review', 'Ready for review'], ['30', '30 seconds'], ['300', '5 minutes']])
-  assert.deepEqual(chosen(settingsWith({ fixPullRequestsAs: 'draft' }).markup)[2], ['draft', 'Draft'])
+  assert.deepEqual(chosen(markup), [['system browser', 'Your default browser'], ['just me', 'Just me'], ['claude', 'Claude'], ['ready for review', 'Ready for review'], ['30', '30 seconds'], ['300', '5 minutes']])
+  assert.deepEqual(chosen(settingsWith({ fixPullRequestsAs: 'draft' }).markup)[3], ['draft', 'Draft'])
   for (const [, id] of markup.matchAll(/<select id="([^"]*)"/g)) assert.ok(markup.includes(`<label for="${id}">`))
   assert.deepEqual(labels, ['Back', 'Disconnect'])
   assert.equal(count(text, 'Signed in as octo-dev'), 1)
@@ -357,7 +366,7 @@ test('the settings show what is set, each with a label, and the account to disco
 test("choosing Orca's browser says what it needs; an interval set elsewhere is still offered", () => {
   assert.ok(!settingsWith({}).text.includes('signed in to GitHub'))
   assert.ok(settingsWith({ openPullRequestsIn: 'orca browser' }).text.includes("signed in to GitHub in Orca's browser"))
-  assert.deepEqual(chosen(settingsWith({ activePollSeconds: 45, idlePollSeconds: 3600 }).markup).slice(3), [['45', '45 seconds'], ['3600', '1 hour']])
+  assert.deepEqual(chosen(settingsWith({ activePollSeconds: 45, idlePollSeconds: 3600 }).markup).slice(4), [['45', '45 seconds'], ['3600', '1 hour']])
 })
 
 test('a refused setting says so beside it', () => {

@@ -63,7 +63,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     credentials,
     mergeQueue: mergify,
     testHealth: mergify,
-    discovery: createPullRequestDiscovery({ locator: cli, workspaces, focused: () => current.held()?.repository ?? null }),
+    discovery: createPullRequestDiscovery({ locator: cli, workspaces, focused: () => current.held()?.repository ?? null, includesOthers: async () => (await settings.read()).showPullRequestsFrom === 'everyone' }),
     store,
     notifier: announcer,
     clock,
@@ -76,7 +76,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     }
   })
   const current = createCurrentRepository({ workspaces, locator: cli, isConnected: () => watch.state().connected })
-  const actions = createQueueActions({ credentials, mergeQueue: mergify, workspaces, locator: cli, store, clock, refresh: (repository) => refresh({ repository }) })
+  const actions = createQueueActions({ credentials, mergeQueue: mergify, workspaces, locator: cli, store, clock, untracked: (key) => watch.state().others[key], refresh: (repository) => refresh({ repository }) })
   const backlog = createTestBacklog({ testHealth: mergify, store, refresh: (repository) => refresh({ repository }) })
   const connection = createConnection({
     credentials,

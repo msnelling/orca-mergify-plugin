@@ -45,9 +45,13 @@ it, press **Disconnect** in the panel's settings or run the `Mergify: Disconnect
 
 ## Settings
 
-Press **Settings** in the panel to choose where pull requests open, which agent fixes tests, whether its
-pull requests open as drafts, and how often the queue is checked. Orca's own Settings, under Plugins, has
-the same ones. Opening a pane in Orca needs the `orca` command line tool.
+Press **Settings** in the panel to choose where pull requests open, whose are shown, which agent fixes
+tests, whether its pull requests open as drafts, and how often the queue is checked. Orca's own Settings,
+under Plugins, has the same ones. Opening a pane in Orca needs the `orca` command line tool.
+
+With **Show pull requests from** set to everyone, the panel also lists what others have open in the
+repository on show, up to the newest 100. You are not notified of those, unless you queue one: from then
+on it is followed as your own.
 
 ## Layout
 
