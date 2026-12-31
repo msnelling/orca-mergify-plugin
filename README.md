@@ -6,7 +6,11 @@ work on flaky tests.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-  <img src="docs/images/panel-light.png" width="380" alt="The Mergify panel: a pull request that left the queue because a flaky test failed, with buttons to queue it again, fix the test with an agent or quarantine it. Below it are the merge queue, another pull request and what merged recently.">
+  <img src="docs/images/panel-light.png" width="380" align="top" alt="The Mergify panel: a pull request that left the queue because a flaky test failed, with buttons to queue it again, fix the test with an agent or quarantine it. Below it are the merge queue, another pull request and what merged recently.">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tests-dark.png">
+  <img src="docs/images/tests-light.png" width="380" align="top" alt="The panel's Tests tab: how many of the repository's tests are broken, flaky, quarantined, dormant and healthy, then the broken and flaky ones. One is open, showing how often it fails, since which pull request, where it runs, its history and its latest error.">
 </picture>
 
 ## What it does

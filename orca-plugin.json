@@ -3,7 +3,13 @@
   "id": "mergify",
   "name": "Mergify",
   "version": "0.1.0",
-  "description": "Queue pull requests, watch the merge queue and fix flaky tests with Mergify.",
+  "description": "Unofficial Mergify plugin: queue pull requests, watch the merge queue and fix flaky tests.",
+  "repository": "https://github.com/msnelling/orca-mergify-plugin",
+  "license": "MIT",
+  "cover": {
+    "path": "docs/images/cover.png",
+    "alt": "The Mergify panel, dark and light: a pull request that left the merge queue after a flaky test failed, and the Tests tab with one flaky test opened."
+  },
   "engines": {
     "orca": ">=1.4.274"
   },
