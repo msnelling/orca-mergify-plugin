@@ -1,8 +1,8 @@
 import { assert, test } from 'orca/testing'
 
+import { testReading } from '../domain/fixtures.ts'
 import type { FixTarget } from '../domain/fix-dispatch.ts'
 import type { TestFacts } from '../domain/test-facts.ts'
-import type { TestReading } from '../domain/tracked-test.ts'
 import { createFixDispatcher } from './dispatch-fix.ts'
 import { fakeLauncher, fakeLocator, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
 import { EMPTY_TRACKING, type FixAgentLauncher, type LaunchedFix, type LocalProject, ok, type Result, refuse, type TestHealth, type TrackingState } from './ports.ts'
@@ -15,7 +15,7 @@ const checkLint: FixTarget = { kind: 'check', pullRequest: ref409, checkName: 'b
 const launched: LaunchedFix = { workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true }
 
 const at = Date.parse('2026-12-31T02:25:46Z')
-const loginReading: TestReading = { testId: 't-login', name: 'test_login_timeout', health: 'flaky', impact: 'high', since: at, place: { pipeline: 'CI', job: 'unit' }, state: null }
+const loginReading = testReading({ since: at })
 const loginFacts: TestFacts = {
   profile: { failureRate: 0.082, successRate: 0.918, lastFailureAt: at, lastSuccessAt: at, file: null, functionName: null, framework: null, frameworkVersion: null, language: null },
   changes: [{ at, health: 'flaky', exceptionType: null, pullRequest: { number: 405, title: 'Change 405' } }],

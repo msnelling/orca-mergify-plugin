@@ -1,6 +1,8 @@
-import { HEALTH_RANK, type Health, type Impact, impactRank, isFailing } from './test-health.ts'
+import { type Health, higherImpact, type Impact, impactRank, isFailing, worseHealth } from './test-health.ts'
 
 export type TestPlace = { pipeline: string; job: string }
+export const placeText = ({ pipeline, job }: TestPlace) => `${pipeline}, ${job}`
+
 /** One of Mergify's rows: a test in one pipeline and job of the default branch. `since` is in epoch milliseconds. */
 export type TestReading = { testId: string; name: string; health: Health; impact: Impact | null; since: number | null; place: TestPlace; state: 'quarantined' | 'skipped' | null }
 /** Without a `branch`, `pipeline` or `job` it covers every one. `health` is null without recent runs; `at` is in epoch milliseconds. */
@@ -50,8 +52,8 @@ function stateOf(rows: readonly TestReading[], quarantines: readonly Quarantine[
 
 function fromRows(rows: readonly TestReading[], quarantines: Quarantine[]): TrackedTest {
   const [first] = rows
-  const health = rows.reduce((worst, row) => (HEALTH_RANK[row.health] > HEALTH_RANK[worst] ? row.health : worst), first.health)
-  const impact = rows.reduce((highest, row) => (impactRank(row.impact) > impactRank(highest) ? row.impact : highest), first.impact)
+  const health = rows.map((row) => row.health).reduce(worseHealth)
+  const impact = rows.map((row) => row.impact).reduce(higherImpact)
   const starts = rows.flatMap((row) => (row.health === health && row.since !== null ? [row.since] : []))
   return {
     testId: first.testId,

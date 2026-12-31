@@ -269,17 +269,15 @@ const isFailureFirst = shape<WireFailureFirst>({
   failed_jobs: arrayOf(shape<WireFailureFirst['failed_jobs'][number]>({ failing_tests: arrayOf(isString) }))
 })
 
-const toVerdicts = (pages: readonly WireSearch[]): TestVerdict[] =>
+const toVerdicts = (rows: readonly WireTest[]): TestVerdict[] =>
   mergeVerdicts(
-    pages.flatMap(({ tests }) =>
-      tests.map((row) => ({
-        testId: row.test_id,
-        name: row.test_name,
-        health: row.health_status,
-        impact: row.failed_executions_impact,
-        quarantined: row.state === 'quarantined'
-      }))
-    )
+    rows.map((row) => ({
+      testId: row.test_id,
+      name: row.test_name,
+      health: row.health_status,
+      impact: row.failed_executions_impact,
+      quarantined: row.state === 'quarantined'
+    }))
   )
 
 const toTestReading = (row: WireReading): TestReading => ({
@@ -648,9 +646,9 @@ export function createMergifyClient(deps: {
     const answer = await searchTests(repository, isReadings, 'name' in which ? { test_name: which.name } : { health_status: which.healths }, BACKLOG_PAGE_LIMIT)
     if (!answer.ok) return answer
     const { pages, truncated } = answer.value
-    const readings = pages.flatMap((page) => page.tests.map(toTestReading))
+    const rows = pages.flatMap((page) => page.tests)
     // Mergify takes a name for a pattern, which can match other tests too.
-    return ok({ readings: 'name' in which ? readings.filter(({ name }) => name === which.name) : readings, truncated })
+    return ok({ readings: ('name' in which ? rows.filter((row) => row.test_name === which.name) : rows).map(toTestReading), truncated })
   }
 
   async function quarantines(repository: RepositoryRef): Promise<Result<{ quarantines: Quarantine[]; truncated: boolean }>> {
@@ -679,15 +677,15 @@ export function createMergifyClient(deps: {
   /** All or nothing: a test missing from a partial answer would pass for healthy. */
   async function verdicts(repository: RepositoryRef, testNames: readonly string[]): Promise<Result<TestVerdict[]>> {
     const room = URL_LIMIT - `${BASE_URL}${testSearchPath(repository)}${queryString(SEARCH_PAGE_SIZE)}`.length
-    const pages: WireSearch[] = []
+    const rows: WireTest[] = []
     // No name makes no batch: with nothing to filter on, Mergify would answer every test of the repository.
     for (const batch of batchByQueryLength('test_name', testNames, room)) {
       const answer = await searchTests(repository, isSearch, { test_name: batch }, VERDICT_PAGE_LIMIT)
       if (!answer.ok) return answer
       if (answer.value.truncated) return refuse('unexpected-response')
-      pages.push(...answer.value.pages)
+      rows.push(...answer.value.pages.flatMap((page) => page.tests))
     }
-    return ok(toVerdicts(pages))
+    return ok(toVerdicts(rows))
   }
 
   async function quarantine(repository: RepositoryRef, testName: string, reason: string): Promise<Result<void>> {

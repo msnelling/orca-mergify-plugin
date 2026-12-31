@@ -8,7 +8,7 @@ import { view } from './view.ts'
 const UNESCAPED: Record<string, string> = { '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>', '&amp;': '&' }
 export const plain = (markup: string) => markup.replace(/&\w+;|&#39;/g, (entity) => UNESCAPED[entity] ?? entity)
 /** What can be read, each run of text on its own. */
-export const textsIn = (markup: string) => markup.split(/<[^>]*>/).map((text) => plain(text).replace(/\s+/g, ' ').trim()).filter((text) => text !== '')
+const textsIn = (markup: string) => markup.split(/<[^>]*>/).map((text) => plain(text).replace(/\s+/g, ' ').trim()).filter((text) => text !== '')
 
 export function draw(snapshot: Snapshot | null, over: Partial<PanelModel> = {}) {
   const whole = view({ ...INITIAL, snapshot, ...over }, fixtures.NOW).markup

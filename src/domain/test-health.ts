@@ -3,8 +3,7 @@ export type Impact = 'low' | 'medium' | 'high'
 export type TestVerdict = { testId: string; name: string; health: Health; impact: Impact | null; quarantined: boolean }
 export type TestAvailability = 'available' | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked'
 
-/** The worse, the higher. */
-export const HEALTH_RANK: Record<Health, number> = { healthy: 0, dormant: 1, flaky: 2, broken: 3 }
+const HEALTH_RANK: Record<Health, number> = { healthy: 0, dormant: 1, flaky: 2, broken: 3 }
 const IMPACT_RANK: Record<Impact, number> = { low: 1, medium: 2, high: 3 }
 
 export function offersQuarantine(v: TestVerdict): boolean {
@@ -48,10 +47,18 @@ export function isFailing(health: Health): boolean {
 function combine(a: TestVerdict, b: TestVerdict): TestVerdict {
   return {
     ...a,
-    health: HEALTH_RANK[b.health] > HEALTH_RANK[a.health] ? b.health : a.health,
-    impact: impactRank(b.impact) > impactRank(a.impact) ? b.impact : a.impact,
+    health: worseHealth(a.health, b.health),
+    impact: higherImpact(a.impact, b.impact),
     quarantined: a.quarantined || b.quarantined
   }
+}
+
+export function worseHealth(a: Health, b: Health): Health {
+  return HEALTH_RANK[b] > HEALTH_RANK[a] ? b : a
+}
+
+export function higherImpact(a: Impact | null, b: Impact | null): Impact | null {
+  return impactRank(b) > impactRank(a) ? b : a
 }
 
 export function impactRank(impact: Impact | null): number {

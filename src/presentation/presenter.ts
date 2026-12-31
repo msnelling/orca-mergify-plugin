@@ -12,15 +12,16 @@ import {
 } from '../application/ports.ts'
 import type { PluginSettings } from '../application/settings.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
+import { flatten } from '../domain/text.ts'
 import { mayFix, type TrackedTest } from '../domain/tracked-test.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import { pullRequestOf } from '../application/workspace-pull-request.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
 import { type PullRequestPhase, phaseOf, pullRequestKey, type QueueBatch, type QueueEntry, type QueueMerge, type QueuePlace as Place, type QueueStanding, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { offersCheckFix, offersFix, offersQuarantine, type TestVerdict } from '../domain/test-health.ts'
-import type { ActionResult, BatchRow, CheckRow, ConnectAttempt, ConnectFailure, FixState, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection, WatchedSummary } from './protocol.ts'
-import { figuresOf, lacksQuarantine, trackedTestRow } from './tests-presenter.ts'
-import { cut, flatten } from './text.ts'
+import type { ActionResult, BatchRow, CheckRow, ConnectAttempt, ConnectFailure, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection, WatchedSummary } from './protocol.ts'
+import { type FixOffer, figuresOf, lacksQuarantine, trackedTestRow } from './tests-presenter.ts'
+import { cut } from './text.ts'
 
 export type PresenterInput = {
   watch: WatchState
@@ -135,7 +136,7 @@ function reasonOf(reason: string | null): string | null {
   return flatten(reason ?? '') || null
 }
 
-function fixOffer(target: FixTarget, offered: boolean, { dispatches }: Offers): { key: string; canFix: boolean; fix: FixState } {
+function fixOffer(target: FixTarget, offered: boolean, { dispatches }: Offers): FixOffer {
   const key = fixTargetKey(target)
   const dispatch = dispatches.find((d) => d.key === key)
   return { key, canFix: offered && !dispatch, fix: dispatch ? { workspaceId: dispatch.workspaceId, agentStarted: dispatch.agentStarted } : null }

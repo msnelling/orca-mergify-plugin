@@ -1,14 +1,15 @@
 import { assert, test } from 'orca/testing'
 import type { BacklogView } from '../application/test-backlog.ts'
 import { repo } from '../application/watch-harness.ts'
+import { quarantined, testReading } from '../domain/fixtures.ts'
 import type { TestFacts, TestFailure } from '../domain/test-facts.ts'
 import { type Quarantine, type TestReading, trackedTests } from '../domain/tracked-test.ts'
 import { figuresOf, trackedTestRow } from './tests-presenter.ts'
 
 const AT = Date.parse('2026-12-31T02:25:46Z')
 const NAME = 'tests/audit.spec.ts > Audit log > opens the details'
-const reading = (over: Partial<TestReading> = {}): TestReading => ({ testId: 't-1', name: NAME, health: 'flaky', impact: 'low', since: AT, place: { pipeline: 'Nightly', job: 'e2e' }, state: null, ...over })
-const held = (over: Partial<Quarantine> = {}): Quarantine => ({ id: 'q-1', testId: 't-1', name: NAME, health: 'flaky', byHand: true, reason: 'Times out', at: 500, endsWhenHealthy: false, branch: null, pipeline: null, job: null, ...over })
+const reading = (over: Partial<TestReading> = {}) => testReading({ testId: 't-1', name: NAME, impact: 'low', since: AT, place: { pipeline: 'Nightly', job: 'e2e' }, ...over })
+const held = (over: Partial<Quarantine> = {}) => quarantined({ testId: 't-1', name: NAME, ...over })
 const view = (over: Partial<BacklogView> = {}): BacklogView => ({
   repository: repo, availability: 'available', tests: trackedTests([reading()], []), truncated: { unhealthy: false, dormant: false, quarantined: false }, healthy: 1284, quarantineProblem: null, facts: new Map(), problem: null, ...over
 })

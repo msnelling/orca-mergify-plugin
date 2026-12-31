@@ -2,7 +2,7 @@ import { type FixDispatch, fixTargetKey, hasEnded } from '../domain/fix-dispatch
 import { type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import type { TestFacts } from '../domain/test-facts.ts'
 import { isHealthyTest, quarantineReason, type TestAvailability } from '../domain/test-health.ts'
-import { appliesOn, type TrackedTest, trackedTests } from '../domain/tracked-test.ts'
+import { appliesOn, mayLift, type TrackedTest, trackedTests } from '../domain/tracked-test.ts'
 import { ok, type Refusal, type RefusalCode, type Result, refuse, type TestHealth, type TrackingStore } from './ports.ts'
 
 export type BacklogView = {
@@ -65,7 +65,7 @@ export function createTestBacklog(deps: {
       repository,
       availability: 'available',
       tests: [],
-      truncated: { unhealthy: false, dormant: dormant.ok ? dormant.value.truncated : null, quarantined: quarantines.ok && quarantines.value.truncated },
+      truncated: { unhealthy: unhealthy.ok && unhealthy.value.truncated, dormant: dormant.ok ? dormant.value.truncated : null, quarantined: quarantines.ok && quarantines.value.truncated },
       healthy: healthy.ok ? healthy.value : null,
       quarantineProblem: quarantines.ok ? null : quarantines.refusal,
       facts,
@@ -77,7 +77,7 @@ export function createTestBacklog(deps: {
     }
     const readings = [...unhealthy.value.readings, ...(dormant.ok ? dormant.value.readings : [])]
     const applying = quarantines.ok ? quarantines.value.quarantines.filter((quarantine) => appliesOn(quarantine, branch)) : []
-    return { ...found, tests: trackedTests(readings, applying), truncated: { ...found.truncated, unhealthy: unhealthy.value.truncated } }
+    return { ...found, tests: trackedTests(readings, applying) }
   }
 
   /** Answers whether the answer was still wanted when it came. */
@@ -155,7 +155,7 @@ export function createTestBacklog(deps: {
     },
     lift: async (repository, testId) => {
       const test = view !== null && repositoryKey(view.repository) === repositoryKey(repository) ? view.tests.find((one) => one.testId === testId) : undefined
-      if (!test || test.quarantines.length === 0) return refuse('not-quarantined')
+      if (!test || !mayLift(test)) return refuse('not-quarantined')
       const results: Result<void>[] = []
       for (const { id } of test.quarantines) results.push(await testHealth.lift(repository, id))
       await readBack(repository)

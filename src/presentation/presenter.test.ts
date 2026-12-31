@@ -4,7 +4,8 @@ import type { ConnectionState } from '../application/connection.ts'
 import type { CurrentRepository, FocusedRepository } from '../application/current-repository.ts'
 import { DEFAULT_SETTINGS } from '../application/settings.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
-import { type TestReading, trackedTests } from '../domain/tracked-test.ts'
+import { quarantined, testReading } from '../domain/fixtures.ts'
+import { trackedTests } from '../domain/tracked-test.ts'
 import { dispatchLogin, flakyLogin, merge405, readingOf, ref409, ref412, ref418, repo, webRepo } from '../application/watch-harness.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
@@ -341,9 +342,8 @@ test('a host that does not answer is a note, and what is held stays on show', ()
   assert.deepEqual([snapshotOf(watch).notes, shown(watch).pullRequests.length], [['Orca is not answering; retrying.'], 1])
 })
 
-const readingOfTest = (over: Partial<TestReading>): TestReading => ({ testId: 't-login', name: 'test_login_timeout', health: 'flaky', impact: 'high', since: 1000, place: { pipeline: 'CI', job: 'unit' }, state: null, ...over })
-const [trackedLogin] = trackedTests([readingOfTest({})], [])
-const [trackedInvoice] = trackedTests([readingOfTest({ testId: 't-invoice', name: 'test_invoice_totals', health: 'broken', impact: null })], [])
+const [trackedLogin] = trackedTests([testReading()], [])
+const [trackedInvoice] = trackedTests([testReading({ testId: 't-invoice', name: 'test_invoice_totals', health: 'broken', impact: null })], [])
 
 const NOT_LOADED = { isLoaded: false, note: null, figures: null, rows: [] }
 
@@ -367,7 +367,7 @@ test('a backlog without tests has figures, and no note', () => {
 })
 
 test('dormant tests, and healthy ones that are quarantined, are among the rows', () => {
-  const tests = trackedTests([readingOfTest({ health: 'dormant' })], [{ id: 'q-1', testId: 't-hook', name: 'test_webhook', health: 'healthy', byHand: true, reason: '', at: 1, endsWhenHealthy: false, branch: null, pipeline: null, job: null }])
+  const tests = trackedTests([testReading({ health: 'dormant' })], [quarantined({ testId: 't-hook', name: 'test_webhook', health: 'healthy' })])
   assert.deepEqual(testsOf(state(), view('available', { tests })).rows.map(({ testName, canFix, canLift }) => [testName, canFix, canLift]), [['test_webhook', false, true], ['test_login_timeout', false, false]])
 })
 

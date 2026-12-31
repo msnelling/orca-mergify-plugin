@@ -3,9 +3,10 @@ import type { BacklogView } from '../application/test-backlog.ts'
 import { pullRequestKey, pullRequestUrl, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { latestChange, latestFailure, type TestFacts } from '../domain/test-facts.ts'
 import { readTestName } from '../domain/test-name.ts'
-import { isIn, mayLift, mayQuarantine, type Quarantine, type TestFilter, type TestPlace, type TrackedTest } from '../domain/tracked-test.ts'
+import { flatten } from '../domain/text.ts'
+import { isIn, mayLift, mayQuarantine, placeText, type Quarantine, type TestFilter, type TrackedTest } from '../domain/tracked-test.ts'
 import type { FactsRow, Figure, FixState, QuarantineRow, TestFigures, TrackedTestRow } from './protocol.ts'
-import { cut, flatten } from './text.ts'
+import { cut } from './text.ts'
 
 export type FixOffer = { key: string; canFix: boolean; fix: FixState }
 
@@ -27,8 +28,6 @@ export function figuresOf({ tests, truncated, healthy, quarantineProblem }: Back
     healthy
   }
 }
-
-const placeText = ({ pipeline, job }: TestPlace) => `${pipeline}, ${job}`
 
 function coverOf({ pipeline, job }: Quarantine): string | null {
   if (job === null) return pipeline

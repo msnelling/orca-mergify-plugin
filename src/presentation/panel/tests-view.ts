@@ -3,11 +3,11 @@ import { rateText } from '../../domain/test-facts.ts'
 import type { Health } from '../../domain/test-health.ts'
 import { isIn, type TestFilter } from '../../domain/tracked-test.ts'
 import type { FactsRow, Figure, FixRequest, QuarantineRow, TestFigures, TestsSection, TrackedTestRow } from '../protocol.ts'
-import { agentBadge, fixControls } from './fix-view.ts'
+import { agentBadge, fixControls, quarantineButton } from './fix-view.ts'
 import { type Html, html, type Part } from './html.ts'
 import { type IconName, icon } from './icons.ts'
 import { type PanelModel, type Press, type RequestPress, TESTS } from './model.ts'
-import { ago, badge, busyLine, button, capitalised, lasting, notesOf, opener, pressable, refusalAt } from './parts.ts'
+import { ago, badge, busyLine, button, capitalised, isPending, lasting, notesOf, opener, pressable, refusalAt } from './parts.ts'
 
 /** More tests than this are shown only when asked for. */
 const TESTS_AT_FIRST = 15
@@ -130,7 +130,7 @@ function readDetails({ repository, testId }: TrackedTestRow, subject: string): R
 /** What has to be asked for, as it is when the row is opened. */
 function details(model: PanelModel, { facts }: TrackedTestRow, reading: RequestPress, now: number): Part {
   if (facts === 'unreadable') return html`<p class="quiet">The details could not be read.</p><div class="choices">${button(model, 'secondary', 'Try again', reading, 'Reading…')}</div>`
-  if (facts === null) return model.pending.has(JSON.stringify(reading)) ? busyLine('Reading the details') : html`<div class="choices">${button(model, 'secondary', 'Read the details', reading)}</div>`
+  if (facts === null) return isPending(model, reading) ? busyLine('Reading the details') : html`<div class="choices">${button(model, 'secondary', 'Read the details', reading)}</div>`
   return html`${historyStrip(facts, now)}${failureBox(facts)}`
 }
 
@@ -141,8 +141,8 @@ function testRow(model: PanelModel, row: TrackedTestRow, active: TestFilter | nu
   // The worker chooses the project.
   const request: FixRequest = { kind: 'test', repository, testName, testId, projectId: null }
   const controls: Part[] = [
-    fixControls(model, 'primary', { key, subject, canFix, fix, request }),
-    canQuarantine && button(model, 'secondary', 'Quarantine', { do: 'request', name: 'test.quarantine', input: { repository, testName }, subject }, 'Quarantining…'),
+    fixControls(model, { key, subject, canFix, fix, request }),
+    canQuarantine && quarantineButton(model, repository, testName, subject),
     canLift && button(model, 'secondary', 'Lift quarantine', { do: 'request', name: 'test.lift', input: { repository, testId }, subject }, 'Lifting…')
   ]
   const about = [file, healthText(row, now)].filter((part) => part !== null).join(', ')
@@ -165,7 +165,7 @@ function testList(model: PanelModel, rows: readonly TrackedTestRow[], active: Te
 }
 
 export function testsScreen(model: PanelModel, repository: string, { isLoaded, note, figures, rows }: TestsSection, now: number): Html {
-  const isLoading = model.pending.has(JSON.stringify(loadTests(repository)))
+  const isLoading = isPending(model, loadTests(repository))
   const content = (): Part => {
     if (figures !== null) {
       const active = activeFilter(model, figures)

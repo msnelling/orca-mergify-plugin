@@ -1,6 +1,6 @@
 // The merge queue of one repository, laid out as Orca's own pull request sidebar is.
 import type { CheckRow, ChecksTally, FixRequest, MergedRow, PullRequestRow, RepositoryView, TestRow, WatchedSummary } from '../protocol.ts'
-import { agentBadge, fixControls } from './fix-view.ts'
+import { agentBadge, fixControls, quarantineButton } from './fix-view.ts'
 import { type Html, html, type Part } from './html.ts'
 import { icon } from './icons.ts'
 import { queueLine, type Shown } from './line-view.ts'
@@ -24,8 +24,8 @@ function testItem(model: PanelModel, row: TestRow, pullRequest: string, projectI
   const subject = `${pullRequest} ${key}`
   const request: FixRequest = { kind: 'test', repository, testName, testId, projectId }
   const controls: Part[] = [
-    fixControls(model, 'primary', { key, subject, canFix, fix, request }),
-    canQuarantine && button(model, 'secondary', 'Quarantine', { do: 'request', name: 'test.quarantine', input: { repository, testName }, subject }, 'Quarantining…')
+    fixControls(model, { key, subject, canFix, fix, request }),
+    canQuarantine && quarantineButton(model, repository, testName, subject)
   ]
   const verdict = `${capitalised(health)}${impact === null ? '' : `, ${impact} impact`}`
   // The latest that was done about it takes the place of the verdict, which then stands in the opened row.
@@ -40,7 +40,7 @@ function testItem(model: PanelModel, row: TestRow, pullRequest: string, projectI
 function checkItem(model: PanelModel, { key, name, canFix, fix }: CheckRow, pullRequest: string, projectId: string | null): Html {
   const request: FixRequest = { kind: 'check', pullRequest, checkName: name, projectId }
   return html`<li id="failed ${key}"><div class="row">${icon('circle-x', 'bad')}<span class="grow name" title="${name}">${name}</span>${agentBadge(fix)}</div>
-    ${(canFix || fix) && html`<div class="actions">${fixControls(model, 'primary', { key, subject: key, canFix, fix, request })}</div>`}${refusalAt(model, key)}</li>`
+    ${(canFix || fix) && html`<div class="actions">${fixControls(model, { key, subject: key, canFix, fix, request })}</div>`}${refusalAt(model, key)}</li>`
 }
 
 // The user's pull requests

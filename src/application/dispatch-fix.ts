@@ -24,6 +24,7 @@ export type FixDispatcher = {
 type FixProject = { project: LocalProject; defaultBranch: string }
 
 const NO_FACTS: TestFacts = { profile: null, changes: [], failures: [] }
+const UNKNOWN: Omit<TestEvidence, 'facts'> = { health: null, impact: null, since: null, places: [] }
 
 export function createFixDispatcher(deps: {
   testHealth: TestHealth
@@ -55,15 +56,17 @@ export function createFixDispatcher(deps: {
     return refused ?? refuse('no-project')
   }
 
-  /** What Mergify knows about a test; the brief does without whatever it will not say. Null when that is nothing. */
-  async function evidenceFor({ repository, testName, testId }: Extract<FixTarget, { kind: 'test' }>): Promise<TestEvidence | null> {
+  /** What Mergify knows about a test; the brief does without whatever it will not say. */
+  async function evidenceFor({ repository, testName, testId }: Extract<FixTarget, { kind: 'test' }>): Promise<TestEvidence> {
+    const factsOf = async (id: string | undefined) => (id === undefined ? null : testHealth.facts(repository, id))
+    // Without an id, the one with that name tells which test it is.
+    const early = testId === null ? null : factsOf(testId)
     const listed = await testHealth.tests(repository, { name: testName })
     const tests = listed.ok ? trackedTests(listed.value.readings, []) : []
     const known = tests.find((test) => test.testId === testId) ?? tests[0]
-    const id = testId ?? known?.testId
-    const facts = id === undefined ? null : await testHealth.facts(repository, id)
-    if (!known && !facts?.ok) return null
-    return { health: known?.health ?? null, impact: known?.impact ?? null, since: known?.since ?? null, places: known?.places ?? [], facts: facts?.ok ? facts.value : NO_FACTS }
+    const facts = await (early ?? factsOf(known?.testId))
+    const { health, impact, since, places } = known ?? UNKNOWN
+    return { health, impact, since, places, facts: facts?.ok ? facts.value : NO_FACTS }
   }
 
   async function launchAt(key: string, target: FixTarget, projectId: string | null): Promise<Result<FixDispatch>> {
@@ -71,7 +74,7 @@ export function createFixDispatcher(deps: {
     if (!found.ok) return found
     const { project, defaultBranch } = found.value
     if (defaultBranch === '') return refuse('no-default-branch')
-    const brief = composeBrief({ target, defaultBranch, test: target.kind === 'test' ? await evidenceFor(target) : null })
+    const brief = composeBrief(target.kind === 'test' ? { target, defaultBranch, test: await evidenceFor(target) } : { target, defaultBranch })
     const launched = await launcher.launch({ projectId: project.id, name: fixWorkspaceName(target), baseBranch: defaultBranch, agent: await deps.agent(), brief })
     if (!launched.ok) return launched
     const { workspaceId, branch, agentStarted } = launched.value

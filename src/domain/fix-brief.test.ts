@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { BRIEF_LIMIT, type BriefInput, composeBrief, type TestEvidence } from './fix-brief.ts'
+import { BRIEF_LIMIT, composeBrief, type TestEvidence } from './fix-brief.ts'
 import type { HealthChange, TestFacts, TestFailure, TestProfile } from './test-facts.ts'
 
 const repository = { owner: 'acme', name: 'api' }
@@ -15,7 +15,8 @@ const failure = (over: Partial<TestFailure> = {}): TestFailure => ({ exceptionTy
 const known: TestFacts = { profile, changes: [change({ at: Date.parse('2026-10-20T00:00:00Z'), health: 'healthy', exceptionType: null, pullRequest: null }), change()], failures: [failure()] }
 const evidence = (over: Partial<TestEvidence> = {}): TestEvidence => ({ health: 'flaky', impact: 'low', since: FAILED_AT, places: [{ pipeline: 'Nightly', job: 'e2e' }], facts: known, ...over })
 const withFacts = (over: Partial<TestFacts>) => evidence({ facts: { ...known, ...over } })
-const briefOf = (found: TestEvidence | null, testName = NAME) => composeBrief({ target: { kind: 'test', repository, testName, testId: 't-1' }, defaultBranch: 'main', test: found })
+const NOTHING: TestEvidence = { health: null, impact: null, since: null, places: [], facts: { profile: null, changes: [], failures: [] } }
+const briefOf = (found: TestEvidence, testName = NAME) => composeBrief({ target: { kind: 'test', repository, testName, testId: 't-1' }, defaultBranch: 'main', test: found })
 
 const FLAKY_STEPS = `## Steps
 
@@ -110,12 +111,12 @@ test('a test Mergify tells nothing of, or does not call failing, claims no verdi
 It has been failing without a known cause. Find the cause and remove it, in the test or in the code under test.
 
 ${FLAKY_STEPS}`
-  for (const found of [null, evidence({ health: null }), evidence({ health: 'healthy' }), evidence({ health: 'dormant' })]) {
+  for (const found of [NOTHING, evidence({ health: null }), evidence({ health: 'healthy' }), evidence({ health: 'dormant' })]) {
     const brief = briefOf(found)
     assert.ok(brief.startsWith(opening), brief)
     assert.ok(!brief.includes('Mergify Test Engine reports'))
   }
-  assert.ok(briefOf(null).endsWith(`${FINISH}\n## Test\n\n- Mergify name: \`${NAME}\``))
+  assert.ok(briefOf(NOTHING).endsWith(`${FINISH}\n## Test\n\n- Mergify name: \`${NAME}\``))
 })
 
 test('what is not known is left out, with the heading of a section that has nothing else', () => {
@@ -168,8 +169,8 @@ test('the oldest changes go first, then the rarest failures, and only then is a 
 })
 
 test('the brief for a check names the pull request and the check', () => {
-  const target: BriefInput['target'] = { kind: 'check', pullRequest: { repository, number: 409 }, checkName: 'build / lint' }
-  assert.equal(composeBrief({ target, defaultBranch: 'main', test: null }), `Fix the check \`build / lint\`, which fails on pull request #409 of acme/api.
+  const target = { kind: 'check', pullRequest: { repository, number: 409 }, checkName: 'build / lint' } as const
+  assert.equal(composeBrief({ target, defaultBranch: 'main' }), `Fix the check \`build / lint\`, which fails on pull request #409 of acme/api.
 
 Find and fix the root cause. Do not add retries, skips or sleeps, and do not quarantine or delete the test.
 Prove the fix with repeated runs of the test (at least 20 consecutive passes), and say how you ran them.

@@ -1,6 +1,6 @@
 /// <reference lib="es2023.array" />
 /** What a test is called, the file it is in, and what stands between the two, as far as its name tells. */
-export type TestName = { short: string; file: string | null; group: string | null }
+type TestName = { short: string; file: string | null; group: string | null }
 
 const STEP = ' > '
 const SCOPE = '::'

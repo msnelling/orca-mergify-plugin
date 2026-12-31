@@ -15,7 +15,7 @@ export function pressable(model: PanelModel, press: Press): Html {
   return html`data-press="${key}"${model.pending.has(key) && html` aria-disabled="true"`}`
 }
 
-const isPending = (model: PanelModel, press: Press) => model.pending.has(JSON.stringify(press))
+export const isPending = (model: PanelModel, press: Press) => model.pending.has(JSON.stringify(press))
 
 /** `busy` is what the button says until the worker has answered; `about` tells it from others like it where it is read out alone. */
 export function button(model: PanelModel, look: Look, label: string, press: Press, busy = label, about = ''): Html {
