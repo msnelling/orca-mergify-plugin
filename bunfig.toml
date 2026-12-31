@@ -1,3 +1,7 @@
+[install]
+# package.json holds exact versions; Renovate moves them.
+exact = true
+
 [lint]
 # Copies of released packages, which are never edited here.
 ignorePatterns = ["src/vendor/"]

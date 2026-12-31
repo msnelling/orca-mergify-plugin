@@ -1,0 +1,53 @@
+# `bun install` puts these hooks in place, through the `prepare` script in package.json.
+# Run them all by hand with `pre-commit run --all-files`.
+default_install_hook_types: [pre-commit, commit-msg]
+
+repos:
+  - repo: local
+    hooks:
+      - id: lockfile
+        name: Lockfile matches package.json
+        entry: bun install --frozen-lockfile --ignore-scripts
+        language: system
+        stages: [pre-commit]
+        files: ^(package\.json|bun\.lock)$
+        pass_filenames: false
+
+      - id: lint
+        name: Lint
+        entry: bun lint
+        language: system
+        stages: [pre-commit]
+        # All that decides the outcome of the lint, the type-check and the tests.
+        files: &code ^(src/.*|test-preload\.ts|orca-plugin\.json|package\.json|bun\.lock|bunfig\.toml|tsconfig\.json)$
+        pass_filenames: false
+
+      - id: type-check
+        name: Type-check
+        entry: bun check
+        language: system
+        stages: [pre-commit]
+        files: *code
+        pass_filenames: false
+
+      - id: tests
+        name: Tests
+        entry: bun test
+        language: system
+        stages: [pre-commit]
+        files: *code
+        pass_filenames: false
+
+      - id: manifest
+        name: Plugin manifest
+        entry: orca plugin validate .
+        language: system
+        stages: [pre-commit]
+        files: ^(orca-plugin\.json|src/.*)$
+        pass_filenames: false
+
+      - id: commit-msg
+        name: Commit message
+        entry: bunx commitlint --edit
+        language: system
+        stages: [commit-msg]

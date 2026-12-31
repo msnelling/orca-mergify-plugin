@@ -26,8 +26,11 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 
 - **Tooling:** Bun for everything, never npm, npx or Node. Use its built-in commands before adding
   a package: `bun check` and `bun lint` stand in for `tsc`, Biome and ESLint.
-- **Fresh checkout or worktree:** first run `bun install` and `orca plugin types .`, which writes
-  Orca's types to `.orca/` (ignored by git).
+- **Fresh checkout or worktree:** first run `bun install --frozen-lockfile`. Its `prepare` script also
+  writes Orca's types to `.orca/` (ignored by git) and installs the git hooks, so it needs `orca` and
+  `pre-commit`.
+- **Dependencies:** `package.json` holds exact versions. Change them with `bun add`, which updates
+  `bun.lock` too.
 - **Type-check:** `bun check` (Orca's transpile never type-checks). `orca plugin validate .`
   checks the manifest the way Orca will load it.
 - **Tests:** `bun test` runs them all, `bun test src/domain` those of a folder or file. Before a pull
@@ -42,7 +45,9 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
   rather than suppressing it.
 - **Vendored code:** `src/vendor` holds copies of released packages, as a panel cannot import from
   npm. Never edit them; replace them with a newer release.
-- **Pre-commit hook:** none.
+- **Pre-commit hook:** `.pre-commit-config.yaml` runs the lockfile check, lint, type-check, tests and
+  manifest check when a file they depend on is staged, and commitlint on the message. Nothing on GitHub
+  repeats them, so never commit with `--no-verify`. `pre-commit run --all-files` runs all but commitlint.
 
 ## Live plugin
 
