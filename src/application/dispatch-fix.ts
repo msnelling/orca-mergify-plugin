@@ -32,7 +32,8 @@ export function createFixDispatcher(deps: {
   workspaces: Workspaces
   locator: PullRequestLocator
   store: TrackingStore
-  agent: () => Promise<string>
+  /** Read at each dispatch, so that it follows the settings as they are then. */
+  preferences: () => Promise<{ agent: string; asDraft: boolean }>
   refresh: () => Promise<void>
 }): FixDispatcher {
   const { testHealth, launcher, workspaces, locator, store, refresh } = deps
@@ -74,8 +75,10 @@ export function createFixDispatcher(deps: {
     if (!found.ok) return found
     const { project, defaultBranch } = found.value
     if (defaultBranch === '') return refuse('no-default-branch')
-    const brief = composeBrief(target.kind === 'test' ? { target, defaultBranch, test: await evidenceFor(target) } : { target, defaultBranch })
-    const launched = await launcher.launch({ projectId: project.id, name: fixWorkspaceName(target), baseBranch: defaultBranch, agent: await deps.agent(), brief })
+    const { agent, asDraft } = await deps.preferences()
+    const delivery = { defaultBranch, asDraft }
+    const brief = composeBrief(target.kind === 'test' ? { ...delivery, target, test: await evidenceFor(target) } : { ...delivery, target })
+    const launched = await launcher.launch({ projectId: project.id, name: fixWorkspaceName(target), baseBranch: defaultBranch, agent, brief })
     if (!launched.ok) return launched
     const { workspaceId, branch, agentStarted } = launched.value
     const dispatch: FixDispatch = { key, target, workspaceId, branch, agentStarted, workspaceSeen: false }

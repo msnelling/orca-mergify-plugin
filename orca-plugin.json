@@ -24,7 +24,8 @@
       { "key": "openPullRequestsIn", "title": "Open pull requests in", "type": "string", "default": "system browser", "enum": ["system browser", "orca browser"] },
       { "key": "activePollSeconds", "title": "Poll interval while a pull request is queued (seconds)", "type": "integer", "default": 30, "minimum": 10, "maximum": 600 },
       { "key": "idlePollSeconds", "title": "Poll interval otherwise (seconds)", "type": "integer", "default": 300, "minimum": 60, "maximum": 3600 },
-      { "key": "fixAgent", "title": "Agent that fixes tests", "type": "string", "default": "claude", "enum": ["claude", "codex", "gemini", "opencode", "cursor", "copilot"] }
+      { "key": "fixAgent", "title": "Agent that fixes tests", "type": "string", "default": "claude", "enum": ["claude", "codex", "gemini", "opencode", "cursor", "copilot"] },
+      { "key": "fixPullRequestsAs", "title": "Open fix pull requests as", "type": "string", "default": "ready for review", "enum": ["ready for review", "draft"] }
     ],
     "commands": [
       { "id": "queue", "title": "Mergify: Queue pull request", "when": "workspace" },

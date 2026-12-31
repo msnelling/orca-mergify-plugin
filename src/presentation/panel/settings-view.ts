@@ -1,4 +1,4 @@
-import { AGENTS, BROWSERS, type PluginSettings } from '../../application/settings.ts'
+import { AGENTS, BROWSERS, FIX_PULL_REQUESTS, type PluginSettings } from '../../application/settings.ts'
 import type { Snapshot } from '../protocol.ts'
 import { type Html, html, type Part } from './html.ts'
 import { CONNECTION, isSettingPending, type PanelModel, settingSubject } from './model.ts'
@@ -14,6 +14,7 @@ const BROWSER_LABELS: Record<PluginSettings['openPullRequestsIn'], string> = { '
 const AGENT_LABELS: Record<PluginSettings['fixAgent'], string> = {
   claude: 'Claude', codex: 'Codex', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', copilot: 'Copilot'
 }
+const FIX_PULL_REQUEST_LABELS: Record<PluginSettings['fixPullRequestsAs'], string> = { 'ready for review': 'Ready for review', draft: 'Draft' }
 const ACTIVE_CHOICES = [10, 30, 60, 120, 300, 600]
 const IDLE_CHOICES = [60, 300, 600, 1800, 3600]
 
@@ -46,6 +47,7 @@ export function settingsScreen(model: PanelModel, snapshot: Connected): Html {
     <div class="block">
       ${setting(model, settings, 'openPullRequestsIn', 'Open pull requests in', labelled(BROWSERS, BROWSER_LABELS), signIn)}
       ${setting(model, settings, 'fixAgent', 'Fix tests with', labelled(AGENTS, AGENT_LABELS))}
+      ${setting(model, settings, 'fixPullRequestsAs', 'Open fix pull requests as', labelled(FIX_PULL_REQUESTS, FIX_PULL_REQUEST_LABELS))}
       ${setting(model, settings, 'activePollSeconds', 'While you have something queued, check every', intervals(ACTIVE_CHOICES, settings.activePollSeconds))}
       ${setting(model, settings, 'idlePollSeconds', 'The rest of the time, check every', intervals(IDLE_CHOICES, settings.idlePollSeconds))}
     </div>

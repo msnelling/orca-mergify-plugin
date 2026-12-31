@@ -691,6 +691,17 @@ test('a failing check is dispatched at by the pull request it is tracked under',
   await b.worker.deactivate()
 })
 
+test('each fix opens its pull request as the setting says when it is dispatched', async () => {
+  const b = await boot({ storage: { tracking: stored409LeftWithFlakyLogin } })
+  await b.settle()
+  await b.worker.request('fix.dispatch', { kind: 'test', repository: 'acme/api', testName: 'test_login_timeout', testId: 't-1', projectId: 'p-api' })
+  assert.deepEqual(await b.worker.request('settings.change', { key: 'fixPullRequestsAs', value: 'draft' }), { ok: true })
+  await b.worker.request('fix.dispatch', { kind: 'check', pullRequest: 'acme/api#409', checkName: 'ci / test', projectId: null })
+  const prompts = (b.host.callsOf('workspace.create') as { prompt: string }[]).map(({ prompt }) => prompt)
+  assert.deepEqual(prompts.map((prompt) => prompt.includes('open a draft pull request')), [false, true])
+  await b.worker.deactivate()
+})
+
 test('the token reaches nothing but the Mergify API and the secrets store', async () => {
   const b = await boot({ storage: { tracking: stored409LeftWithFlakyLogin }, secrets: {} })
   assert.deepEqual(await b.worker.request('connection.useCli'), { ok: true })

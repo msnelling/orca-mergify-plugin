@@ -1,7 +1,16 @@
 {
   "name": "orca-mergify-plugin",
   "private": true,
+  "license": "MIT",
+  "scripts": {
+    "prepare": "orca plugin types . && pre-commit install --allow-missing-config"
+  },
+  "commitlint": {
+    "extends": ["@commitlint/config-conventional"]
+  },
   "devDependencies": {
-    "@types/node": "^26.6.12"
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
+    "@types/node": "26.6.12"
   }
 }

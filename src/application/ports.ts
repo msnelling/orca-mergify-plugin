@@ -62,7 +62,8 @@ export type PollIntervals = { activeMs: number; idleMs: number }
 export type UnqueuedPullRequests = Map<number, QueueReadiness>
 export interface MergeQueue {
   unqueued(repository: RepositoryRef, base: string): Promise<Result<UnqueuedPullRequests>>
-  read(repository: RepositoryRef): Promise<Result<QueueReading>>
+  /** Each base branch has a queue of its own. Null leaves the choice to Mergify, which can change with what is queued: only for when the default branch is not known. */
+  read(repository: RepositoryRef, branch: string | null): Promise<Result<QueueReading>>
   departuresSince(repository: RepositoryRef, since: number): Promise<Result<DepartureEvent[]>>
   /** The latest merges of the queue, newest first. */
   merges(repository: RepositoryRef, limit: number): Promise<Result<QueueMerge[]>>

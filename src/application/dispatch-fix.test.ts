@@ -31,6 +31,7 @@ type Overrides = {
   /** By project path, in place of the repository that path holds. */
   lookups?: Record<string, Result<never>>
   defaultBranch?: string
+  asDraft?: boolean
   tracking?: TrackingState
   launch?: Result<LaunchedFix>
   /** Holds the launch until `release` is called. */
@@ -72,7 +73,7 @@ function make(over: Overrides = {}) {
     workspaces,
     locator,
     store,
-    agent: async () => 'claude',
+    preferences: async () => ({ agent: 'claude', asDraft: over.asDraft ?? false }),
     refresh: async () => {
       refreshes += 1
     }
@@ -111,6 +112,12 @@ test('a failed check is briefed with the pull request and the check', async () =
   const { brief } = m.sent()
   assert.ok(brief.includes('#409') && brief.includes('build / lint'))
   assert.equal(m.testHealth.calls.length, 0)
+})
+
+test('the agent is told to open a draft when that is preferred', async () => {
+  const m = make({ asDraft: true })
+  await m.fix.dispatch(testLogin, null)
+  assert.ok(m.sent().brief.includes('open a draft pull request'))
 })
 
 test('a second dispatch at the same target is refused without launching', async () => {

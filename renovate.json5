@@ -1,0 +1,33 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: ['config:recommended', 'helpers:pinGitHubActionDigests'],
+  timezone: 'Europe/London',
+  schedule: ['before 9am on monday'],
+  semanticCommits: 'enabled',
+  semanticCommitType: 'chore',
+  rangeStrategy: 'pin',
+  minimumReleaseAge: '3 days',
+  // Nothing on GitHub tests an update, as the checks need the Orca app: a person runs them and merges.
+  automerge: false,
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ['before 9am on monday'],
+  },
+  vulnerabilityAlerts: {
+    minimumReleaseAge: null,
+    schedule: ['at any time'],
+  },
+  packageRules: [
+    {
+      // The v1 tag of claude-code-action moves almost daily, so its newest commit is never three days old.
+      matchManagers: ['github-actions'],
+      groupName: 'GitHub Actions',
+      minimumReleaseAge: '0 days',
+    },
+    {
+      matchManagers: ['bun'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'dev dependencies (non-major)',
+    },
+  ],
+}

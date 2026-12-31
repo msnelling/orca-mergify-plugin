@@ -588,8 +588,11 @@ export function createMergifyClient(deps: {
     return isWire(json) ? ok(toValue(json)) : refuse('unexpected-response')
   }
 
-  const read = (repository: RepositoryRef) =>
-    get(`${repositoryPath(repository)}/merge-queue/status`, isStatus, (status) => toReading(repository, status), { notFound: 'no-merge-queue' })
+  const read = (repository: RepositoryRef, branch: string | null) =>
+    get(`${repositoryPath(repository)}/merge-queue/status`, isStatus, (status) => toReading(repository, status), {
+      notFound: 'no-merge-queue',
+      query: branch === null ? {} : { branch }
+    })
 
   /** Asks for twice as many, as a page counts the merges past the queue too. */
   const merges = (repository: RepositoryRef, limit: number) =>

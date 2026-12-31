@@ -26,8 +26,11 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 
 - **Tooling:** Bun for everything, never npm, npx or Node. Use its built-in commands before adding
   a package: `bun check` and `bun lint` stand in for `tsc`, Biome and ESLint.
-- **Fresh checkout or worktree:** first run `bun install` and `orca plugin types .`, which writes
-  Orca's types to `.orca/` (ignored by git).
+- **Fresh checkout or worktree:** first run `bun install --frozen-lockfile`. Its `prepare` script also
+  writes Orca's types to `.orca/` (ignored by git) and installs the git hooks, so it needs `orca` and
+  `pre-commit`.
+- **Dependencies:** `package.json` holds exact versions. Change them with `bun add`, which updates
+  `bun.lock` too.
 - **Type-check:** `bun check` (Orca's transpile never type-checks). `orca plugin validate .`
   checks the manifest the way Orca will load it.
 - **Tests:** `bun test` runs them all, `bun test src/domain` those of a folder or file. Before a pull
@@ -42,7 +45,10 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
   rather than suppressing it.
 - **Vendored code:** `src/vendor` holds copies of released packages, as a panel cannot import from
   npm. Never edit them; replace them with a newer release.
-- **Pre-commit hook:** none.
+- **Pre-commit hook:** `.pre-commit-config.yaml` runs lint, type-check, tests and the
+  manifest check on every commit, the lockfile check when a dependency changes, and commitlint on the
+  message. Nothing on GitHub repeats them, so never commit with `--no-verify`.
+  `pre-commit run --all-files` runs all but commitlint.
 
 ## Live plugin
 
@@ -57,7 +63,8 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 ## Public repository
 
 - No real token, person, email, repository name or home path in code, fixtures, docs or commits.
-  Use `acme/api`, `acme/web`, `octo-dev`, `mona`, `hubot` and `mut_test_0000`.
+  Use `acme/api`, `acme/web`, `octo-dev`, `mona`, `hubot` and `mut_test_0000`. The exceptions are the
+  copyright line in `LICENSE` and this repository's own address.
 - The Mergify token goes only to `api.mergify.com`: never to the panel, logs, storage, errors or
   an agent's brief.
 
@@ -71,7 +78,11 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 - **PR labels:** choose from the repository's own label list (`gh label list`) the labels that
   describe the change, such as `enhancement`, `bug` or `documentation`; at most two. Never apply
   `duplicate`, `invalid`, `wontfix`, `question`, `good first issue` or `help wanted`.
-- **Draft CI:** there is no CI.
+- **Draft CI:** the only workflow is Claude's review, `.github/workflows/claude-code-review.yml`. It is
+  advisory and runs on drafts too, on each push. Its rules are in `.claude/agents/code-reviewer.md`.
+- **Dependency updates:** Renovate (`renovate.json5`) opens them on Mondays, security fixes at once, and
+  never merges. Before merging one, check out its branch, install, and run
+  `pre-commit run --all-files` and `orca plugin test .`.
 - **Production telemetry:** none.
 
 ## Review feedback
