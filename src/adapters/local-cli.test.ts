@@ -163,6 +163,44 @@ test('a token that may not read checks still finds the pull request, and checks 
   assert.deepEqual(asked().slice(3), [false, true])
 })
 
+const LIST_FIELDS = `${FIELDS},statusCheckRollup`
+
+test('the open pull requests of a repository are listed in one gh call, the user’s or everyone’s', async () => {
+  const x = cli(() => answered([PR_412, { ...PR_412, number: 418, headRefName: 'chore/bump-deps', isDraft: true }]))
+  const found = foundValue(await x.cli.openPullRequests('/work/api', { from: 'me' }))
+  assert.deepEqual(found.map(({ number, state, headBranch, checks }) => [number, state, headBranch, checks?.passed]), [[412, 'open', 'fix/cache-eviction', 0], [418, 'draft', 'chore/bump-deps', 0]])
+  await x.cli.openPullRequests('/work/api', { from: 'everyone' })
+  const list = ['pr', 'list', '--state', 'open', '--limit', '100', '--json', LIST_FIELDS]
+  assert.deepEqual(x.exec.calls.map(({ args, options }) => [args, options.cwd]), [
+    [[...list, '--search=author:@me'], '/work/api'],
+    // Mergify opens a pull request of its own for each batch it tests.
+    [[...list, '--search=-author:app/mergify'], '/work/api']
+  ])
+})
+
+test('with none open the list is empty; one that is not understood, or a failure, is refused', async () => {
+  const listed = (script: ExecScript) => cli(script).cli.openPullRequests('/w', { from: 'me' })
+  assert.deepEqual(await listed(() => answered([])), ok([]))
+  assert.deepEqual(await listed(() => answered([PR_412, { number: '418' }])), refusedBy('gh', 'unexpected-response'))
+  assert.deepEqual(await listed(() => failed(1, 'HTTP 502')), refusedBy('gh', 'unknown'))
+})
+
+test('a token that may not read checks still lists the pull requests', async () => {
+  const x = cli((_file, args) => (args.includes(LIST_FIELDS) ? failed(1, 'GraphQL: Resource not accessible by personal access token') : answered([{ ...PR_412, statusCheckRollup: undefined }])))
+  assert.deepEqual(foundValue(await x.cli.openPullRequests('/w', { from: 'me' })).map(({ number, checks }) => [number, checks]), [[412, null]])
+})
+
+test('a list is kept until it is as old as asked for, each on its own', async () => {
+  const x = cli(() => answered([PR_412]))
+  await x.cli.openPullRequests('/w', { from: 'me' })
+  await x.cli.openPullRequests('/w', { from: 'everyone' })
+  x.clock.advance(60_000)
+  await x.cli.openPullRequests('/w', { from: 'me' })
+  assert.equal(x.exec.calls.length, 2)
+  await x.cli.openPullRequests('/w', { from: 'me', maxAgeMs: 60_000 })
+  assert.equal(x.exec.calls.length, 3)
+})
+
 test('no pull request for the branch is null', async () => {
   const x = cli(() => failed(1, 'no pull requests found for branch "fix/cache-eviction"'))
   assert.deepEqual(await x.cli.pullRequest('/work/api-cache', 'fix/cache-eviction'), ok(null))

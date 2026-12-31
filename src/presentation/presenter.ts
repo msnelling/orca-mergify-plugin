@@ -220,8 +220,8 @@ function batchRow({ stage, checks, pullRequests, parts }: QueueBatch, repository
 function problemNote(problem: Refusal): string {
   if (problem.code === 'host-unavailable') return 'Orca is not answering; retrying.'
   const sentence = describeRefusal(problem)
-  const stopsMatching = problem.program === 'gh' && (problem.code === 'cli-missing' || problem.code === 'cli-not-logged-in')
-  return stopsMatching ? `${sentence.slice(0, -1)}, so pull requests cannot be matched to workspaces.` : sentence
+  const stopsFinding = problem.program === 'gh' && (problem.code === 'cli-missing' || problem.code === 'cli-not-logged-in')
+  return stopsFinding ? `${sentence.slice(0, -1)}, so your pull requests cannot be found.` : sentence
 }
 
 /** Whether the status of the repository on show already tells this refusal, which is about that repository. */

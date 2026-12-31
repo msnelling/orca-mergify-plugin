@@ -90,6 +90,8 @@ type Overrides = {
   locatorRefusal?: RefusalCode
   /** Per branch; null is a branch without a pull request. */
   pullRequests?: Record<string, LocatedPullRequest | null>
+  /** The open pull requests of the user, checked out or not. */
+  mine?: LocatedPullRequest[]
   departures?: Result<DepartureEvent[]>
   failedTests?: Result<string[]>
   verdicts?: Result<TestVerdict[]>
@@ -132,6 +134,7 @@ export function harness(over: Overrides = {}) {
     const state = options?.maxAgeMs === 0 ? over.freshState?.[branch] : undefined
     return ok(found && state ? { ...found, state } : found)
   }
+  locator.openPullRequests = async () => (over.locatorRefusal ? refuse(over.locatorRefusal) : ok(over.mine ?? []))
   mergeQueue.read = async () => over.read ?? ok(readingOf())
   mergeQueue.departuresSince = async () => over.departures ?? ok([])
   testHealth.failedTests = async () => over.failedTests ?? ok([])

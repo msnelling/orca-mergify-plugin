@@ -1,6 +1,6 @@
 import { hasStay, pullRequestKey, type PullRequestState, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { lookupPath } from './current-repository.ts'
-import { type LocalProject, type LocalWorkspace, type LocatedRepository, ok, type PullRequestLocator, type Refusal, type Result, type TrackedPullRequest, type TrackingState, type Workspaces } from './ports.ts'
+import { type LocalProject, type LocalWorkspace, type LocatedPullRequest, type LocatedRepository, ok, type PullRequestLocator, type Refusal, type Result, type TrackedPullRequest, type TrackingState, type Workspaces } from './ports.ts'
 import { pullRequestOf } from './workspace-pull-request.ts'
 
 export type Rows = TrackingState['pullRequests']
@@ -28,7 +28,14 @@ type Report = (refusal: Refusal) => void
 /** Null is a path that is not a GitHub repository; undefined, one whose lookup was refused. */
 type RepositoriesByPath = Map<string, LocatedRepository | null | undefined>
 /** By workspace id, the checked-out branch whose pull request could not be looked up. */
-type UnansweredBranches = Map<string, string>
+type UnansweredBranches = ReadonlyMap<string, string>
+/** By key, each repository with one of the paths it is checked out at. */
+type Checkouts = ReadonlyMap<string, LocatedRepository & { path: string }>
+/** By repository key, the open pull requests of the user, where they could be listed. */
+type OpenLists = ReadonlyMap<string, LocatedPullRequest[]>
+type WorkspaceLink = Pick<TrackedPullRequest, 'workspaceId' | 'projectId'>
+
+const NO_WORKSPACE: WorkspaceLink = { workspaceId: null, projectId: null }
 
 /** Each answer costs a run of `gh`, so what is on show may lag GitHub by this much. */
 const SHOWN_FACTS_MAX_AGE_MS = 60_000
@@ -39,22 +46,33 @@ function isCheckoutOf(located: RepositoriesByPath, path: string, key: string): b
   return own != null && repositoryKey(own.repository) === key
 }
 
-function byKey(located: RepositoriesByPath): Map<string, LocatedRepository> {
-  return new Map([...located.values()].flatMap((own) => (own ? [[repositoryKey(own.repository), own]] : [])))
+function checkoutsOf(located: RepositoriesByPath): Checkouts {
+  const checkouts = new Map<string, LocatedRepository & { path: string }>()
+  for (const [path, own] of located) {
+    const key = own && repositoryKey(own.repository)
+    if (key && !checkouts.has(key)) checkouts.set(key, { ...own, path })
+  }
+  return checkouts
+}
+
+/** A row already tracked keeps what has been learnt about its stay in the queue. */
+function rowOf(repository: RepositoryRef, { number, headBranch, ...told }: LocatedPullRequest, { workspaceId, projectId }: WorkspaceLink, tracked: Rows): [string, TrackedPullRequest] {
+  const ref = { repository, number }
+  const key = pullRequestKey(ref)
+  const { standing, readiness, failedTests }: Pick<TrackedPullRequest, 'standing' | 'readiness' | 'failedTests'> = tracked[key] ?? { standing: { kind: 'not-queued' }, readiness: null, failedTests: [] }
+  return [key, { ref, workspaceId, projectId, branch: headBranch, ...told, standing, readiness, failedTests }]
 }
 
 /**
  * The rows that outlast a refresh which may not find them again: a stay in the queue is followed to
  * its end, and a departure stays on show, whatever became of the workspace; any other row lasts only
- * while the lookup for its branch could not answer.
+ * while the lookup that would find it could not answer.
  */
-function carriedOver(rows: Rows, unanswered: UnansweredBranches): Rows {
-  return Object.fromEntries(
-    Object.entries(rows).filter(([, { standing, workspaceId, branch }]) => hasStay(standing) || unanswered.get(workspaceId) === branch)
-  )
+function carriedOver(rows: Rows, isUnanswered: (row: TrackedPullRequest) => boolean): Rows {
+  return Object.fromEntries(Object.entries(rows).filter(([, row]) => hasStay(row.standing) || isUnanswered(row)))
 }
 
-/** Finds the pull requests to follow, by what is checked out here. How they stand in the queue is for the watch to learn. */
+/** Finds the pull requests to follow: those checked out here, and those the user has opened in the same repositories. How they stand in the queue is for the watch to learn. */
 export function createPullRequestDiscovery({ locator, workspaces, focused }: {
   locator: PullRequestLocator
   workspaces: Workspaces
@@ -78,20 +96,34 @@ export function createPullRequestDiscovery({ locator, workspaces, focused }: {
   }
 
   /**
-   * How old an answer about the workspace's pull request may be. Checks move on by themselves, so those of the open
-   * pull requests on show are kept up to date; anything else is asked about again by a full refresh only.
+   * How old an answer about what is open may be. Checks move on by themselves, so those of the repository
+   * on show are kept up to date; anything else is asked about again by a full refresh only.
    */
-  function maxAgeOf(workspace: Pick<LocalWorkspace, 'id' | 'branch'>, repository: RepositoryRef, tracked: Rows): number | undefined {
+  function maxAgeIn(repository: RepositoryRef): number | undefined {
     const shown = focused()
-    if (!shown || repositoryKey(shown) !== repositoryKey(repository)) return undefined
-    const row = pullRequestOf(workspace, Object.values(tracked))
-    return row?.state === 'open' || row?.state === 'draft' ? SHOWN_FACTS_MAX_AGE_MS : undefined
+    return shown && repositoryKey(shown) === repositoryKey(repository) ? SHOWN_FACTS_MAX_AGE_MS : undefined
   }
 
-  /** A row already tracked keeps what has been learnt about its stay in the queue. */
-  async function locatePullRequests(local: LocalWorkspace[], located: RepositoriesByPath, tracked: Rows, report: Report): Promise<{ found: Rows; unanswered: UnansweredBranches }> {
+  /** Only what is open changes: as last heard, or by the list, which can have one that was opened since. */
+  function maxAgeOf(workspace: Pick<LocalWorkspace, 'id' | 'branch'>, repository: RepositoryRef, tracked: Rows, lists: OpenLists): number | undefined {
+    const row = pullRequestOf(workspace, Object.values(tracked))
+    const isListed = lists.get(repositoryKey(repository))?.some(({ headBranch }) => headBranch === workspace.branch)
+    return row?.state === 'open' || row?.state === 'draft' || isListed ? maxAgeIn(repository) : undefined
+  }
+
+  async function listOpen(checkouts: Checkouts, report: Report): Promise<OpenLists> {
+    const asked = await Promise.all([...checkouts].map(async ([key, { path, repository }]) => ({ key, lookup: await locator.openPullRequests(path, { from: 'me', maxAgeMs: maxAgeIn(repository) }) })))
+    const lists = new Map<string, LocatedPullRequest[]>()
+    for (const { key, lookup } of asked) {
+      if (lookup.ok) lists.set(key, lookup.value)
+      else report(lookup.refusal)
+    }
+    return lists
+  }
+
+  async function locatePullRequests(local: LocalWorkspace[], located: RepositoriesByPath, tracked: Rows, lists: OpenLists, report: Report): Promise<{ found: Rows; unanswered: UnansweredBranches }> {
     const found: Rows = {}
-    const unanswered: UnansweredBranches = new Map()
+    const unanswered = new Map<string, string>()
     const answerable = local.flatMap(({ id, projectId, path, branch }) => {
       const own = located.get(path)
       if (branch === null || own === null) return []
@@ -101,7 +133,7 @@ export function createPullRequestDiscovery({ locator, workspaces, focused }: {
       }
       return [{ id, projectId, path, branch, own }]
     })
-    const asked = await Promise.all(answerable.map(async (workspace) => ({ ...workspace, lookup: await locator.pullRequest(workspace.path, workspace.branch, { maxAgeMs: maxAgeOf(workspace, workspace.own.repository, tracked) }) })))
+    const asked = await Promise.all(answerable.map(async (workspace) => ({ ...workspace, lookup: await locator.pullRequest(workspace.path, workspace.branch, { maxAgeMs: maxAgeOf(workspace, workspace.own.repository, tracked, lists) }) })))
     // In list order, whichever answered first: of two workspaces on one pull request, the last has its row.
     for (const { id, projectId, branch, own, lookup } of asked) {
       if (!lookup.ok) {
@@ -109,13 +141,9 @@ export function createPullRequestDiscovery({ locator, workspaces, focused }: {
         report(lookup.refusal)
         continue
       }
-      const pullRequest = lookup.value
-      if (pullRequest === null) continue
-      const { number, headBranch: _, ...told } = pullRequest
-      const ref = { repository: own.repository, number }
-      const key = pullRequestKey(ref)
-      const { standing, readiness, failedTests }: Pick<TrackedPullRequest, 'standing' | 'readiness' | 'failedTests'> = tracked[key] ?? { standing: { kind: 'not-queued' }, readiness: null, failedTests: [] }
-      found[key] = { ref, workspaceId: id, projectId, branch, ...told, standing, readiness, failedTests }
+      if (lookup.value === null) continue
+      const [key, row] = rowOf(own.repository, lookup.value, { workspaceId: id, projectId }, tracked)
+      found[key] = row
     }
     return { found, unanswered }
   }
@@ -142,10 +170,18 @@ export function createPullRequestDiscovery({ locator, workspaces, focused }: {
       if (!listedProjects.ok) return listedProjects
       const local = listed.value
       const located = await locateRepositories(listedProjects.value, local, report)
-      const { found, unanswered } = await locatePullRequests(local, located, tracked, report)
+      const checkouts = checkoutsOf(located)
+      const lists = await listOpen(checkouts, report)
+      const { found, unanswered } = await locatePullRequests(local, located, tracked, lists, report)
+      /** A repository that is not known to be checked out may be at a path whose lookup was refused. */
+      const isUnlisted = (key: string) => (checkouts.has(key) ? !lists.has(key) : [...located.values()].includes(undefined))
+      const carried = carriedOver(tracked, ({ ref, workspaceId, branch }) => (workspaceId === null ? isUnlisted(repositoryKey(ref.repository)) : unanswered.get(workspaceId) === branch))
+      const opened = [...checkouts].flatMap(([key, { repository }]) =>
+        (lists.get(key) ?? []).map((pullRequest) => rowOf(repository, pullRequest, carried[pullRequestKey({ repository, number: pullRequest.number })] ?? NO_WORKSPACE, tracked))
+      )
       return ok({
-        rows: { ...carriedOver(tracked, unanswered), ...found },
-        repositories: byKey(located),
+        rows: { ...carried, ...Object.fromEntries(opened), ...found },
+        repositories: checkouts,
         listedWorkspaces: new Set(local.map(({ id }) => id)),
         freshState: (row) => freshState(row, local, located, report)
       })

@@ -107,7 +107,7 @@ const isVerdict = shape<TestVerdict>({
 
 const isStoredPullRequest = shape<StoredPullRequest>({
   ref: isPullRequestRef,
-  workspaceId: isString,
+  workspaceId: nullable(isString),
   projectId: nullable(isString),
   branch: isString,
   url: isString,

@@ -102,6 +102,7 @@ const commandLine: ExecScript = (file, args, { cwd }) => {
   if (file === 'orca') return answered({ ok: true, result: { tabs: [] } })
   if (file === 'mergify') return answered(`${TOKEN}\n`)
   if (args[0] === 'repo') return answered({ nameWithOwner: cwd === webProject.path ? 'acme/web' : 'acme/api', defaultBranchRef: { name: 'main' } })
+  if (args[1] === 'list') return answered([])
   const branch = args.at(-1) ?? ''
   const number = BRANCHES[branch]
   if (number === undefined) return { exitCode: 1, stdout: '', stderr: 'no pull requests found' }
@@ -423,7 +424,8 @@ test('focusing another workspace of the same repository posts which pull request
   await b.worker.deactivate()
 })
 
-const pullRequestLookups = (b: Awaited<ReturnType<typeof boot>>) => b.exec.calls.filter(({ args }) => args[0] === 'pr').map(({ args }) => args.at(-1)).sort()
+const pullRequestLookups = (b: Awaited<ReturnType<typeof boot>>) => b.exec.calls.filter(({ args }) => args[1] === 'view' && args[0] === 'pr').map(({ args }) => args.at(-1)).sort()
+const listings = (b: Awaited<ReturnType<typeof boot>>) => b.exec.calls.filter(({ args }) => args[1] === 'list').length
 
 test('a repository that comes into focus is shown as held, then with what gh says of its pull requests now', async () => {
   const b = await boot({ focused: WEB_WORKSPACE.id })
@@ -444,15 +446,15 @@ test('polls ask gh about the pull requests of the focused repository once a minu
   const b = await boot()
   await b.settle()
   const started = pullRequestLookups(b)
-  assert.equal(started.length, WORKSPACES.length)
-  const counts: number[] = []
+  assert.deepEqual([started.length, listings(b)], [WORKSPACES.length, 2])
+  const counts: number[][] = []
   for (let tick = 0; tick < 4; tick += 1) {
     b.clock.advance(POLL_ACTIVE_MS)
     b.clock.scheduled.at(-1)?.run()
     await b.settle()
-    counts.push(pullRequestLookups(b).length - started.length)
+    counts.push([pullRequestLookups(b).length - started.length, listings(b) - 2])
   }
-  assert.deepEqual(counts, [0, 3, 3, 6])
+  assert.deepEqual(counts, [[0, 0], [3, 1], [3, 1], [6, 2]])
   await b.worker.deactivate()
 })
 

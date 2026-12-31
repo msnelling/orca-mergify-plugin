@@ -19,7 +19,7 @@ function everyShape(): TrackingState {
     base.standing
   ]
   return {
-    pullRequests: Object.fromEntries(standings.map((standing, i) => [`acme/api#${i}`, { ...base, projectId: i === 0 ? null : base.projectId, updatedAt: i === 0 ? null : 1, checks: i === 0 ? null : { passed: 1, failed: 2, running: 3 }, standing }])),
+    pullRequests: Object.fromEntries(standings.map((standing, i) => [`acme/api#${i}`, { ...base, workspaceId: i === 0 ? null : base.workspaceId, projectId: i === 0 ? null : base.projectId, updatedAt: i === 0 ? null : 1, checks: i === 0 ? null : { passed: 1, failed: 2, running: 3 }, standing }])),
     lastSeenAt: { 'acme/api': 1 },
     dispatches: [
       dispatchLogin,

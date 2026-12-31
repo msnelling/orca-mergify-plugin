@@ -3,6 +3,7 @@ import {
   type LocatedPullRequest,
   type LocatedRepository,
   ok,
+  type PullRequestAuthors,
   type PullRequestLocator,
   type Result,
   type TokenImporter,
@@ -19,6 +20,9 @@ const GH_NOT_LOGGED_IN_EXIT = 4
 const TOKEN_ARGS = ['auth', 'token', '--api-url', 'https://api.mergify.com']
 const REPOSITORY_ARGS = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
 const PULL_REQUEST_FIELDS = 'number,state,isDraft,headRefName,url,title,updatedAt,baseRefName'
+const LIST_ARGS = ['pr', 'list', '--state', 'open', '--limit', '100']
+/** In GitHub's search syntax. */
+const AUTHORED: Record<PullRequestAuthors, string> = { me: 'author:@me', everyone: '-author:app/mergify' }
 // What gh says when the token may not read a field, for which it refuses the whole pull request.
 const NO_ACCESS = /resource not accessible/i
 // What gh says, with exit 1, when there is nothing to find. Any other failure says nothing either way.
@@ -55,6 +59,8 @@ const isPullRequest = shape<WirePullRequest>({
   updatedAt: optional(isString),
   baseRefName: optional(isString)
 })
+
+const isPullRequestList = arrayOf(isPullRequest)
 
 const isCheckRun = shape<WireCheckRun>({
   name: isString,
@@ -117,13 +123,15 @@ function tallyOf(rollup: unknown): ChecksTally | null {
   return tally
 }
 
-function toPullRequest(json: unknown): LocatedPullRequest | null {
-  if (!isPullRequest(json)) return null
+function located(json: WirePullRequest): LocatedPullRequest {
   const { number, headRefName, url, title = '', updatedAt, baseRefName = null } = json
   // Judged by itself: checks that are not understood must not cost the pull request.
   const rollup = 'statusCheckRollup' in json ? json.statusCheckRollup : null
   return { number, state: stateOf(json), headBranch: headRefName, url, title, updatedAt: timeOf(updatedAt), checks: tallyOf(rollup), base: baseRefName }
 }
+
+const toPullRequest = (json: unknown) => (isPullRequest(json) ? located(json) : null)
+const toPullRequests = (json: unknown) => (isPullRequestList(json) ? json.map(located) : null)
 
 /** Runs at most `limit` tasks at once, the others in the order they came. */
 function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
@@ -180,14 +188,23 @@ export function createLocalCli({ execFile, clock }: { execFile: ExecFile; clock:
     return ran.value.exitCode === 0 && USER_TOKEN.test(token) ? ok(token) : refusedBy('mergify', 'cli-not-logged-in')
   }
 
+  /** Asks with the checks, or without them where they may not be read. */
+  async function askWithChecks(path: string, argsFor: (fields: string) => readonly string[]): ReturnType<typeof gh> {
+    const ran = await gh(path, argsFor(canReadChecks ? `${PULL_REQUEST_FIELDS},statusCheckRollup` : PULL_REQUEST_FIELDS))
+    if (!ran.ok || ran.value.exitCode === 0 || !NO_ACCESS.test(ran.value.stderr)) return ran
+    canReadChecks = false
+    return gh(path, argsFor(PULL_REQUEST_FIELDS))
+  }
+
+  async function openPullRequestsOf(path: string, from: PullRequestAuthors): Promise<Result<LocatedPullRequest[]>> {
+    const ran = await askWithChecks(path, (fields) => [...LIST_ARGS, '--json', fields, `--search=${AUTHORED[from]}`])
+    const answer = read(ran, toPullRequests, NO_PULL_REQUEST)
+    return answer.ok ? ok(answer.value ?? []) : answer
+  }
+
   async function pullRequestOf(path: string, branch: string): Promise<Result<LocatedPullRequest | null>> {
     // `--` keeps a branch that looks like a flag from being read as one.
-    const view = (fields: string) => gh(path, ['pr', 'view', '--json', fields, '--', branch])
-    let ran = await view(canReadChecks ? `${PULL_REQUEST_FIELDS},statusCheckRollup` : PULL_REQUEST_FIELDS)
-    if (ran.ok && ran.value.exitCode !== 0 && NO_ACCESS.test(ran.value.stderr)) {
-      canReadChecks = false
-      ran = await view(PULL_REQUEST_FIELDS)
-    }
+    const ran = await askWithChecks(path, (fields) => ['pr', 'view', '--json', fields, '--', branch])
     const answer = read(ran, toPullRequest, NO_PULL_REQUEST)
     // gh reads `123` or `#123` as a pull request number, so the answer may be about another branch.
     return answer.ok && answer.value && answer.value.headBranch !== branch ? ok(null) : answer
@@ -196,6 +213,7 @@ export function createLocalCli({ execFile, clock }: { execFile: ExecFile; clock:
   return {
     repository: (path) => cached(JSON.stringify([path]), Infinity, async () => read(await gh(path, REPOSITORY_ARGS), toRepository, NO_GITHUB_REPOSITORY)),
     pullRequest: (path, branch, options) => cached(JSON.stringify([path, branch]), options?.maxAgeMs ?? Infinity, () => pullRequestOf(path, branch)),
+    openPullRequests: (path, { from, maxAgeMs = Infinity }) => cached(JSON.stringify(['open', path, from]), maxAgeMs, () => openPullRequestsOf(path, from)),
     forget: () => {
       answers = new Map()
       canReadChecks = true

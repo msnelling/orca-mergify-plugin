@@ -324,7 +324,7 @@ test('notes tell of the focused repository and of problems of none in particular
     { code: 'configuration-invalid', detail: null, repository: webRepo }
   ]
   const watch = state({ repositories, problems })
-  const gh = 'The gh CLI was not found, so pull requests cannot be matched to workspaces.'
+  const gh = 'The gh CLI was not found, so your pull requests cannot be found.'
   assert.deepEqual(snapshotOf(watch).notes, ['Mergify is not answering; retrying.', gh])
   assert.deepEqual(snapshotOf(watch, { current: located(webRepo) }).notes, ['This repository is not accessible with this token.', gh, 'The Mergify configuration of this repository is invalid.'])
   assert.deepEqual(snapshotOf(watch, { current: null }).notes, [gh])

@@ -13,6 +13,7 @@ import {
   readingOf,
   ref409,
   ref412,
+  ref418,
   repo,
   stored409Left,
   stored409LeftAnd412Queued,
@@ -1475,6 +1476,18 @@ test('a pull request is looked for in the queue of the branch it is to merge int
   await h.watch.refresh()
   assert.deepEqual(standingOf(h, 'acme/api#418'), { kind: 'queued', entry: entry418 })
   assert.deepEqual(queueOf(h), readingOf(entry412))
+})
+
+test('a pull request of the user that is not checked out is followed through the queue of its branch, and its merge notified', async () => {
+  const queues: Record<string, Result<QueueReading>> = { release: ok(readingOf(entry418)) }
+  const h = twoQueues(queues, { workspaces: [], mine: [intoRelease(418, 'octo-dev-patch-1')] })
+  await h.watch.refresh()
+  assert.deepEqual(standingOf(h, 'acme/api#418'), { kind: 'queued', entry: entry418 })
+  queues.release = emptyQueue
+  h.mergeQueue.departuresSince = async () => ok([{ ...leave409, number: 418, at: h.clock.now(), merged: true, checksFailed: false }])
+  h.clock.advance(30_000)
+  await h.watch.refresh()
+  assert.deepEqual(h.notifier.notices, [{ kind: 'merged', pullRequest: ref418, branch: 'octo-dev-patch-1' }])
 })
 
 test('a pull request that was taken to have left is back once the queue of its branch lists it', async () => {

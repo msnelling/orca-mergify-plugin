@@ -5,8 +5,8 @@
 - Queues and dequeues the focused workspace's pull request with Mergify. It says which pull requests are
   ready for the queue; one that is not can be queued all the same, and joins once it meets the
   conditions of the queue. Drafts are not queued.
-- Watches the merge queue for pull requests of your workspaces, and notifies you when one merges or
-  leaves the queue unmerged.
+- Watches the merge queue for your pull requests, which are those you opened and those checked out in
+  your workspaces, and notifies you when one merges or leaves the queue unmerged.
 - Opens a pull request when you press its name, in your default browser or in a pane in Orca.
 - On a failed pull request, lets you requeue it, quarantine a failing test, or start an agent to fix
   it.
