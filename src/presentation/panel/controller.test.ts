@@ -83,6 +83,28 @@ test('a refusal and the full list of tests go with the repository they are about
   assert.deepEqual([p.model().refusal, p.model().allTests], [null, false])
 })
 
+test('a figure narrows the tests, and pressed again shows them all; each list starts short', async () => {
+  const p = await open()
+  await p.controller.press({ do: 'all-tests' })
+  await p.controller.press({ do: 'filter-tests', filter: 'quarantined' })
+  assert.deepEqual([p.model().testFilter, p.model().allTests], ['quarantined', false])
+  await p.controller.press({ do: 'filter-tests', filter: 'flaky' })
+  assert.equal(p.model().testFilter, 'flaky')
+  await p.controller.press({ do: 'filter-tests', filter: 'flaky' })
+  assert.equal(p.model().testFilter, null)
+  assert.deepEqual(p.sent, [])
+})
+
+test('the figure that was pressed stays while its repository does, and goes with it or with the connection', async () => {
+  const p = await open()
+  for (const [next, expected] of [[fixtures.ready, 'dormant'], [fixtures.noQueue, null], [fixtures.disconnected, null]] as const) {
+    p.controller.show(fixtures.queued)
+    if (p.model().testFilter === null) await p.controller.press({ do: 'filter-tests', filter: 'dormant' })
+    p.controller.show(next)
+    assert.equal(p.model().testFilter, expected)
+  }
+})
+
 test('why connecting failed is left to the snapshot; only an unreachable worker is told beside it', async () => {
   const p = await open(fixtures.disconnected, { 'connection.useCli': { ok: false, message: 'The mergify CLI is not logged in.' } })
   await p.controller.press(useCli)

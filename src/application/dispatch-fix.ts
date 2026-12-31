@@ -1,5 +1,8 @@
-import { type BriefInput, canDispatch, composeBrief, type FixDispatch, type FixTarget, fixTargetKey, fixWorkspaceName } from '../domain/fix-dispatch.ts'
+import { composeBrief, type TestEvidence } from '../domain/fix-brief.ts'
+import { canDispatch, type FixDispatch, type FixTarget, fixTargetKey, fixWorkspaceName } from '../domain/fix-dispatch.ts'
 import { type RepositoryRef, repositoryKey } from '../domain/queue.ts'
+import type { TestFacts } from '../domain/test-facts.ts'
+import { trackedTests } from '../domain/tracked-test.ts'
 import {
   type FixAgentLauncher,
   type LocalProject,
@@ -19,7 +22,9 @@ export type FixDispatcher = {
 }
 
 type FixProject = { project: LocalProject; defaultBranch: string }
-type Evidence = Pick<BriefInput, 'verdict' | 'failures'>
+
+const NO_FACTS: TestFacts = { profile: null, changes: [], failures: [] }
+const UNKNOWN: Omit<TestEvidence, 'facts'> = { health: null, impact: null, since: null, places: [] }
 
 export function createFixDispatcher(deps: {
   testHealth: TestHealth
@@ -52,14 +57,17 @@ export function createFixDispatcher(deps: {
     return refused ?? refuse('no-project')
   }
 
-  /** What Mergify knows about a test. The brief does without whatever it will not say; it knows nothing of a check. */
-  async function evidenceFor(target: FixTarget): Promise<Evidence> {
-    if (target.kind === 'check') return { verdict: null, failures: [] }
-    const { repository, testName, testId } = target
-    const verdicts = await testHealth.verdicts(repository, [testName])
-    const samples = testId === null ? null : await testHealth.failures(repository, testId)
-    const tests = verdicts.ok ? verdicts.value : []
-    return { verdict: tests.find((test) => test.testId === testId) ?? tests[0] ?? null, failures: samples?.ok ? samples.value : [] }
+  /** What Mergify knows about a test; the brief does without whatever it will not say. */
+  async function evidenceFor({ repository, testName, testId }: Extract<FixTarget, { kind: 'test' }>): Promise<TestEvidence> {
+    const factsOf = async (id: string | undefined) => (id === undefined ? null : testHealth.facts(repository, id))
+    // Without an id, the one with that name tells which test it is.
+    const early = testId === null ? null : factsOf(testId)
+    const listed = await testHealth.tests(repository, { name: testName })
+    const tests = listed.ok ? trackedTests(listed.value.readings, []) : []
+    const known = tests.find((test) => test.testId === testId) ?? tests[0]
+    const facts = await (early ?? factsOf(known?.testId))
+    const { health, impact, since, places } = known ?? UNKNOWN
+    return { health, impact, since, places, facts: facts?.ok ? facts.value : NO_FACTS }
   }
 
   async function launchAt(key: string, target: FixTarget, projectId: string | null): Promise<Result<FixDispatch>> {
@@ -68,7 +76,8 @@ export function createFixDispatcher(deps: {
     const { project, defaultBranch } = found.value
     if (defaultBranch === '') return refuse('no-default-branch')
     const { agent, asDraft } = await deps.preferences()
-    const brief = composeBrief({ target, defaultBranch, asDraft, ...(await evidenceFor(target)) })
+    const delivery = { defaultBranch, asDraft }
+    const brief = composeBrief(target.kind === 'test' ? { ...delivery, target, test: await evidenceFor(target) } : { ...delivery, target })
     const launched = await launcher.launch({ projectId: project.id, name: fixWorkspaceName(target), baseBranch: defaultBranch, agent, brief })
     if (!launched.ok) return launched
     const { workspaceId, branch, agentStarted } = launched.value

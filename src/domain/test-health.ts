@@ -1,9 +1,7 @@
 export type Health = 'healthy' | 'flaky' | 'broken' | 'dormant'
 export type Impact = 'low' | 'medium' | 'high'
 export type TestVerdict = { testId: string; name: string; health: Health; impact: Impact | null; quarantined: boolean }
-export type FailureSample = { exceptionType: string; message: string; count: number }
 export type TestAvailability = 'available' | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked'
-export type RowContext = 'failed-pull-request' | 'backlog'
 
 const HEALTH_RANK: Record<Health, number> = { healthy: 0, dormant: 1, flaky: 2, broken: 3 }
 const IMPACT_RANK: Record<Impact, number> = { low: 1, medium: 2, high: 3 }
@@ -12,8 +10,9 @@ export function offersQuarantine(v: TestVerdict): boolean {
   return !v.quarantined && isFailing(v.health)
 }
 
-export function offersFix(v: TestVerdict, context: RowContext): boolean {
-  return context === 'backlog' ? isFailing(v.health) : v.health === 'flaky'
+/** On a failed pull request: one that is broken there is for the pull request itself to mend. */
+export function offersFix(v: TestVerdict): boolean {
+  return v.health === 'flaky'
 }
 
 /** A failed check is offered a fix only when its failure has no named tests to offer one instead. */
@@ -41,19 +40,27 @@ export function quarantineReason(fixBranch: string | null): string {
   return fixBranch === null ? `${origin}.` : `${origin}; a fix is in progress on ${fixBranch}.`
 }
 
-function isFailing(health: Health): boolean {
+export function isFailing(health: Health): boolean {
   return health === 'flaky' || health === 'broken'
 }
 
 function combine(a: TestVerdict, b: TestVerdict): TestVerdict {
   return {
     ...a,
-    health: HEALTH_RANK[b.health] > HEALTH_RANK[a.health] ? b.health : a.health,
-    impact: impactRank(b.impact) > impactRank(a.impact) ? b.impact : a.impact,
+    health: worseHealth(a.health, b.health),
+    impact: higherImpact(a.impact, b.impact),
     quarantined: a.quarantined || b.quarantined
   }
 }
 
-function impactRank(impact: Impact | null): number {
+export function worseHealth(a: Health, b: Health): Health {
+  return HEALTH_RANK[b] > HEALTH_RANK[a] ? b : a
+}
+
+export function higherImpact(a: Impact | null, b: Impact | null): Impact | null {
+  return impactRank(b) > impactRank(a) ? b : a
+}
+
+export function impactRank(impact: Impact | null): number {
   return impact === null ? 0 : IMPACT_RANK[impact]
 }

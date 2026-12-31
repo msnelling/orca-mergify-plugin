@@ -1,4 +1,5 @@
 import type { PluginRequests } from 'orca'
+import type { TestFilter } from '../../domain/tracked-test.ts'
 import type { Snapshot } from '../protocol.ts'
 
 /** What of a repository is on show. */
@@ -15,6 +16,7 @@ export type Press =
   | { do: 'load' | 'paste-token' | 'retry-connect' | 'leave-connect' | 'all-tests' | 'show-settings' | 'hide-settings' }
   | { do: 'load-tests'; repository: string }
   | { do: 'show-tab'; tab: Tab }
+  | { do: 'filter-tests'; filter: TestFilter }
 
 export type PanelModel = {
   /** What the worker last reported; null until it answers. */
@@ -26,6 +28,8 @@ export type PanelModel = {
   /** The token as typed: held in memory only, never drawn, and dropped once connected. */
   draft: string
   tab: Tab
+  /** Null shows the broken and the flaky ones. */
+  testFilter: TestFilter | null
   /** Every test is shown, not only the first few. */
   allTests: boolean
   settingsOpen: boolean
@@ -42,6 +46,7 @@ export const INITIAL: PanelModel = {
   pasting: false,
   draft: '',
   tab: 'queue',
+  testFilter: null,
   allTests: false,
   settingsOpen: false,
   pending: new Set(),

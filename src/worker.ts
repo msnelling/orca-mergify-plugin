@@ -82,7 +82,15 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   })
   const current = createCurrentRepository({ workspaces, locator: cli, isConnected: () => watch.state().connected })
   const actions = createQueueActions({ credentials, mergeQueue: mergify, workspaces, locator: cli, store, clock, otherPullRequest: (key) => watch.state().others[key], refresh: (repository) => refresh({ repository }) })
-  const backlog = createTestBacklog({ testHealth: mergify, store, refresh: (repository) => refresh({ repository }) })
+  const backlog = createTestBacklog({
+    testHealth: mergify,
+    store,
+    defaultBranch: (repository) => {
+      const held = current.held()
+      return held && repositoryKey(held.repository) === repositoryKey(repository) ? held.defaultBranch : ''
+    },
+    refresh: (repository) => refresh({ repository })
+  })
   const connection = createConnection({
     credentials,
     verifier: mergify,
@@ -279,6 +287,23 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     answer(async ({ repository, testName }) => {
       const owner = repositoryOf(repository)
       return owner.ok ? backlog.quarantine(owner.value, testName) : owner
+    })
+  )
+  orca.panels.handle(
+    'test.lift',
+    answer(async ({ repository, testId }) => {
+      const owner = repositoryOf(repository)
+      return owner.ok ? backlog.lift(owner.value, testId) : owner
+    })
+  )
+  orca.panels.handle(
+    'test.read',
+    answer(async ({ repository, testId }) => {
+      const owner = repositoryOf(repository)
+      if (!owner.ok) return owner
+      await backlog.readFacts(owner.value, testId)
+      publish()
+      return ok(undefined)
     })
   )
   orca.panels.handle(

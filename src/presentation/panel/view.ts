@@ -4,8 +4,9 @@ import { attemptScreen, connectScreen, LOOKING, scanSteps, spokenAttempt } from 
 import { type Html, html } from './html.ts'
 import { CONNECTION, type PanelModel, type Press } from './model.ts'
 import { busyLine, button, iconButton, listed, notesOf, refusalAt } from './parts.ts'
-import { loadTests, otherQueues, overview, repositoryScreen } from './repository-view.ts'
+import { otherQueues, overview, repositoryScreen } from './repository-view.ts'
 import { accountOf, settingsScreen } from './settings-view.ts'
+import { loadTests } from './tests-view.ts'
 
 type Connected = Extract<Snapshot, { status: 'connected' }>
 

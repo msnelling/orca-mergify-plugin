@@ -16,9 +16,10 @@ work on flaky tests.
   notified when one merges or leaves the queue unmerged.
 - **Recover:** see why a pull request failed, then requeue it, quarantine a failing test or start an agent
   to fix it.
-- **Tests:** list a repository's flaky and broken tests, with the same quarantine and fix actions.
+- **Tests:** see how many of a repository's tests are broken, flaky, quarantined, dormant and healthy, and what
+  is known of each. Quarantine one, lift its quarantine or start an agent to fix it.
 
-Nothing is quarantined, and no agent started, until you press for it.
+Nothing is quarantined, no quarantine lifted and no agent started, until you press for it.
 
 ## Requirements
 
@@ -60,7 +61,9 @@ The panel and the status bar follow the focused workspace and show its GitHub re
 - **Your other pull requests** and what merged last come next. If you choose to show pull requests from
   everyone, those of others are listed too, up to the newest 50. You are not notified of these unless you queue
   one: from then on it is followed as your own.
-- The **Flaky tests** tab lists the flaky and broken ones.
+- The **Tests** tab lists the broken and flaky ones, worst first. Press a figure above them to see only those, such
+  as the quarantined ones. Open a test for how often it fails, since which pull request, where it runs, its
+  history and its latest error.
 - **Other repositories** with something in their queue are at the bottom.
 
 Press a pull request's name to open it. With no repository in focus, the panel shows the queue and your pull

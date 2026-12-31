@@ -1,27 +1,49 @@
 import { assert, test } from 'orca/testing'
 
+import { quarantined, testReading } from '../domain/fixtures.ts'
 import type { RepositoryRef } from '../domain/queue.ts'
-import type { TestVerdict } from '../domain/test-health.ts'
+import type { TestFacts } from '../domain/test-facts.ts'
+import type { Health, TestVerdict } from '../domain/test-health.ts'
+import { type Quarantine, type TestReading, trackedTests } from '../domain/tracked-test.ts'
 import { fakeStore, fakeTestHealth } from './fakes.ts'
 import { EMPTY_TRACKING, ok, refuse, type TestHealth, type TrackingState } from './ports.ts'
 import { createTestBacklog } from './test-backlog.ts'
 import { dispatchLogin, flakyLogin, repo, webRepo } from './watch-harness.ts'
 
-const brokenInvoice: TestVerdict = { testId: 't-invoice', name: 'test_invoice_totals', health: 'broken', impact: null, quarantined: false }
+const broken = testReading({ testId: 't-invoice', name: 'test_invoice_totals', health: 'broken' })
+const dormant = testReading({ testId: 't-import', name: 'test_import', health: 'dormant' })
+const list = (...readings: TestReading[]) => ok({ readings, truncated: false })
+const quarantinesOf = (...quarantines: Quarantine[]) => ok({ quarantines, truncated: false })
+const factsAt = (at: number): TestFacts => ({ profile: null, changes: [{ at, health: 'flaky', exceptionType: null, pullRequest: null }], failures: [] })
 
 type Answer<M extends keyof TestHealth> = Awaited<ReturnType<TestHealth[M]>>
+type Overrides = {
+  tracking?: TrackingState
+  unhealthy?: Answer<'tests'>
+  dormant?: Answer<'tests'>
+  quarantines?: Answer<'quarantines'>
+  healthy?: Answer<'healthyCount'>
+  verdicts?: Answer<'verdicts'>
+  quarantine?: Answer<'quarantine'>
+  defaultBranch?: () => string
+}
 
-function make(over: { tracking?: TrackingState; backlog?: Answer<'backlog'>; verdicts?: Answer<'verdicts'>; quarantine?: Answer<'quarantine'> } = {}) {
+const asksFor = (which: Parameters<TestHealth['tests']>[1], health: Health) => 'healths' in which && which.healths.includes(health)
+
+function make(over: Overrides = {}) {
   const testHealth = fakeTestHealth()
   const store = fakeStore(over.tracking)
-  const { backlog: backlogAnswer, verdicts, quarantine } = over
-  if (backlogAnswer) testHealth.backlog = async () => backlogAnswer
+  const { verdicts, quarantine, quarantines, healthy } = over
+  testHealth.tests = async (_, which) => (asksFor(which, 'dormant') ? over.dormant : over.unhealthy) ?? list()
+  if (quarantines) testHealth.quarantines = async () => quarantines
+  if (healthy) testHealth.healthyCount = async () => healthy
   if (verdicts) testHealth.verdicts = async () => verdicts
   if (quarantine) testHealth.quarantine = async () => quarantine
   const refreshed: RepositoryRef[] = []
   const backlog = createTestBacklog({
     testHealth,
     store,
+    defaultBranch: over.defaultBranch ?? (() => 'main'),
     refresh: async (repository) => {
       refreshed.push(repository)
     }
@@ -36,32 +58,92 @@ test('nothing is loaded until a repository is selected', () => {
   assert.equal(m.testHealth.calls.length, 0)
 })
 
-test('selecting a repository loads its flaky and broken tests', async () => {
-  const m = make({ backlog: ok({ tests: [flakyLogin, brokenInvoice], truncated: false }) })
+test('selecting a repository loads its unhealthy and dormant tests, its quarantines and how many are healthy', async () => {
+  const quarantine = quarantined({ testId: 't-hook', name: 'test_webhook', health: 'healthy' })
+  const m = make({ unhealthy: list(testReading(), broken), dormant: list(dormant), quarantines: quarantinesOf(quarantine), healthy: ok(1284) })
   await m.backlog.select(repo)
-  assert.deepEqual(m.backlog.current(), { repository: repo, availability: 'available', tests: [flakyLogin, brokenInvoice], truncated: false, problem: null })
+  assert.deepEqual(m.backlog.current(), {
+    repository: repo,
+    availability: 'available',
+    tests: trackedTests([testReading(), broken, dormant], [quarantine]),
+    truncated: { unhealthy: false, dormant: false, quarantined: false },
+    healthy: 1284,
+    quarantineProblem: null,
+    facts: new Map(),
+    problem: null
+  })
+  assert.deepEqual(m.callsTo('tests').map(({ args }) => args), [[repo, { healths: ['flaky', 'broken'] }], [repo, { healths: ['dormant'] }]])
+})
+
+test('each list tells whether it was cut', async () => {
+  const m = make({ unhealthy: ok({ readings: [], truncated: true }), quarantines: ok({ quarantines: [], truncated: true }) })
+  await m.backlog.select(repo)
+  assert.deepEqual(m.backlog.current()?.truncated, { unhealthy: true, dormant: false, quarantined: true })
+})
+
+test('only quarantines that apply on the default branch are held; when that is not known, those of every branch', async () => {
+  const quarantines = quarantinesOf(quarantined({ id: 'q-all' }), quarantined({ id: 'q-main', branch: 'main' }), quarantined({ id: 'q-old', branch: 'release' }))
+  const idsOn = async (defaultBranch: string) => {
+    const m = make({ unhealthy: list(testReading()), quarantines, defaultBranch: () => defaultBranch })
+    await m.backlog.select(repo)
+    return m.backlog.current()?.tests[0].quarantines.map(({ id }) => id)
+  }
+  assert.deepEqual([await idsOn('main'), await idsOn('')], [['q-all', 'q-main'], ['q-all']])
+})
+
+test('the default branch is that of when the repository was selected, though the focus moves on while it loads and after', async () => {
+  let known = 'main'
+  const m = make({ unhealthy: list(testReading()), quarantines: quarantinesOf(quarantined({ id: 'q-main', branch: 'main' })), defaultBranch: () => known })
+  const idsHeld = () => m.backlog.current()?.tests[0].quarantines.map(({ id }) => id)
+  const loading = m.backlog.select(repo)
+  known = ''
+  await loading
+  assert.deepEqual(idsHeld(), ['q-main'])
+  await m.backlog.quarantine(repo, 'test_login_timeout')
+  assert.deepEqual(idsHeld(), ['q-main'])
+  await m.backlog.select(repo)
+  assert.deepEqual(idsHeld(), ['q-main'])
+})
+
+for (const code of ['quarantine-not-in-plan', 'unavailable'] as const) {
+  test(`quarantines refused as ${code} leave the tests on show, and are asked for again`, async () => {
+    const m = make({ unhealthy: list(testReading({ state: 'quarantined' })), quarantines: refuse(code) })
+    await m.backlog.select(repo)
+    await m.backlog.select(repo)
+    const view = m.backlog.current()
+    assert.deepEqual([view?.availability, view?.problem, view?.quarantineProblem, view?.tests[0].state], ['available', null, { code, detail: null }, 'quarantined'])
+    assert.equal(m.callsTo('quarantines').length, 2)
+  })
+}
+
+test('dormant tests or a healthy count that cannot be read are not known, and no problem', async () => {
+  const m = make({ unhealthy: list(testReading()), dormant: refuse('unavailable'), healthy: refuse('unavailable') })
+  await m.backlog.select(repo)
+  const view = m.backlog.current()
+  assert.deepEqual([view?.tests.length, view?.truncated.dormant, view?.healthy, view?.problem], [1, null, null, null])
 })
 
 for (const code of ['quarantine-not-in-plan', 'test-engine-not-set-up', 'branch-not-tracked'] as const) {
   test(`${code} is its own empty state`, async () => {
-    const m = make({ backlog: refuse(code) })
+    const m = make({ unhealthy: refuse(code), quarantines: quarantinesOf(quarantined()) })
     await m.backlog.select(repo)
-    assert.deepEqual(m.backlog.current(), { repository: repo, availability: code, tests: [], truncated: false, problem: null })
+    const view = m.backlog.current()
+    assert.deepEqual([view?.availability, view?.tests, view?.problem], [code, [], null])
   })
 }
 
 test('any other refusal is shown as a problem, not as an empty state', async () => {
-  const m = make({ backlog: refuse('unavailable') })
+  const m = make({ unhealthy: refuse('unavailable') })
   await m.backlog.select(repo)
   assert.deepEqual([m.backlog.current()?.availability, m.backlog.current()?.problem], ['available', { code: 'unavailable', detail: null }])
 })
 
 test('quarantine sends the plugin reason, reloads the backlog and refreshes', async () => {
-  const m = make({ backlog: ok({ tests: [flakyLogin], truncated: false }) })
+  const m = make({ unhealthy: list(testReading()) })
   await m.backlog.select(repo)
   assert.deepEqual(await m.backlog.quarantine(repo, 'test_login_timeout'), ok(undefined))
   assert.deepEqual(m.callsTo('quarantine')[0]?.args, [repo, 'test_login_timeout', 'Quarantined from the Mergify plugin for Orca.'])
-  assert.equal(m.callsTo('backlog').length, 2)
+  assert.equal(m.callsTo('quarantines').length, 2)
   assert.deepEqual(m.refreshed, [repo])
 })
 
@@ -71,25 +153,81 @@ test('the reason names the branch of an agent already dispatched at that test', 
   assert.equal(m.callsTo('quarantine')[0]?.args[2], 'Quarantined from the Mergify plugin for Orca; a fix is in progress on fix/flaky-test-login-timeout.')
 })
 
-test("a 402 on quarantine turns the repository's test section into the plan note", async () => {
-  const m = make({ backlog: ok({ tests: [flakyLogin], truncated: false }), quarantine: refuse('quarantine-not-in-plan') })
+test('lifting removes every quarantine of the test, reads the tests again and refreshes', async () => {
+  const m = make({ unhealthy: list(testReading({ state: 'quarantined' })), quarantines: quarantinesOf(quarantined(), quarantined({ id: 'q-2', job: 'e2e' }), quarantined({ id: 'q-old', branch: 'release' }), quarantined({ id: 'q-9', testId: 't-9' })) })
   await m.backlog.select(repo)
-  assert.deepEqual(await m.backlog.quarantine(repo, 'test_login_timeout'), refuse('quarantine-not-in-plan'))
-  assert.equal(m.backlog.current()?.availability, 'quarantine-not-in-plan')
+  assert.deepEqual(await m.backlog.lift(repo, 't-login'), ok(undefined))
+  assert.deepEqual(m.callsTo('lift').map(({ args }) => args), [[repo, 'q-1'], [repo, 'q-2']])
+  assert.equal(m.callsTo('quarantines').length, 2)
+  assert.deepEqual(m.refreshed, [repo])
 })
 
-test('a repository without quarantine in its plan stays so until reset', async () => {
-  const m = make({ quarantine: refuse('quarantine-not-in-plan') })
-  await m.backlog.quarantine(repo, 'test_login_timeout')
+test('a quarantine that cannot be lifted does not keep the others, and is the answer', async () => {
+  const m = make({ unhealthy: list(testReading()), quarantines: quarantinesOf(quarantined(), quarantined({ id: 'q-2', job: 'e2e' })) })
+  m.testHealth.lift = async (_, id) => (id === 'q-1' ? refuse('write-role-required') : ok(undefined))
   await m.backlog.select(repo)
-  assert.equal(m.backlog.current()?.availability, 'quarantine-not-in-plan')
-  m.backlog.reset()
-  await m.backlog.select(repo)
-  assert.equal(m.backlog.current()?.availability, 'available')
+  assert.deepEqual(await m.backlog.lift(repo, 't-login'), refuse('write-role-required'))
+  assert.equal(m.callsTo('lift').length, 2)
+  assert.equal(m.callsTo('quarantines').length, 2)
 })
+
+test('a test that is not held, or has no quarantine, has nothing to lift', async () => {
+  const m = make({ unhealthy: list(testReading()) })
+  assert.deepEqual(await m.backlog.lift(repo, 't-login'), refuse('not-quarantined'))
+  await m.backlog.select(repo)
+  assert.deepEqual(await m.backlog.lift(repo, 't-login'), refuse('not-quarantined'))
+  assert.deepEqual(await m.backlog.lift(webRepo, 't-login'), refuse('not-quarantined'))
+  assert.equal(m.callsTo('lift').length, 0)
+})
+
+test('the facts of a test are held once read; when they cannot be, that is held, but never over what is', async () => {
+  const m = make({ unhealthy: list(testReading(), broken) })
+  await m.backlog.select(repo)
+  m.testHealth.facts = async (_, id) => (id === 't-login' ? ok(factsAt(1)) : refuse('unavailable'))
+  await m.backlog.readFacts(repo, 't-login')
+  await m.backlog.readFacts(repo, 't-invoice')
+  m.testHealth.facts = async () => refuse('unavailable')
+  await m.backlog.readFacts(repo, 't-login')
+  assert.deepEqual([...(m.backlog.current()?.facts ?? [])], [['t-login', factsAt(1)], ['t-invoice', 'unreadable']])
+})
+
+test('reading the tests again reads the facts again of those that were asked for and are still listed', async () => {
+  const m = make({ unhealthy: list(testReading(), broken) })
+  await m.backlog.select(repo)
+  m.testHealth.facts = async () => ok(factsAt(1))
+  await m.backlog.readFacts(repo, 't-login')
+  await m.backlog.readFacts(repo, 't-invoice')
+  const before = m.backlog.current()?.facts
+  m.testHealth.tests = async () => list(testReading())
+  m.testHealth.facts = async () => {
+    assert.deepEqual(m.backlog.current()?.facts, before)
+    return ok(factsAt(2))
+  }
+  await m.backlog.select(repo)
+  assert.deepEqual([...(m.backlog.current()?.facts ?? [])], [['t-login', factsAt(2)]])
+  assert.deepEqual(m.callsTo('facts').map(({ args }) => args[1]), ['t-login', 't-invoice', 't-login'])
+})
+
+for (const leave of ['select', 'reset'] as const) {
+  test(`facts that arrive after a ${leave} are dropped, as are those that were held`, async () => {
+    const m = make({ unhealthy: list(testReading(), broken) })
+    await m.backlog.select(repo)
+    m.testHealth.facts = async () => ok(factsAt(1))
+    await m.backlog.readFacts(repo, 't-invoice')
+    const late = heldBack(ok(factsAt(1)))
+    m.testHealth.facts = late.ask
+    const reads = m.backlog.readFacts(repo, 't-login')
+    await late.wasAsked
+    if (leave === 'reset') m.backlog.reset()
+    await m.backlog.select(webRepo)
+    late.release()
+    await reads
+    assert.deepEqual([m.backlog.current()?.repository, m.backlog.current()?.facts.size], [webRepo, 0])
+  })
+}
 
 test('loading a backlog ends the dispatches whose test Mergify now calls healthy', async () => {
-  const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] }, backlog: ok({ tests: [], truncated: false }), verdicts: ok([{ ...flakyLogin, health: 'healthy' }]) })
+  const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] }, verdicts: ok([{ ...flakyLogin, health: 'healthy' }]) })
   await m.backlog.select(repo)
   assert.deepEqual(m.store.current().dispatches, [])
   assert.deepEqual(m.callsTo('verdicts')[0]?.args, [repo, ['test_login_timeout']])
@@ -117,9 +255,9 @@ test('an answer that arrives after another repository was selected is dropped', 
   const released = new Promise<void>((resolve) => {
     release = resolve
   })
-  m.testHealth.backlog = async (repository) => {
+  m.testHealth.tests = async (repository) => {
     if (repository.name === repo.name) await released
-    return ok({ tests: [], truncated: false })
+    return list()
   }
   const first = m.backlog.select(repo)
   await m.backlog.select(webRepo)
@@ -136,7 +274,7 @@ test('reset forgets the selection', async () => {
 })
 
 /** An answer the test releases, once it has been asked for. */
-function held<T>(answer: T) {
+function heldBack<T>(answer: T) {
   let release = () => {}
   const released = new Promise<void>((resolve) => {
     release = resolve
@@ -153,24 +291,14 @@ function held<T>(answer: T) {
   return { ask, wasAsked, release }
 }
 
-for (const method of ['select', 'quarantine'] as const) {
-  test(`a plan answer to a ${method} asked before a reset does not mark the repository`, async () => {
-    const m = make()
-    const late = held(refuse('quarantine-not-in-plan'))
-    if (method === 'select') m.testHealth.backlog = late.ask
-    else m.testHealth.quarantine = late.ask
-    const before = method === 'select' ? m.backlog.select(repo) : m.backlog.quarantine(repo, 'test_login_timeout')
-    await late.wasAsked
-    m.backlog.reset()
-    late.release()
-    await before
-    let asked = 0
-    m.testHealth.backlog = async () => {
-      asked += 1
-      return ok({ tests: [flakyLogin], truncated: false })
-    }
-    await m.backlog.select(repo)
-    assert.equal(asked, 1)
-    assert.deepEqual(m.backlog.current(), { repository: repo, availability: 'available', tests: [flakyLogin], truncated: false, problem: null })
-  })
-}
+test('tests that arrive after a reset are dropped', async () => {
+  const m = make()
+  const late = heldBack(list(testReading()))
+  m.testHealth.tests = late.ask
+  const before = m.backlog.select(repo)
+  await late.wasAsked
+  m.backlog.reset()
+  late.release()
+  await before
+  assert.equal(m.backlog.current(), null)
+})

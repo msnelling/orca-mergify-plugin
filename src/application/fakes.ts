@@ -119,10 +119,13 @@ export function fakeMergeQueue() {
 
 export function fakeTestHealth() {
   return recorded<TestHealth>({
-    backlog: async () => ok({ tests: [], truncated: false }),
+    tests: async () => ok({ readings: [], truncated: false }),
+    quarantines: async () => ok({ quarantines: [], truncated: false }),
+    healthyCount: async () => ok(0),
+    facts: async () => ok({ profile: null, changes: [], failures: [] }),
+    lift: async () => ok(undefined),
     verdicts: async () => ok([]),
     failedTests: async () => ok([]),
-    failures: async () => ok([]),
     quarantine: async () => ok(undefined)
   })
 }

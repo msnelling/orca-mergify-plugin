@@ -4,6 +4,8 @@ import type { ConnectionState } from '../application/connection.ts'
 import type { CurrentRepository, FocusedRepository } from '../application/current-repository.ts'
 import { DEFAULT_SETTINGS } from '../application/settings.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
+import { quarantined, testReading } from '../domain/fixtures.ts'
+import { trackedTests } from '../domain/tracked-test.ts'
 import { dispatchLogin, flakyLogin, merge405, readingOf, ref409, ref412, ref418, repo, webRepo } from '../application/watch-harness.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
@@ -88,7 +90,7 @@ function testsOf(watch: WatchState, backlog: BacklogView | null = null) {
 }
 
 function view(availability: TestAvailability, over: Partial<BacklogView> = {}): BacklogView {
-  return { repository: repo, availability, tests: [], truncated: false, problem: null, ...over }
+  return { repository: repo, availability, tests: [], truncated: { unhealthy: false, dormant: false, quarantined: false }, healthy: null, quarantineProblem: null, facts: new Map(), problem: null, ...over }
 }
 
 test('disconnected, the snapshot is that and why, if there is a reason', () => {
@@ -353,24 +355,33 @@ test('a host that does not answer is a note, and what is held stays on show', ()
   assert.deepEqual([snapshotOf(watch).notes, shown(watch).pullRequests.length], [['Orca is not answering; retrying.'], 1])
 })
 
-const NOT_LOADED = { isLoaded: false, note: null, rows: [] }
+const [trackedLogin] = trackedTests([testReading()], [])
+const [trackedInvoice] = trackedTests([testReading({ testId: 't-invoice', name: 'test_invoice_totals', health: 'broken', impact: null })], [])
+
+const NOT_LOADED = { isLoaded: false, note: null, figures: null, rows: [] }
 
 test('the tests are offered until they are loaded, and one held for another repository is not shown', () => {
   assert.deepEqual(testsOf(state()), NOT_LOADED)
-  assert.deepEqual(testsOf(state(), view('available', { repository: webRepo, tests: [flakyLogin] })), NOT_LOADED)
+  assert.deepEqual(testsOf(state(), view('available', { repository: webRepo, tests: [trackedLogin] })), NOT_LOADED)
 })
 
 test('the backlog held for the focused repository is shown', () => {
-  const tests = testsOf(state(), view('available', { tests: [flakyLogin, brokenInvoice], truncated: true }))
-  assert.deepEqual([tests.isLoaded, tests.note], [true, 'Not all tests are shown.'])
+  const tests = testsOf(state(), view('available', { tests: [trackedLogin, trackedInvoice], truncated: { unhealthy: true, dormant: false, quarantined: false } }))
+  assert.deepEqual([tests.isLoaded, tests.note, tests.figures?.broken], [true, null, { count: 1, isMore: true }])
   assert.deepEqual(tests.rows.map((t) => [t.key, t.canQuarantine, t.canFix]), [
     ['test:acme/api:test_login_timeout', true, true],
     ['test:acme/api:test_invoice_totals', true, true]
   ])
 })
 
-test('a backlog without tests says so', () => {
-  assert.deepEqual(testsOf(state(), view('available')), { isLoaded: true, note: 'None found.', rows: [] })
+test('a backlog without tests has figures, and no note', () => {
+  const tests = testsOf(state(), view('available', { healthy: 1284 }))
+  assert.deepEqual([tests.isLoaded, tests.note, tests.figures?.healthy, tests.rows], [true, null, 1284, []])
+})
+
+test('dormant tests, and healthy ones that are quarantined, are among the rows', () => {
+  const tests = trackedTests([testReading({ health: 'dormant' })], [quarantined({ testId: 't-hook', name: 'test_webhook', health: 'healthy' })])
+  assert.deepEqual(testsOf(state(), view('available', { tests })).rows.map(({ testName, canFix, canLift }) => [testName, canFix, canLift]), [['test_webhook', false, true], ['test_login_timeout', false, false]])
 })
 
 test('a backlog that could not be loaded says why, and has no rows', () => {
@@ -384,13 +395,22 @@ for (const [availability, note] of [
   ['branch-not-tracked', "Mergify does not track tests on this repository's default branch."]
 ] as const) {
   test(`${availability} replaces the rows with one note`, () => {
-    assert.deepEqual(testsOf(state(), view(availability)), { isLoaded: true, note, rows: [] })
+    assert.deepEqual(testsOf(state(), view(availability)), { isLoaded: true, note, figures: null, rows: [] })
   })
 }
+
+test('quarantines that could not be read are told of, with the tests that were', () => {
+  const inPlan = testsOf(state(), view('available', { tests: [trackedLogin], quarantineProblem: { code: 'write-role-required', detail: null } }))
+  assert.deepEqual([inPlan.note, inPlan.rows[0].canQuarantine], [describeRefusal({ code: 'write-role-required', detail: null }), true])
+  const notInPlan = testsOf(state(), view('available', { tests: [trackedLogin], quarantineProblem: { code: 'quarantine-not-in-plan', detail: 'Plan.' } }))
+  assert.deepEqual([notInPlan.note, notInPlan.rows[0].canQuarantine, notInPlan.rows[0].canFix], ["Test Engine quarantine is not part of this organisation's Mergify plan.", false, true])
+})
 
 test("a 402 also hides Quarantine on that repository's failed rows, and on no other's", () => {
   const canQuarantine = (repository: RepositoryRef) => shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }] }), view('quarantine-not-in-plan', { repository })).pullRequests[0].tests[0].canQuarantine
   assert.deepEqual([canQuarantine(repo), canQuarantine(webRepo)], [false, true])
+  const refused = view('available', { quarantineProblem: { code: 'quarantine-not-in-plan', detail: null } })
+  assert.equal(shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }] }), refused).pullRequests[0].tests[0].canQuarantine, false)
 })
 
 test("a backlog's problem that a note already tells is not said again", () => {
@@ -405,6 +425,16 @@ test("a backlog's problem that a note already tells is not said again", () => {
   }
   const problem = { code: 'secrets-unavailable', detail: null } as const
   assert.deepEqual(testsOf(state({ problems: [problem] }), view('available', { problem })), NOT_LOADED)
+})
+
+test('tests that could not be read are told of before a plan without quarantine', () => {
+  const problem = { code: 'secrets-unavailable', detail: null } as const
+  assert.equal(testsOf(state(), view('available', { problem, quarantineProblem: { code: 'quarantine-not-in-plan', detail: null } })).note, describeRefusal(problem))
+})
+
+test('quarantines that could not be read for a reason that is already told are not told of again', () => {
+  const quarantineProblem = { code: 'rate-limited', detail: null } as const
+  assert.equal(testsOf(state({ repositories: [repoStatus('acme/api', 'failing')] }), view('available', { quarantineProblem })).note, null)
 })
 
 test("another repository's trouble, or a note that tells something else, leaves the backlog's problem in place", () => {
@@ -482,7 +512,7 @@ test("every refusal code has its own sentence, and Mergify's detail follows when
     'not-connected': true, 'credential-rejected': true, 'secrets-unavailable': true, 'invalid-token': true, 'cli-missing': true, 'cli-not-logged-in': true,
     'repository-inaccessible': true, 'no-merge-queue': true, 'already-queued': true, 'queue-requested': true, 'leaving-queue': true, 'not-queueable': true,
     'not-queued': true, 'draft-pull-request': true, 'pull-request-not-found': true, 'command-restricted': true, 'write-role-required': true, 'configuration-invalid': true,
-    'quarantine-not-in-plan': true, 'test-engine-not-set-up': true, 'branch-not-tracked': true, 'already-quarantined': true, 'ambiguous-test-name': true,
+    'quarantine-not-in-plan': true, 'test-engine-not-set-up': true, 'branch-not-tracked': true, 'already-quarantined': true, 'not-quarantined': true, 'ambiguous-test-name': true,
     'rate-limited': true, 'unavailable': true, 'unexpected-response': true, 'no-pull-request': true, 'no-workspace': true, 'no-project': true,
     'no-default-branch': true, 'duplicate-dispatch': true, 'setup-failed': true, 'brief-too-long': true, 'host-unavailable': true, 'unknown': true
   }
