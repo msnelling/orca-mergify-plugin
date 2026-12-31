@@ -215,8 +215,8 @@ function batchRow({ stage, checks, pullRequests, parts }: QueueBatch, repository
 function problemNote(problem: Refusal): string {
   if (problem.code === 'host-unavailable') return 'Orca is not answering; retrying.'
   const sentence = describeRefusal(problem)
-  const stopsMatching = problem.program === 'gh' && (problem.code === 'cli-missing' || problem.code === 'cli-not-logged-in')
-  return stopsMatching ? `${sentence.slice(0, -1)}, so pull requests cannot be matched to workspaces.` : sentence
+  const stopsFinding = problem.program === 'gh' && (problem.code === 'cli-missing' || problem.code === 'cli-not-logged-in')
+  return stopsFinding ? `${sentence.slice(0, -1)}, so your pull requests cannot be found.` : sentence
 }
 
 /** Whether the status of the repository on show already tells this refusal, which is about that repository. */
@@ -238,8 +238,8 @@ function statusOf(watch: WatchState, current: Shown): RepositoryStatus | null {
   return watchedOf(watch, current)?.status ?? null
 }
 
-function rowsOf({ tracking }: WatchState, current: Shown): TrackedPullRequest[] {
-  return Object.values(tracking.pullRequests).filter(({ ref }) => isOf(ref.repository, current))
+function rowsOf(rows: Record<string, TrackedPullRequest>, current: Shown): TrackedPullRequest[] {
+  return Object.values(rows).filter(({ ref }) => isOf(ref.repository, current))
 }
 
 /** About the repository on show and about none in particular; what is wrong with another one is left out. */
@@ -299,7 +299,7 @@ function repositoryView({ watch, backlog, merged }: PresenterInput, { repository
   const status = statusOf(watch, current)
   const queue = watchedOf(watch, current)?.queue ?? null
   const hasQueue = status !== 'no-queue'
-  const rows = rowsOf(watch, current)
+  const rows = rowsOf(watch.tracking.pullRequests, current)
   const held = isOf(backlog?.repository, current) ? backlog : null
   const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held === null || !lacksQuarantine(held) }
   // Without a queue nothing is in it, whatever was last heard; what has left it still wants an answer.
@@ -308,6 +308,7 @@ function repositoryView({ watch, backlog, merged }: PresenterInput, { repository
     name: repositoryKey(current),
     defaultBranch,
     pullRequests,
+    others: hasQueue ? pullRequestRows(rowsOf(watch.others, current), undefined, offers) : [],
     ...queueOf(watch, current),
     merged: hasQueue ? merged : [],
     placeholder: placeholderFor(status, queue),
@@ -326,7 +327,7 @@ function watchedBeside(watch: WatchState, current: Shown): WatchedSummary[] {
   const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: true }
   return watch.repositories
     .filter(({ ref, status }) => (status === 'ok' || status === 'failing') && !isOf(ref, current))
-    .map(({ ref, status, queue }) => ({ name: repositoryKey(ref), reading: status === 'ok' ? 'latest' : queue ? 'outdated' : 'none', ...queueOf(watch, ref), pullRequests: pullRequestRows(rowsOf(watch, ref), undefined, offers) }))
+    .map(({ ref, status, queue }) => ({ name: repositoryKey(ref), reading: status === 'ok' ? 'latest' : queue ? 'outdated' : 'none', ...queueOf(watch, ref), pullRequests: pullRequestRows(rowsOf(watch.tracking.pullRequests, ref), undefined, offers) }))
 }
 
 function remedyFor({ means, refusal }: { means: Attempt['means']; refusal: Refusal }): string {
@@ -381,7 +382,7 @@ function departuresText(departed: readonly LeftRow[], current: Shown): string {
 function queueText(watch: WatchState, current: Shown): string {
   const status = statusOf(watch, current)
   if (current === null || status === 'no-queue') return 'No queue'
-  const queued = rowsOf(watch, current).flatMap(({ standing }) => (standing.kind === 'queued' ? [standing.entry] : []))
+  const queued = rowsOf(watch.tracking.pullRequests, current).flatMap(({ standing }) => (standing.kind === 'queued' ? [standing.entry] : []))
   const [head] = queued.sort((a, b) => a.position - b.position)
   if (head) return `Queue ${queued.length} · #${head.number} ${ordinal(head.position)}`
   return status === 'ok' ? 'Queue 0' : 'Mergify'

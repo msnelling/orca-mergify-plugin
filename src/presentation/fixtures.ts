@@ -93,6 +93,7 @@ export const emptyView: RepositoryView = {
   name: 'acme/api',
   defaultBranch: 'main',
   pullRequests: [],
+  others: [],
   line: [],
   batches: [],
   forming: [],

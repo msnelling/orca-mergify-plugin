@@ -12,8 +12,8 @@ work on flaky tests.
 ## What it does
 
 - **Queue:** add the focused workspace's pull request to the merge queue, or take it out.
-- **Watch:** follow your workspaces' pull requests, and be notified when one merges or leaves the queue
-  unmerged.
+- **Watch:** follow your pull requests, those you opened and those checked out in your workspaces, and be
+  notified when one merges or leaves the queue unmerged.
 - **Recover:** see why a pull request failed, then requeue it, quarantine a failing test or start an agent
   to fix it.
 - **Tests:** see how many of a repository's tests are broken, flaky, quarantined, dormant and healthy, and what
@@ -58,7 +58,9 @@ The panel and the status bar follow the focused workspace and show its GitHub re
   the same, and joins once it meets the queue's conditions. Drafts cannot be queued.
 - **The merge queue** is shown whole. Pull requests that are tested together stand under a heading that says
   what their batch is doing, with the groups it is split into while Mergify looks for the one that failed.
-- **Your other pull requests** and what merged last come next.
+- **Your other pull requests** and what merged last come next. If you choose to show pull requests from
+  everyone, those of others are listed too, up to the newest 50. You are not notified of these unless you queue
+  one: from then on it is followed as your own.
 - The **Tests** tab lists the broken and flaky ones, worst first. Press a figure above them to see only those, such
   as the quarantined ones. Open a test for how often it fails, since which pull request, where it runs, its
   history and its latest error.
@@ -82,9 +84,9 @@ panel open.
 
 ## Settings
 
-Press **Settings** in the panel to choose where pull requests open, which agent fixes tests, whether its
-pull requests open as drafts, and how often the queue is checked. Orca's own Settings, under Plugins, has
-the same ones. Opening a pane in Orca needs the `orca` command line tool.
+Press **Settings** in the panel to choose where pull requests open, whose are shown, which agent fixes
+tests, whether its pull requests open as drafts, and how often the queue is checked. Orca's own Settings,
+under Plugins, has the same ones. Opening a pane in Orca needs the `orca` command line tool.
 
 ## Layout
 

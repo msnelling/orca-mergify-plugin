@@ -36,7 +36,8 @@ export type LocalProject = { id: string; path: string }
 export type LaunchedFix = { workspaceId: string; branch: string | null; agentStarted: boolean }
 export type TrackedPullRequest = PullRequestFacts & {
   ref: PullRequestRef
-  workspaceId: string
+  /** Null when no workspace has its branch, as for one the user opened elsewhere. */
+  workspaceId: string | null
   projectId: string | null
   branch: string
   url: string
@@ -95,11 +96,16 @@ export interface TokenVerifier {
 export interface TokenImporter {
   importToken(): Promise<Result<string>>
 }
+export type PullRequestAuthors = 'me' | 'others'
 export interface PullRequestLocator {
   /** Null when the path is not a GitHub repository. */
   repository(path: string): Promise<Result<LocatedRepository | null>>
   /** Answers from what was last heard, unless that is as old as `maxAgeMs`. */
   pullRequest(path: string, branch: string, options?: { maxAgeMs?: number }): Promise<Result<LocatedPullRequest | null>>
+  /** As fresh as for `pullRequest`, whatever has become of its branch. */
+  pullRequestByNumber(pullRequest: PullRequestRef, options?: { maxAgeMs?: number }): Promise<Result<LocatedPullRequest | null>>
+  /** As fresh as for `pullRequest`; of very many, only the newest. Those of others leave out what Mergify opens to test a batch. */
+  openPullRequests(repository: RepositoryRef, options: { from: PullRequestAuthors; maxAgeMs?: number }): Promise<Result<LocatedPullRequest[]>>
   forget(): void
 }
 export interface Workspaces {

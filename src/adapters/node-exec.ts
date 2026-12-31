@@ -21,7 +21,8 @@ export class ExecTimeoutError extends Error {
   }
 }
 
-const MAX_OUTPUT_BYTES = 1024 * 1024
+/** A long list of pull requests with all of their checks takes a few megabytes. */
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 
 const launchFailed = () => new Error('the program could not be run')
 

@@ -13,6 +13,7 @@ import {
   readingOf,
   ref409,
   ref412,
+  ref418,
   repo,
   stored409Left,
   stored409LeftAnd412Queued,
@@ -69,7 +70,7 @@ test('restore with a token that cannot be read shows what is stored, connected, 
   const h = harness({ tracking: stored412Left })
   h.credentials.token = tokenUnreadable
   await h.watch.restore()
-  assert.deepEqual(h.watch.state(), { connected: true, repositories: [], tracking: stored412Left, problems: [{ code: 'secrets-unavailable', detail: null }] })
+  assert.deepEqual(h.watch.state(), { connected: true, repositories: [], tracking: stored412Left, others: {}, problems: [{ code: 'secrets-unavailable', detail: null }] })
 })
 
 test('tracks the pull request of each local workspace branch', async () => {
@@ -244,14 +245,6 @@ test('a refused lookup on an unchanged branch keeps the row', async () => {
   }
 })
 
-test('a full refresh forgets the locator cache; a plain one does not', async () => {
-  const h = harness()
-  await h.watch.refresh()
-  assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 0)
-  await h.watch.refresh({ full: true })
-  assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 1)
-})
-
 test('subscribers hear each completed refresh and the tracking is saved', async () => {
   const h = harness()
   const heard: number[] = []
@@ -270,14 +263,14 @@ test('a token removed between refreshes leaves nothing of the old account in the
   })
   await h.credentials.clear()
   await h.watch.refresh()
-  assert.deepEqual(h.watch.state(), { connected: false, repositories: [], tracking: EMPTY_TRACKING, problems: [] })
+  assert.deepEqual(h.watch.state(), { connected: false, repositories: [], tracking: EMPTY_TRACKING, others: {}, problems: [] })
   assert.equal(heard, 1)
 })
 
 type Harness = ReturnType<typeof harness>
 const departureReads = (h: Harness) => h.mergeQueue.calls.filter((c) => c.method === 'departuresSince')
 const freshLookups = (h: Harness) =>
-  h.locator.calls.filter((c) => c.method === 'pullRequest' && (c.args[2] as { maxAgeMs?: number } | undefined)?.maxAgeMs === 0).map((c) => c.args)
+  h.locator.calls.filter((c) => c.method === 'pullRequestByNumber' && (c.args[1] as { maxAgeMs?: number } | undefined)?.maxAgeMs === 0).map((c) => c.args)
 const standingOf = (h: Harness, key: string) => h.watch.state().tracking.pullRequests[key]?.standing
 
 test('a pull request in the reading is queued', async () => {
@@ -424,42 +417,22 @@ test('a queued pull request gone with no event is checked afresh on GitHub', asy
   assert.equal(h.watch.state().tracking.pullRequests['acme/api#412']?.state, 'merged')
 })
 
-test('a queued pull request gone with no event keeps its standing when GitHub cannot be asked', async () => {
-  const h = harness({ tracking: stored412Queued, workspaces: [{ ...ws412, path: wsGhFails.path }] })
-  await h.watch.refresh()
-  assert.deepEqual(standingOf(h, 'acme/api#412'), stored412Queued.pullRequests['acme/api#412']?.standing)
-  assert.deepEqual(h.notifier.notices, [])
-})
-
-test('a queued row that vanished without an event is looked up from another checkout of its repository', async () => {
+test('a queued row that vanished without an event is looked up by its number, wherever its workspace is now', async () => {
   const gone: LocalWorkspace[] = []
   const nowElsewhere = [{ ...wsNotGitHub, id: ws412.id, branch: ws412.branch }]
   for (const workspaces of [gone, nowElsewhere]) {
     const h = harness({ tracking: stored412Queued, workspaces, freshState: { 'fix/cache-eviction': 'merged' } })
     await h.watch.refresh()
-    assert.deepEqual(freshLookups(h), [[project.path, 'fix/cache-eviction', { maxAgeMs: 0 }]])
+    assert.deepEqual(freshLookups(h), [[ref412, { maxAgeMs: 0 }]])
     assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'merged' })
     assert.deepEqual(h.notifier.notices, [{ kind: 'merged', pullRequest: ref412, branch: 'fix/cache-eviction' }])
   }
 })
 
-test('a queued row that vanished without an event is looked up from its own workspace while that exists, whatever its branch', async () => {
-  const h = harness({ tracking: stored412Queued, workspaces: [ws418, { ...ws412, branch: 'fix/other' }], freshState: { 'fix/cache-eviction': 'merged' } })
-  await h.watch.refresh()
-  assert.deepEqual(freshLookups(h), [[ws412.path, 'fix/cache-eviction', { maxAgeMs: 0 }]])
-  assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'merged' })
-})
-
-test('with nowhere to ask, or another number under its branch, it settles as left without a reason', async () => {
+test('with nowhere to ask, or nothing under its number, it settles as left without a reason', async () => {
   const nowhere = harness({ tracking: stored412Queued, workspaces: [], projects: [] })
   const none = harness({ tracking: stored412Queued, workspaces: [], pullRequests: { 'fix/cache-eviction': null } })
-  const another = harness({
-    tracking: stored412Queued,
-    workspaces: [],
-    pullRequests: { 'fix/cache-eviction': openPullRequest(420, 'fix/cache-eviction') },
-    freshState: { 'fix/cache-eviction': 'merged' }
-  })
-  for (const h of [nowhere, none, another]) {
+  for (const h of [nowhere, none]) {
     await h.watch.refresh()
     assert.deepEqual(standingOf(h, 'acme/api#412'), { kind: 'left', at: h.clock.now(), checksFailed: false, reason: null, batchId: null, failedChecks: [], seen: false })
     assert.deepEqual(h.notifier.notices, [{ kind: 'left', pullRequest: ref412, branch: 'fix/cache-eviction', reason: null }])
@@ -467,7 +440,8 @@ test('with nowhere to ask, or another number under its branch, it settles as lef
 })
 
 test('a refused lookup keeps it queued', async () => {
-  const pullRequestRefused = harness({ tracking: stored412Queued, workspaces: [], projects: [{ ...project, path: wsGhFails.path }] })
+  const pullRequestRefused = harness({ tracking: stored412Queued, workspaces: [] })
+  pullRequestRefused.locator.pullRequestByNumber = async () => refuse('cli-not-logged-in')
   // Which repository the project belongs to is unknown, so it may be the one to ask.
   const repositoryRefused = harness({ tracking: stored412Queued, workspaces: [], locatorRefusal: 'cli-not-logged-in' })
   for (const h of [pullRequestRefused, repositoryRefused]) {
@@ -552,7 +526,6 @@ test('dismiss removes a left row and refreshes, which finds the pull request aga
     assert.deepEqual(await h.watch.dismiss('acme/api#409'), ok(undefined))
     assert.equal(published[0], false)
     assert.equal(standingOf(h, 'acme/api#412')?.kind, 'queued')
-    assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 0)
     assert.deepEqual(h.watch.state().tracking, h.store.current())
     const row = h.store.current().pullRequests['acme/api#409']
     rows.push(row && [row.standing, row.failedTests])
@@ -862,7 +835,7 @@ test('another token starts with no repository marks', async () => {
 })
 
 const rejection = { code: 'credential-rejected', detail: null }
-const rejectedState = { connected: false, repositories: [], tracking: EMPTY_TRACKING, problems: [rejection] }
+const rejectedState = { connected: false, repositories: [], tracking: EMPTY_TRACKING, others: {}, problems: [rejection] }
 
 test('a rejected credential disconnects through the callback, says why and stops the refresh', async () => {
   let rejected = 0
@@ -1065,7 +1038,7 @@ test('an account just connected shows as connected though its token cannot be re
   h.watch.accountChanged(true)
   h.credentials.token = tokenUnreadable
   await h.watch.refresh()
-  assert.deepEqual(h.watch.state(), { connected: true, repositories: [], tracking: EMPTY_TRACKING, problems: unreadableProblem })
+  assert.deepEqual(h.watch.state(), { connected: true, repositories: [], tracking: EMPTY_TRACKING, others: {}, problems: unreadableProblem })
 })
 
 test('an account just left shows nothing more, though whether its token is gone cannot be read, a run under way included', async () => {
@@ -1079,7 +1052,7 @@ test('an account just left shows nothing more, though whether its token is gone 
     h.credentials.token = tokenUnreadable
     read.release(emptyQueue)
     await (refresh ?? h.watch.refresh())
-    assert.deepEqual(h.watch.state(), { connected: false, repositories: [], tracking: EMPTY_TRACKING, problems: unreadableProblem })
+    assert.deepEqual(h.watch.state(), { connected: false, repositories: [], tracking: EMPTY_TRACKING, others: {}, problems: unreadableProblem })
   }
 })
 
@@ -1105,7 +1078,7 @@ test('a token that can no longer be read during a run fails it: whose results th
   read.release(emptyQueue)
   await refresh
   assert.deepEqual(h.store.current(), stored409Queued)
-  assert.deepEqual(h.watch.state(), { connected: true, repositories: [], tracking: stored409Queued, problems: [{ code: 'secrets-unavailable', detail: null }] })
+  assert.deepEqual(h.watch.state(), { connected: true, repositories: [], tracking: stored409Queued, others: {}, problems: [{ code: 'secrets-unavailable', detail: null }] })
   assert.deepEqual(h.notifier.notices, [])
   h.credentials.token = token
   await h.watch.refresh()
@@ -1289,13 +1262,12 @@ function twoRepositories(over: Parameters<typeof harness>[0] = {}) {
   return h
 }
 
-test('a named repository is read now though it is not due, and the lookup cache is kept', async () => {
+test('a named repository is read now though it is not due', async () => {
   const h = harness()
   await h.watch.refresh()
   h.clock.advance(10_000)
   await h.watch.refresh({ repository: repo })
   assert.equal(queueReads(h), 2)
-  assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 0)
 })
 
 test('naming a repository that is backing off does not read it', async () => {
@@ -1364,7 +1336,6 @@ test('a repository named by a run that failed is read by the next plain one, onc
   assert.equal(queueReads(h), 2)
   await h.watch.refresh()
   assert.deepEqual(reposRead(h).slice(2), [web])
-  assert.equal(h.locator.calls.filter((c) => c.method === 'forget').length, 0)
   await h.watch.refresh()
   assert.equal(queueReads(h), 3)
 })
@@ -1428,7 +1399,7 @@ const agedLookups = (h: Harness) =>
 
 test('what GitHub says of the open pull requests of the focused repository is at most a minute old after a refresh', async () => {
   const rows = { ...stored412.pullRequests, ...stored418Ready.pullRequests }
-  const h = twoRepositories({ focused: repo, tracking: { ...EMPTY_TRACKING, pullRequests: rows }, workspaces: [ws412, { ...ws418, projectId: null }, { ...ws409, branch: 'main' }] })
+  const h = twoRepositories({ shown: repo, tracking: { ...EMPTY_TRACKING, pullRequests: rows }, workspaces: [ws412, { ...ws418, projectId: null }, { ...ws409, branch: 'main' }] })
   await h.watch.refresh()
   assert.deepEqual(agedLookups(h), [['fix/cache-eviction', 60_000]])
   const nowhere = harness({ tracking: stored412 })
@@ -1439,14 +1410,14 @@ test('what GitHub says of the open pull requests of the focused repository is at
 test('a pull request that has merged or was closed is not asked about again', async () => {
   const row = stored412.pullRequests['acme/api#412']
   for (const state of ['merged', 'closed', 'draft'] as const) {
-    const h = harness({ focused: repo, workspaces: [ws412], tracking: { ...EMPTY_TRACKING, pullRequests: { 'acme/api#412': { ...row, state } } } })
+    const h = harness({ shown: repo, workspaces: [ws412], tracking: { ...EMPTY_TRACKING, pullRequests: { 'acme/api#412': { ...row, state } } } })
     await h.watch.refresh()
     assert.equal(agedLookups(h).length, state === 'draft' ? 1 : 0)
   }
 })
 
 test('a row takes the facts of the latest lookup, and keeps those it has while gh cannot answer', async () => {
-  const h = harness({ focused: repo, tracking: stored412, workspaces: [ws412] })
+  const h = harness({ shown: repo, tracking: stored412, workspaces: [ws412] })
   const facts = { title: 'Evict entries', updatedAt: h.clock.now(), checks: { passed: 4, failed: 0, running: 0 } }
   h.locator.pullRequest = async (_, branch) => ok({ ...openPullRequest(412, branch), ...facts })
   await h.watch.refresh()
@@ -1475,6 +1446,18 @@ test('a pull request is looked for in the queue of the branch it is to merge int
   await h.watch.refresh()
   assert.deepEqual(standingOf(h, 'acme/api#418'), { kind: 'queued', entry: entry418 })
   assert.deepEqual(queueOf(h), readingOf(entry412))
+})
+
+test('a pull request of the user that is not checked out is followed through the queue of its branch, and its merge notified', async () => {
+  const queues: Record<string, Result<QueueReading>> = { release: ok(readingOf(entry418)) }
+  const h = twoQueues(queues, { workspaces: [], mine: [intoRelease(418, 'octo-dev-patch-1')] })
+  await h.watch.refresh()
+  assert.deepEqual(standingOf(h, 'acme/api#418'), { kind: 'queued', entry: entry418 })
+  queues.release = emptyQueue
+  h.mergeQueue.departuresSince = async () => ok([{ ...leave409, number: 418, at: h.clock.now(), merged: true, checksFailed: false }])
+  h.clock.advance(30_000)
+  await h.watch.refresh()
+  assert.deepEqual(h.notifier.notices, [{ kind: 'merged', pullRequest: ref418, branch: 'octo-dev-patch-1' }])
 })
 
 test('a pull request that was taken to have left is back once the queue of its branch lists it', async () => {
@@ -1585,4 +1568,78 @@ test('an interval that is changed counts from the last read, for repositories th
   await h.watch.refresh()
   assert.equal(h.mergeQueue.calls.filter(({ method }) => method === 'read').length, 1)
   assert.equal(h.watch.nextDelayMs(), 40_000)
+})
+
+const othersOf = (h: Harness) => Object.values(h.watch.state().others).map(({ ref, standing, readiness }) => [ref.number, standing.kind, readiness])
+
+test('the pull requests of others show how they stand in the queue of their branch, but are not stored, told of or polled for', async () => {
+  const queues: Record<string, Result<QueueReading>> = { release: ok(readingOf(entry418)) }
+  const h = twoQueues(queues, { workspaces: [], shown: repo, others: [intoRelease(418, 'renovate/linter'), openPullRequest(430, 'renovate/base')] })
+  h.mergeQueue.unqueued = async (_, base) => ok(new Map(base === 'main' ? [[430, 'waiting' as const]] : []))
+  await h.watch.refresh()
+  assert.deepEqual(othersOf(h), [[418, 'queued', null], [430, 'not-queued', 'waiting']])
+  assert.deepEqual([h.store.current().pullRequests, h.watch.nextDelayMs()], [{}, 300_000])
+  queues.release = emptyQueue
+  h.clock.advance(300_000)
+  await h.watch.refresh()
+  assert.deepEqual([othersOf(h)[0], h.notifier.notices], [[418, 'not-queued', null], []])
+  assert.ok(!h.mergeQueue.calls.some(({ method }) => method === 'departuresSince'))
+})
+
+test('between two readings the pull requests of others stay as they stood', async () => {
+  const h = twoQueues({ release: ok(readingOf(entry418)) }, { workspaces: [], shown: repo, others: [intoRelease(418, 'renovate/linter')] })
+  await h.watch.refresh()
+  await h.watch.refresh()
+  assert.deepEqual([othersOf(h), branchesRead(h)], [[[418, 'queued', null]], ['main', 'release']])
+})
+
+test('when the pull requests of others are first asked for, the queues are read at once to tell how they stand', async () => {
+  const over: Parameters<typeof harness>[0] = { workspaces: [], shown: repo }
+  const h = harness(over)
+  h.mergeQueue.read = async (_, branch) => (branch === 'release' ? ok(readingOf(entry418)) : emptyQueue)
+  await h.watch.refresh()
+  over.others = [intoRelease(418, 'renovate/linter')]
+  await h.watch.refresh()
+  assert.deepEqual(othersOf(h), [[418, 'queued', null]])
+  over.others = undefined
+  await h.watch.refresh()
+  assert.deepEqual([othersOf(h), branchesRead(h)], [[], ['main', 'main', 'release']])
+})
+
+test('a pull request of others that merged after the user queued it is not offered again while GitHub still lists it', async () => {
+  const h = harness({ workspaces: [], tracking: stored412Queued, shown: repo, others: [openPullRequest(412, 'fix/cache-eviction')] })
+  h.mergeQueue.departuresSince = async () => ok([{ ...leave409, number: 412, at: h.clock.now(), merged: true, checksFailed: false }])
+  for (let run = 0; run < 3; run += 1) {
+    await h.watch.refresh({ full: true })
+    h.clock.advance(30_000)
+  }
+  assert.deepEqual([h.watch.state().tracking.pullRequests, othersOf(h)], [{}, [[412, 'merged', null]]])
+})
+
+test('a pull request of others that the user queues during a refresh is shown once, as followed', async () => {
+  const h = harness({ workspaces: [], shown: repo, others: [openPullRequest(412, 'fix/cache-eviction')] })
+  h.mergeQueue.read = async () => {
+    await h.store.update((latest) => ({ ...latest, pullRequests: stored412Queued.pullRequests }))
+    return emptyQueue
+  }
+  await h.watch.refresh()
+  assert.deepEqual([Object.keys(h.watch.state().tracking.pullRequests), othersOf(h)], [['acme/api#412'], []])
+})
+
+test('a branch that only pull requests of others are to merge into, and whose queue cannot be read, leaves the rest as read', async () => {
+  const h = twoQueues({ main: ok(readingOf(entry412)), stack: refuse('rate-limited'), release: ok(readingOf(entry418)) }, {
+    workspaces: [ws412], shown: repo,
+    others: [{ ...openPullRequest(430, 'stack/2'), base: 'stack' }, openPullRequest(431, 'renovate/base')]
+  })
+  h.mergeQueue.unqueued = async () => ok(new Map([[430, 'waiting' as const], [431, 'waiting' as const]]))
+  await h.watch.refresh()
+  assert.equal(standingOf(h, 'acme/api#412')?.kind, 'queued')
+  assert.deepEqual([h.watch.state().repositories[0]?.status, h.watch.state().problems], ['ok', []])
+  assert.deepEqual(othersOf(h), [[430, 'not-queued', null], [431, 'not-queued', 'waiting']])
+})
+
+test('after one refusal no more branches are asked about for the pull requests of others', async () => {
+  const h = twoQueues({ 'stack/1': refuse('rate-limited') }, { workspaces: [], shown: repo, others: ['stack/1', 'stack/2'].map((base, i) => ({ ...openPullRequest(430 + i, `stack/${i + 2}`), base })) })
+  await h.watch.refresh()
+  assert.deepEqual(branchesRead(h), ['main', 'stack/1'])
 })

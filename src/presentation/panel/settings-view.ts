@@ -1,4 +1,4 @@
-import { AGENTS, BROWSERS, FIX_PULL_REQUESTS, type PluginSettings } from '../../application/settings.ts'
+import { AGENTS, BROWSERS, FIX_PULL_REQUESTS, type PluginSettings, PULL_REQUESTS_FROM } from '../../application/settings.ts'
 import type { Snapshot } from '../protocol.ts'
 import { type Html, html, type Part } from './html.ts'
 import { CONNECTION, isSettingPending, type PanelModel, settingSubject } from './model.ts'
@@ -11,6 +11,7 @@ export const accountOf = ({ login }: Connected) => (login === null ? 'Connected 
 type Option = { value: string | number; label: string }
 
 const BROWSER_LABELS: Record<PluginSettings['openPullRequestsIn'], string> = { 'system browser': 'Your default browser', 'orca browser': 'A pane in Orca' }
+const PULL_REQUESTS_FROM_LABELS: Record<PluginSettings['showPullRequestsFrom'], string> = { 'just me': 'Just me', everyone: 'Everyone' }
 const AGENT_LABELS: Record<PluginSettings['fixAgent'], string> = {
   claude: 'Claude', codex: 'Codex', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', copilot: 'Copilot'
 }
@@ -46,6 +47,7 @@ export function settingsScreen(model: PanelModel, snapshot: Connected): Html {
   return html`<header class="block title">${iconButton(model, 'arrow-left', 'Back', { do: 'hide-settings' })}<h1>Settings</h1></header>
     <div class="block">
       ${setting(model, settings, 'openPullRequestsIn', 'Open pull requests in', labelled(BROWSERS, BROWSER_LABELS), signIn)}
+      ${setting(model, settings, 'showPullRequestsFrom', 'Show pull requests from', labelled(PULL_REQUESTS_FROM, PULL_REQUESTS_FROM_LABELS))}
       ${setting(model, settings, 'fixAgent', 'Fix tests with', labelled(AGENTS, AGENT_LABELS))}
       ${setting(model, settings, 'fixPullRequestsAs', 'Open fix pull requests as', labelled(FIX_PULL_REQUESTS, FIX_PULL_REQUEST_LABELS))}
       ${setting(model, settings, 'activePollSeconds', 'While you have something queued, check every', intervals(ACTIVE_CHOICES, settings.activePollSeconds))}

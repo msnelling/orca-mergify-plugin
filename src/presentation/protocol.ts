@@ -58,7 +58,7 @@ export type QueueProgress = { position: number; checks: { passed: number; total:
 /** The checks GitHub has for a pull request; skipped and neutral ones count as passed. */
 export type ChecksTally = { passed: number; failed: number; running: number }
 /**
- * A pull request of one of the user's workspaces. `isFocused` when that workspace is the focused one. `title` is empty,
+ * A pull request on show, the user's or someone else's. `isFocused` when it is that of the focused workspace. `title` is empty,
  * and `updatedAt` (epoch milliseconds) and `checks` are null, while not known. `readiness` says whether an open one meets the conditions of the queue,
  * as far as Mergify tells. Only a queued one has `progress`; `reason`
  * is why Mergify says one left.
@@ -101,6 +101,7 @@ export type MergedRow = { number: number; title: string; url: string; author: st
 export type TestsSection = { isLoaded: boolean; note: string | null; figures: TestFigures | null; rows: TrackedTestRow[] }
 /**
  * `pullRequests` are the user's own: the focused one first, then those that left, are queued, requested, open and draft.
+ * `others` are the open ones of other people, in the same order, while the settings have them shown.
  * `line` is the whole queue in order. `placeholder` is what to say in place of a queue that has yet to be read, could not be, or is not
  * there; an empty `line` without one is an empty queue. `pause` is set while the queue is paused. `merged` holds the latest
  * few, newest first. `tests` is null when there is no queue to go with them.
@@ -109,6 +110,7 @@ export type RepositoryView = {
   name: string
   defaultBranch: string
   pullRequests: PullRequestRow[]
+  others: PullRequestRow[]
   line: QueuePlace[]
   batches: BatchRow[]
   forming: FormingRow[]

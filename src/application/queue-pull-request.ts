@@ -23,25 +23,23 @@ export function createQueueActions(deps: {
   locator: PullRequestLocator
   store: TrackingStore
   clock: Clock
+  /** One of the open pull requests of others that are on show, which are not tracked. */
+  otherPullRequest: (key: string) => TrackedPullRequest | undefined
   refresh: (repository: RepositoryRef) => Promise<void>
 }): QueueActions {
-  const { credentials, mergeQueue, workspaces, locator, store, clock, refresh } = deps
+  const { credentials, mergeQueue, workspaces, locator, store, clock, otherPullRequest, refresh } = deps
 
-  /** What is held may be from before it was marked ready for review, so a draft is asked about again where it is checked out. */
-  async function isNoDraft({ state, branch, workspaceId }: TrackedPullRequest): Promise<Result<void>> {
+  /** What is held may be from before it was marked ready for review, so a draft is asked about again. */
+  async function isNoDraft({ ref, state }: TrackedPullRequest): Promise<Result<void>> {
     if (state !== 'draft') return ok(undefined)
-    const local = await workspaces.local()
-    if (!local.ok) return local
-    const workspace = local.value.find(({ id }) => id === workspaceId)
-    if (!workspace) return refuse('draft-pull-request')
-    const now = await locator.pullRequest(workspace.path, branch, { maxAgeMs: 0 })
+    const now = await locator.pullRequestByNumber(ref, { maxAgeMs: 0 })
     if (!now.ok) return now
     return now.value?.state === 'draft' ? refuse('draft-pull-request') : ok(undefined)
   }
 
-  /** Asks Mergify about a tracked pull request, then reads back what became of it, whatever the answer. */
+  /** Asks Mergify about a pull request on show, then reads back what became of it, whatever the answer. */
   async function ask(key: string, command: (row: TrackedPullRequest) => Promise<Result<void>>): Promise<Result<void>> {
-    const row = (await store.load()).pullRequests[key]
+    const row = (await store.load()).pullRequests[key] ?? otherPullRequest(key)
     if (!row) return refuse('no-pull-request')
     const result = await command(row)
     await refresh(row.ref.repository)
@@ -49,15 +47,15 @@ export function createQueueActions(deps: {
   }
 
   /**
-   * An accepted request is tracked to its end, so `asked`, the row it was made for, is put back when it was
-   * dismissed meanwhile. Not when the account may have changed since `token` was read: it would be carried into another one.
+   * An accepted request is tracked to its end, so `asked`, the row it was made for, is stored when it was not tracked, or
+   * was dismissed meanwhile. Not when the account may have changed since `token` was read: it would be carried into another one.
    */
   async function recordRequest(key: string, asked: TrackedPullRequest, token: Result<string | null>): Promise<void> {
     const at = clock.now()
-    const dismissed = isSameAccount(token, await credentials.token()) ? asked : undefined
+    const missing = isSameAccount(token, await credentials.token()) ? asked : undefined
     // A reset that follows this check is queued behind the update.
     await store.update((latest) => {
-      const row = latest.pullRequests[key] ?? dismissed
+      const row = latest.pullRequests[key] ?? missing
       if (!row) return latest
       return { ...latest, pullRequests: { ...latest.pullRequests, [key]: { ...row, standing: { kind: 'requested', at } } } }
     })
@@ -73,7 +71,7 @@ export function createQueueActions(deps: {
   }
 
   async function queue(key: string): Promise<Result<void>> {
-    // Before the row is loaded, so that the row is never from an earlier account than the token.
+    // Before the row is loaded, so that a tracked one is never from an earlier account than the token. What GitHub lists of others is of no account.
     const token = await credentials.token()
     return ask(key, async (row) => {
       const allowed = await isNoDraft(row)

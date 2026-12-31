@@ -57,11 +57,11 @@ function repoStatus(key: string, status: RepositoryStatus, queue: WatchedReposit
   return { ref, status, readAt: now, dueAt: now, failures: 0, refusal: null, queue }
 }
 
-type Over = { rows?: TrackedPullRequest[]; repositories?: WatchedRepository[]; dispatches?: FixDispatch[]; problems?: WatchState['problems'] }
+type Over = { rows?: TrackedPullRequest[]; others?: TrackedPullRequest[]; repositories?: WatchedRepository[]; dispatches?: FixDispatch[]; problems?: WatchState['problems'] }
 
-function state({ rows = [], repositories = [repoStatus('acme/api', 'ok')], dispatches = [], problems = [] }: Over = {}): WatchState {
-  const pullRequests = Object.fromEntries(rows.map((r) => [pullRequestKey(r.ref), r]))
-  return { connected: true, repositories, tracking: { pullRequests, lastSeenAt: {}, dispatches }, problems }
+const byKey = (rows: TrackedPullRequest[]) => Object.fromEntries(rows.map((r) => [pullRequestKey(r.ref), r]))
+function state({ rows = [], others = [], repositories = [repoStatus('acme/api', 'ok')], dispatches = [], problems = [] }: Over = {}): WatchState {
+  return { connected: true, repositories, tracking: { pullRequests: byKey(rows), lastSeenAt: {}, dispatches }, others: byKey(others), problems }
 }
 
 type Connected = Extract<Snapshot, { status: 'connected' }>
@@ -114,6 +114,19 @@ test('pull requests come as those that left, are queued by position, requested, 
     [421, 'draft'],
     [422, 'draft']
   ])
+})
+
+test('the pull requests of others are shown apart, of the repository on show and only where there is a queue', () => {
+  const others = [draft(431), open(430), queued(429, 3, null, null), row(428, { kind: 'merged' }), row(432, { kind: 'not-queued' }, 'open', webRepo)]
+  const view = shown(state({ rows: [open(418)], others }))
+  assert.deepEqual([kinds(view.pullRequests), kinds(view.others)], [[[418, 'open']], [[429, 'queued'], [430, 'open'], [431, 'draft']]])
+  assert.deepEqual(shown(state({ others, repositories: [repoStatus('acme/api', 'no-queue')] })).others, [])
+})
+
+test('a place in the queue is not the user’s own for being listed among those of others', () => {
+  const inQueue = readingOf({ number: 429, position: 1, checks: null, estimatedMergeAt: null })
+  const { line } = shown(state({ others: [queued(429, 1, null, null)], repositories: [repoStatus('acme/api', 'ok', inQueue)] }))
+  assert.deepEqual(line.map(({ isOwn }) => isOwn), [false])
 })
 
 const focusOn = (number: number, branch: string | null = BRANCHES[number] ?? `chore/task-${number}`) => located(repo, { id: `identity:ws-${number}`, branch })
@@ -326,7 +339,7 @@ test('notes tell of the focused repository and of problems of none in particular
     { code: 'configuration-invalid', detail: null, repository: webRepo }
   ]
   const watch = state({ repositories, problems })
-  const gh = 'The gh CLI was not found, so pull requests cannot be matched to workspaces.'
+  const gh = 'The gh CLI was not found, so your pull requests cannot be found.'
   assert.deepEqual(snapshotOf(watch).notes, ['Mergify is not answering; retrying.', gh])
   assert.deepEqual(snapshotOf(watch, { current: located(webRepo) }).notes, ['This repository is not accessible with this token.', gh, 'The Mergify configuration of this repository is invalid.'])
   assert.deepEqual(snapshotOf(watch, { current: null }).notes, [gh])

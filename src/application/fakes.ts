@@ -100,6 +100,8 @@ export function fakeLocator() {
   return recorded<PullRequestLocator>({
     repository: async () => ok(null),
     pullRequest: async () => ok(null),
+    pullRequestByNumber: async () => ok(null),
+    openPullRequests: async () => ok([]),
     forget: () => {}
   })
 }

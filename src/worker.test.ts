@@ -51,6 +51,8 @@ type Boot = {
   /** The pull requests the queue has merged, by its event log. */
   merged?: number[]
   journalAnswers?: number
+  /** What the command line tools answer, in place of the below. */
+  exec?: ExecScript
   /** Mergify never answers. */
   hangFetch?: boolean
   statusAnswers?: number
@@ -112,14 +114,17 @@ function routes({ queued = [412], merged = [], statusAnswers = 200, userAnswers 
 
 const hangingFetch = (): FetchLike & { calls: FetchCall[] } => Object.assign(() => new Promise<never>(() => {}), { calls: [] })
 
+const pullRequestJson = (number: number, branch: string) => ({ number, state: 'OPEN', isDraft: false, headRefName: branch, baseRefName: 'main', url: `https://github.com/acme/api/pull/${number}` })
+
 const commandLine: ExecScript = (file, args, { cwd }) => {
   if (file === 'orca') return answered({ ok: true, result: { tabs: [] } })
   if (file === 'mergify') return answered(`${TOKEN}\n`)
   if (args[0] === 'repo') return answered({ nameWithOwner: cwd === webProject.path ? 'acme/web' : 'acme/api', defaultBranchRef: { name: 'main' } })
+  if (args[1] === 'list') return answered(args.includes('acme/api') && args.at(-1) === '--search=-author:@me -author:app/mergify sort:created-desc' ? [pullRequestJson(430, 'renovate/linter')] : [])
   const branch = args.at(-1) ?? ''
   const number = BRANCHES[branch]
   if (number === undefined) return { exitCode: 1, stdout: '', stderr: 'no pull requests found' }
-  return answered({ number, state: 'OPEN', isDraft: false, headRefName: branch, baseRefName: 'main', url: `https://github.com/acme/api/pull/${number}` })
+  return answered(pullRequestJson(number, branch))
 }
 
 /** What Orca says of the focused workspace. */
@@ -132,7 +137,7 @@ async function boot(over: Boot = {}) {
   const { secrets = { 'mergify.token': TOKEN }, storage, settings, results, focused = 'identity:ws-418' } = over
   const clock = manualClock()
   const fetch = over.hangFetch ? hangingFetch() : fakeFetch(routes(over))
-  const exec = fakeExec(commandLine)
+  const exec = fakeExec(over.exec ?? commandLine)
   const host = mockHost({
     secrets,
     storage,
@@ -461,7 +466,8 @@ test('focusing another workspace of the same repository posts which pull request
   await b.worker.deactivate()
 })
 
-const pullRequestLookups = (b: Awaited<ReturnType<typeof boot>>) => b.exec.calls.filter(({ args }) => args[0] === 'pr').map(({ args }) => args.at(-1)).sort()
+const pullRequestLookups = (b: Awaited<ReturnType<typeof boot>>) => b.exec.calls.filter(({ args }) => args[1] === 'view' && args[0] === 'pr').map(({ args }) => args.at(-1)).sort()
+const listings = (b: Awaited<ReturnType<typeof boot>>) => b.exec.calls.filter(({ args }) => args[1] === 'list').length
 
 test('a repository that comes into focus is shown as held, then with what gh says of its pull requests now', async () => {
   const b = await boot({ focused: WEB_WORKSPACE.id })
@@ -482,15 +488,15 @@ test('polls ask gh about the pull requests of the focused repository once a minu
   const b = await boot()
   await b.settle()
   const started = pullRequestLookups(b)
-  assert.equal(started.length, WORKSPACES.length)
-  const counts: number[] = []
+  assert.deepEqual([started.length, listings(b)], [WORKSPACES.length, 2])
+  const counts: number[][] = []
   for (let tick = 0; tick < 4; tick += 1) {
     b.clock.advance(POLL_ACTIVE_MS)
     b.clock.scheduled.at(-1)?.run()
     await b.settle()
-    counts.push(pullRequestLookups(b).length - started.length)
+    counts.push([pullRequestLookups(b).length - started.length, listings(b) - 2])
   }
-  assert.deepEqual(counts, [0, 3, 3, 6])
+  assert.deepEqual(counts, [[0, 0], [3, 1], [3, 1], [6, 2]])
   await b.worker.deactivate()
 })
 
@@ -580,6 +586,26 @@ test('a repository that could not be looked up when it was focused is looked up 
   b.clock.scheduled.at(-1)?.run()
   await b.settle()
   assert.equal(lastShown(b).name, 'acme/api')
+  await b.worker.deactivate()
+})
+
+test('one press of Refresh is enough to show a checkout that has been given a remote on GitHub since', async () => {
+  let hasRemote = false
+  const exec: ExecScript = (file, args, options) => (args[0] === 'repo' && !hasRemote ? { exitCode: 1, stdout: '', stderr: 'no git remotes found' } : commandLine(file, args, options))
+  const b = await boot({ exec })
+  await b.settle()
+  assert.equal(lastConnected(b).repository, 'none')
+  hasRemote = true
+  await b.worker.request('state.refresh')
+  await b.settle()
+  assert.equal(lastShown(b).name, 'acme/api')
+  await b.worker.deactivate()
+})
+
+test('the queue is read also while Orca does not say which workspace is focused', async () => {
+  const b = await boot({ results: { 'workspace.readContext': unavailable } })
+  await b.settle()
+  assert.ok(b.fetch.calls.some(({ url }) => url.includes('/repos/acme/api/merge-queue/status')))
   await b.worker.deactivate()
 })
 
@@ -688,6 +714,31 @@ test('a failing check is dispatched at by the pull request it is tracked under',
   assert.deepEqual(await b.worker.request('fix.dispatch', { kind: 'check', pullRequest: 'acme/api#409', checkName: 'ci / test', projectId: null }), { ok: true })
   const [created] = b.host.callsOf('workspace.create') as { prompt: string }[]
   assert.ok(created.prompt.includes('pull request #409 of acme/api'))
+  await b.worker.deactivate()
+})
+
+test('with the setting for it the pull requests of others are shown, and one that is queued becomes one of the user', async () => {
+  const b = await boot()
+  await b.settle()
+  const numbers = async () => {
+    const { pullRequests, others } = viewIn((await b.worker.request('state.get')) as Snapshot)
+    return { own: pullRequests.map(({ number }) => number).includes(430), others: others.map(({ number }) => number) }
+  }
+  assert.deepEqual(await numbers(), { own: false, others: [] })
+  await b.worker.request('settings.change', { key: 'showPullRequestsFrom', value: 'everyone' })
+  await b.settle()
+  assert.deepEqual(await numbers(), { own: false, others: [430] })
+  assert.deepEqual(await b.worker.request('queue.add', { pullRequest: 'acme/api#430' }), { ok: true })
+  assert.deepEqual(await numbers(), { own: true, others: [] })
+  await b.worker.deactivate()
+})
+
+test('the pull requests of others are there from the first refresh after connecting', async () => {
+  const b = await boot({ secrets: {}, settings: { showPullRequestsFrom: 'everyone' } })
+  await b.settle()
+  await b.worker.request('connection.saveToken', { token: TOKEN })
+  await b.settle()
+  assert.deepEqual(lastShown(b).others.map(({ number }) => number), [430])
   await b.worker.deactivate()
 })
 

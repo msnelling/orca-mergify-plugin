@@ -15,6 +15,7 @@ import { createTrackingStore } from './adapters/orca/tracking-store.ts'
 import { createWorkspaces } from './adapters/orca/workspaces.ts'
 import { createConnection } from './application/connection.ts'
 import { createCurrentRepository } from './application/current-repository.ts'
+import { createPullRequestDiscovery } from './application/discover-pull-requests.ts'
 import { createFixDispatcher } from './application/dispatch-fix.ts'
 import { type Clock, type Notifier, ok, type Result, refuse } from './application/ports.ts'
 import { createPullRequestOpener } from './application/open-pull-request.ts'
@@ -62,12 +63,15 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     credentials,
     mergeQueue: mergify,
     testHealth: mergify,
-    locator: cli,
-    workspaces,
+    discovery: createPullRequestDiscovery({
+      locator: cli,
+      workspaces,
+      shown: () => current.held()?.repository ?? null,
+      includesOthers: async () => (await settings.read()).showPullRequestsFrom === 'everyone'
+    }),
     store,
     notifier: announcer,
     clock,
-    focused: () => current.held()?.repository ?? null,
     intervals: async () => {
       const { activePollSeconds, idlePollSeconds } = await settings.read()
       return { activeMs: activePollSeconds * 1000, idleMs: idlePollSeconds * 1000 }
@@ -77,7 +81,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     }
   })
   const current = createCurrentRepository({ workspaces, locator: cli, isConnected: () => watch.state().connected })
-  const actions = createQueueActions({ credentials, mergeQueue: mergify, workspaces, locator: cli, store, clock, refresh: (repository) => refresh({ repository }) })
+  const actions = createQueueActions({ credentials, mergeQueue: mergify, workspaces, locator: cli, store, clock, otherPullRequest: (key) => watch.state().others[key], refresh: (repository) => refresh({ repository }) })
   const backlog = createTestBacklog({
     testHealth: mergify,
     store,
@@ -134,11 +138,13 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
 
   function refresh(options?: Parameters<QueueWatch['refresh']>[0]): Promise<void> {
     return thenReschedule(async () => {
+      // Before anything is looked up again: what is on show and the watch share the answers of gh.
+      if (options?.full) cli.forget()
+      // First, as what is on show decides what the watch looks up. It may have been refused before.
+      await current.follow()
       try {
         await watch.refresh(options)
       } finally {
-        // The focused repository may have been refused before, and a full refresh forgets what was located.
-        await current.follow()
         followMerges(options?.full ?? false)
       }
     })
@@ -164,7 +170,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     const before = current.held()
     await current.follow()
     const now = current.held()
-    // While the repository was unknown, a refresh was on its way already.
+    // Unknown until now: its refresh is on its way already or, if the lookup was refused before, left to the next poll.
     if (before === undefined || !now) return
     if (before === null || repositoryKey(before.repository) !== repositoryKey(now.repository)) await refresh()
   }

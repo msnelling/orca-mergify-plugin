@@ -18,6 +18,11 @@ test('resolves with the exit code and both streams, without a shell', async () =
   assert.deepEqual(r, { exitCode: 3, stdout: 'out', stderr: 'err' })
 })
 
+test('takes an output of several megabytes, as a long list of pull requests has', async () => {
+  const r = await nodeExecFile(node, ['-e', 'process.stdout.write("x".repeat(4 * 1024 * 1024))'], { timeoutMs: 5000 })
+  assert.equal(r.stdout.length, 4 * 1024 * 1024)
+})
+
 test('runs in the given directory', async () => {
   const r = await nodeExecFile(node, ['-e', 'process.stdout.write(process.cwd())'], {
     cwd: '/',
@@ -64,7 +69,7 @@ test('enforces the timeout on a program that ignores SIGTERM', async () => {
 
 test('rejects, carrying no output, when the output outgrows the buffer', async () => {
   await assert.rejects(
-    nodeExecFile(node, ['-e', 'process.stdout.write("mut_test_0000".repeat(100000))'], {
+    nodeExecFile(node, ['-e', 'process.stdout.write("mut_test_0000".repeat(1500000))'], {
       timeoutMs: 5000
     }),
     (e) => (e as Error).message === FAILED && !exposed(e).includes('mut_test_0000')

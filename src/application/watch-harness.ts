@@ -1,6 +1,7 @@
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
 import type { DepartureEvent, PullRequestState, QueueEntry, QueueMerge, QueueStanding, RepositoryRef } from '../domain/queue.ts'
 import type { TestVerdict } from '../domain/test-health.ts'
+import { createPullRequestDiscovery } from './discover-pull-requests.ts'
 import { fakeClock, fakeCredentials, fakeLocator, fakeMergeQueue, fakeNotifier, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
 import { EMPTY_TRACKING, type LocalProject, type LocalWorkspace, type LocatedPullRequest, ok, type PollIntervals, type QueueReading, type RefusalCode, type Result, refuse, type TrackedPullRequest, type TrackingState } from './ports.ts'
 import { createQueueWatch } from './watch-queue.ts'
@@ -89,6 +90,10 @@ type Overrides = {
   locatorRefusal?: RefusalCode
   /** Per branch; null is a branch without a pull request. */
   pullRequests?: Record<string, LocatedPullRequest | null>
+  /** The open pull requests of the user, checked out or not. */
+  mine?: LocatedPullRequest[]
+  /** The open pull requests of others, which are listed only when these are given; looked at on each listing. */
+  others?: LocatedPullRequest[]
   departures?: Result<DepartureEvent[]>
   failedTests?: Result<string[]>
   verdicts?: Result<TestVerdict[]>
@@ -96,7 +101,8 @@ type Overrides = {
   freshState?: Record<string, PullRequestState>
   /** What the queue read answers; an empty queue by default. */
   read?: Result<QueueReading>
-  focused?: RepositoryRef
+  /** The repository on show; none by default. */
+  shown?: RepositoryRef
   intervals?: () => Promise<PollIntervals>
   credentialRejected?: () => Promise<void>
 }
@@ -124,13 +130,18 @@ export function harness(over: Overrides = {}) {
     if (over.locatorRefusal) return refuse(over.locatorRefusal)
     return ok(path === wsNotGitHub.path ? null : { repository: repo, defaultBranch: 'main' })
   }
-  locator.pullRequest = async (path, branch, options) => {
+  locator.pullRequest = async (path, branch) => {
     if (over.locatorRefusal) return refuse(over.locatorRefusal)
     if (path === wsGhFails.path) return refuse('cli-not-logged-in')
-    const found = pullRequests[branch] ?? null
+    return ok(pullRequests[branch] ?? null)
+  }
+  locator.pullRequestByNumber = async ({ number }, options) => {
+    if (over.locatorRefusal) return refuse(over.locatorRefusal)
+    const [branch, found] = Object.entries(pullRequests).find(([, pullRequest]) => pullRequest?.number === number) ?? ['', null]
     const state = options?.maxAgeMs === 0 ? over.freshState?.[branch] : undefined
     return ok(found && state ? { ...found, state } : found)
   }
+  locator.openPullRequests = async (_, { from }) => (over.locatorRefusal ? refuse(over.locatorRefusal) : ok((from === 'me' ? over.mine : over.others) ?? []))
   mergeQueue.read = async () => over.read ?? ok(readingOf())
   mergeQueue.departuresSince = async () => over.departures ?? ok([])
   testHealth.failedTests = async () => over.failedTests ?? ok([])
@@ -140,12 +151,10 @@ export function harness(over: Overrides = {}) {
     credentials,
     mergeQueue,
     testHealth,
-    locator,
-    workspaces,
+    discovery: createPullRequestDiscovery({ locator, workspaces, shown: () => over.shown ?? null, includesOthers: async () => over.others !== undefined }),
     store,
     notifier,
     clock,
-    focused: () => over.focused ?? null,
     intervals: over.intervals ?? (async () => ({ activeMs: 30_000, idleMs: 300_000 })),
     credentialRejected: over.credentialRejected ?? (async () => {})
   })
