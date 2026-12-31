@@ -1,14 +1,84 @@
-# Mergify
+# Mergify plugin for Orca
 
-A right-sidebar panel (`src/panel.tsx`) and the plugin's own worker (`src/worker.ts`). The panel asks with `plugin.request`, the worker answers with `orca.panels.handle`, keeps the total in `orca.storage` and tells every open panel with `orca.panels.post`; `src/protocol.ts` types both sides. Orca transpiles both files when they load, so there is no build step: save and the panel or worker reloads (a worker reload drops its in-memory state, so keep what must last in storage). `orca plugin test .` runs `src/panel.test.tsx` and `src/worker.test.ts` in Node with `orca/testing`, and `orca plugin check .` renders the panel with the worker in each `src/panel.check.ts` scenario; `npx tsc -p .` type-checks against the typings `orca plugin types .` writes to `.orca/types/`. With the folder loaded, `orca plugin dev request . counter.add --data '{"by":1}'` calls the worker as the panel does.
+## What it does
+
+- Queues and dequeues the focused workspace's pull request with Mergify. It says which pull requests are
+  ready for the queue; one that is not can be queued all the same, and joins once it meets the
+  conditions of the queue. Drafts are not queued.
+- Watches the merge queue for pull requests of your workspaces, and notifies you when one merges or
+  leaves the queue unmerged.
+- Opens a pull request when you press its name, in your default browser or in a pane in Orca.
+- On a failed pull request, lets you requeue it, quarantine a failing test, or start an agent to fix
+  it.
+- Lists a repository's flaky and broken tests, with the same Quarantine and fix actions.
+
+Quarantine and fix agents only ever run when you press for them.
+
+The panel and the status bar follow the focused workspace and show its GitHub repository: the pull
+request of that workspace, the whole merge queue, your other pull requests and what was merged last,
+with the flaky and broken tests in a tab of their own. Pull requests that are tested together stand
+under a heading that says what their batch is doing, with the groups it is split into while Mergify
+looks for the one that failed. Below it stand the queues of other
+repositories that have something in them. With no repository in focus, the panel shows the queue and your
+pull requests of every repository with one. The other repositories are watched and notified of too. When a pull
+request of one of them leaves the queue, the status bar names the repository, such as
+`web#409 left the queue`, until you focus one of its workspaces with the panel open.
+
+## Requirements
+
+- Orca `>=1.4.274`, the desktop app.
+- The [GitHub CLI](https://cli.github.com) (`gh`), logged in.
+- A personal Mergify token, or the `mergify` CLI logged in.
+- Local workspaces only: workspaces on SSH or paired hosts are not covered.
+
+## Connecting
+
+The Mergify panel offers two ways:
+
+- **Connect with Mergify CLI** takes the token from `mergify auth login`.
+- **Paste a token** takes a personal token, which starts with `mut_`.
+
+The panel shows each step as it is reached and, if one fails, why and what to do about it.
+
+The token is kept in Orca's encrypted plugin secrets and is sent only to `api.mergify.com`. To remove
+it, press **Disconnect** in the panel's settings or run the `Mergify: Disconnect` command.
+
+## Settings
+
+Press **Settings** in the panel to choose where pull requests open, which agent fixes tests, and how
+often the queue is checked. Orca's own Settings, under Plugins, has the same ones. Opening a pane in Orca
+needs the `orca` command line tool.
+
+## Layout
+
+```
+orca-plugin.json    manifest
+src/domain          queue, test health and fix dispatch rules
+src/application     use cases, written against ports
+src/adapters        the Mergify API and the local CLIs
+src/adapters/orca   the Orca host
+src/presentation    presenter, and the panel's page in panel/
+src/vendor          copies of released packages: idiomorph 0.9.0 (0BSD), the Geist font 1.10.0
+                    (OFL) and the licence of Lucide 1.97.0 (ISC), whose icons are in panel/icons.ts
+src/worker.ts       composition root
+```
+
+Dependencies point inwards: `domain` imports nothing outside itself, and `application` imports only
+`domain`. Orca transpiles the sources when it loads them, so there is no build step.
 
 ## Develop
 
 ```sh
+bun install
+orca plugin types .        # writes the Orca typings the type-check needs to .orca/types/
+bun run typecheck
+bun run lint
+bun run test
 orca plugin validate .
 orca plugin dev watch .    # loads this folder into Orca and prints its logs and reloads; Ctrl-C unloads it
 ```
 
-Orca names the publisher after where the plugin is installed from: the GitHub or GitLab owner of
-its repository, or `local` for a folder. See
-https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md.
+## Trademark
+
+The icon is the letter from Mergify's own, without its disc, used to show what the plugin works with. The plugin is not made or endorsed by
+Mergify.
