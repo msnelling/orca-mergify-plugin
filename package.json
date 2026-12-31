@@ -1,6 +1,7 @@
 {
   "name": "orca-mergify-plugin",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "prepare": "orca plugin types . && pre-commit install --allow-missing-config"
   },
