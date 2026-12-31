@@ -51,8 +51,8 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 - **Look at it:** `orca plugin dev request . state.get --json` prints what the panel is sent (and marks
   departures as seen); `orca plugin shot local.mergify --width 380 --out <file>.png --json` takes a
   picture. For states that are not live, render `view()` with `src/presentation/fixtures.ts`.
-- **Never press or request** Queue, Leave, Cancel request, Quarantine or Fix: they act on real pull
-  requests.
+- **Never press or request** Queue, Leave, Cancel request, Quarantine, Lift quarantine or Fix: they act
+  on real pull requests and tests.
 
 ## Public repository
 

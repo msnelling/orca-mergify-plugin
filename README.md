@@ -10,13 +10,15 @@
 - Opens a pull request when you press its name, in your default browser or in a pane in Orca.
 - On a failed pull request, lets you requeue it, quarantine a failing test, or start an agent to fix
   it.
-- Lists a repository's flaky and broken tests, with the same Quarantine and fix actions.
+- Shows how many of a repository's tests are broken, flaky, quarantined, dormant and healthy, and lists
+  those that are unhealthy or in quarantine. Open one to see how often it fails, since which pull request, where it runs,
+  its history and its latest error; quarantine it, lift its quarantine, or start an agent to fix it.
 
-Quarantine and fix agents only ever run when you press for them.
+Quarantining, lifting a quarantine and fix agents only ever run when you press for them.
 
 The panel and the status bar follow the focused workspace and show its GitHub repository: the pull
 request of that workspace, the whole merge queue, your other pull requests and what was merged last,
-with the flaky and broken tests in a tab of their own. Pull requests that are tested together stand
+with the repository's tests in a tab of their own. Pull requests that are tested together stand
 under a heading that says what their batch is doing, with the groups it is split into while Mergify
 looks for the one that failed. Below it stand the queues of other
 repositories that have something in them. With no repository in focus, the panel shows the queue and your
