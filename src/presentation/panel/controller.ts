@@ -67,7 +67,7 @@ export function createController(host: Host): Controller {
       snapshot: next,
       unreachable: false,
       ...(connectionChanged ? { draft: '', pasting: false, settingsOpen: false, tab: 'queue' as const } : {}),
-      ...(placeOf(next) !== placeOf(previous) ? { refusal: null, allTests: false, merged: null } : {})
+      ...(placeOf(next) !== placeOf(previous) ? { refusal: null, testFilter: null, allTests: false, merged: null } : {})
     })
     loadTests()
   }
@@ -169,6 +169,8 @@ export function createController(host: Host): Controller {
       case 'show-tab':
         change({ tab: pressed.tab })
         return tellSeen()
+      case 'filter-tests':
+        return change({ testFilter: pressed.filter === model.testFilter ? null : pressed.filter, allTests: false })
       case 'all-tests':
         return change({ allTests: true })
     }
