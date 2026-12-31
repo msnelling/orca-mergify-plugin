@@ -59,6 +59,7 @@ test('the brief for a test names it, relays the verdict and samples, and sets th
   const brief = composeBrief({
     target: t,
     defaultBranch: 'main',
+    asDraft: false,
     verdict: { health: 'flaky', impact: 'high' },
     failures: [{ exceptionType: 'TimeoutError', message: 'login took 31s', count: 14 }]
   })
@@ -83,7 +84,7 @@ test('the brief for a test names it, relays the verdict and samples, and sets th
 })
 
 test('the brief for a check names the pull request and the check', () => {
-  const brief = composeBrief({ target: c, defaultBranch: 'main', verdict: null, failures: [] })
+  const brief = composeBrief({ target: c, defaultBranch: 'main', asDraft: false, verdict: null, failures: [] })
   assert.ok(brief.includes('#409') && brief.includes('build / lint'))
   assert.ok(!brief.includes('Mergify classes it as'))
 })
@@ -92,6 +93,7 @@ test('failure samples are listed most frequent first', () => {
   const brief = composeBrief({
     target: t,
     defaultBranch: 'main',
+    asDraft: false,
     verdict: null,
     failures: [
       { exceptionType: 'RareError', message: 'once', count: 1 },
@@ -101,16 +103,26 @@ test('failure samples are listed most frequent first', () => {
   assert.ok(brief.includes('CommonError') && brief.indexOf('CommonError') < brief.indexOf('RareError'))
 })
 
+test('the brief says whether the pull request opens as a draft or ready for review, for a test and a check', () => {
+  for (const target of [t, c]) {
+    const brief = (asDraft: boolean) => composeBrief({ target, defaultBranch: 'main', asDraft, verdict: null, failures: [] })
+    assert.ok(brief(true).includes('open a draft pull request when the fix is proven.'))
+    assert.ok(brief(false).includes('open a pull request, ready for review, when the fix is proven.'))
+    assert.ok(!brief(false).includes('draft'))
+  }
+})
+
 test('the brief never exceeds the limit, however long the name or the samples', () => {
   const failures = Array.from({ length: 50 }, (_, i) => ({ exceptionType: `E${i}`, message: 'm'.repeat(2000), count: i }))
   const brief = composeBrief({
     target: { ...t, testName: 'n'.repeat(3000) },
     defaultBranch: 'main',
+    asDraft: true,
     verdict: { health: 'broken', impact: null },
     failures
   })
   assert.ok(brief.length <= BRIEF_LIMIT)
-  assert.ok(brief.includes('root cause') && brief.includes('pull request')) // the rules survive truncation
+  assert.ok(brief.includes('root cause') && brief.includes('open a draft pull request')) // the rules survive truncation
   assert.ok(brief.includes('E49') && !brief.includes('E0 ')) // the rarest samples are the ones dropped
 })
 

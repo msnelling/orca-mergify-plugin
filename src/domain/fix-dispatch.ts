@@ -9,6 +9,8 @@ export type FixDispatch = { key: string; target: FixTarget; workspaceId: string;
 export type BriefInput = {
   target: FixTarget
   defaultBranch: string
+  /** Whether the agent is to open its pull request as a draft. */
+  asDraft: boolean
   verdict: { health: Health; impact: Impact | null } | null
   failures: readonly FailureSample[]
 }
@@ -45,8 +47,8 @@ export function fixWorkspaceName(t: FixTarget): string {
 }
 
 export function composeBrief(input: BriefInput): string {
-  const { target, defaultBranch, verdict, failures } = input
-  const head = [taskLine(target), ...(verdict ? [verdictLine(verdict)] : []), rules(defaultBranch)].join('\n\n')
+  const { target, defaultBranch, asDraft, verdict, failures } = input
+  const head = [taskLine(target), ...(verdict ? [verdictLine(verdict)] : []), rules(defaultBranch, asDraft)].join('\n\n')
   return withSamples(head, failures)
 }
 
@@ -66,11 +68,12 @@ function verdictLine({ health, impact }: { health: Health; impact: Impact | null
   return `Mergify classes it as ${health}${impact ? `, ${impact} impact` : ''}`
 }
 
-function rules(defaultBranch: string): string {
+function rules(defaultBranch: string, asDraft: boolean): string {
+  const opening = asDraft ? 'open a draft pull request' : 'open a pull request, ready for review,'
   return [
     'Find and fix the root cause. Do not add retries, skips or sleeps, and do not quarantine or delete the test.',
     'Prove the fix with repeated runs of the test (at least 20 consecutive passes), and say how you ran them.',
-    `Work on this branch, which starts from ${defaultBranch}, and open a pull request when the fix is proven.`,
+    `Work on this branch, which starts from ${defaultBranch}, and ${opening} when the fix is proven.`,
     "To check the test's health from the terminal, use the `mergify` CLI: `mergify ci --help` lists its test commands."
   ].join('\n')
 }

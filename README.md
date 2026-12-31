@@ -45,9 +45,9 @@ it, press **Disconnect** in the panel's settings or run the `Mergify: Disconnect
 
 ## Settings
 
-Press **Settings** in the panel to choose where pull requests open, which agent fixes tests, and how
-often the queue is checked. Orca's own Settings, under Plugins, has the same ones. Opening a pane in Orca
-needs the `orca` command line tool.
+Press **Settings** in the panel to choose where pull requests open, which agent fixes tests, whether its
+pull requests open as drafts, and how often the queue is checked. Orca's own Settings, under Plugins, has
+the same ones. Opening a pane in Orca needs the `orca` command line tool.
 
 ## Layout
 

@@ -99,7 +99,10 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     workspaces,
     locator: cli,
     store,
-    agent: async () => (await settings.read()).fixAgent,
+    preferences: async () => {
+      const { fixAgent, fixPullRequestsAs } = await settings.read()
+      return { agent: fixAgent, asDraft: fixPullRequestsAs === 'draft' }
+    },
     refresh: () => refresh()
   })
 
