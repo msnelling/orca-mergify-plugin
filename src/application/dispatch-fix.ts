@@ -63,7 +63,7 @@ export function createFixDispatcher(deps: {
     const id = testId ?? known?.testId
     const facts = id === undefined ? null : await testHealth.facts(repository, id)
     if (!known && !facts?.ok) return null
-    return { health: known?.health ?? null, impact: known?.impact ?? null, places: known?.places ?? [], facts: facts?.ok ? facts.value : NO_FACTS }
+    return { health: known?.health ?? null, impact: known?.impact ?? null, since: known?.since ?? null, places: known?.places ?? [], facts: facts?.ok ? facts.value : NO_FACTS }
   }
 
   async function launchAt(key: string, target: FixTarget, projectId: string | null): Promise<Result<FixDispatch>> {

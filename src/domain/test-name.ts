@@ -3,12 +3,29 @@
 export type TestName = { short: string; file: string | null; group: string | null }
 
 const STEP = ' > '
-/** Not one inside brackets, which hold what a test is run with. */
-const SCOPE = /::(?![^[]*\])/
+const SCOPE = '::'
 const FILE = /^\S+\.[a-z]{1,4}$/
 
+/** Splits only outside brackets, which hold what a test is run with. */
+function splitOutside(name: string, separator: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let at = 0; at < name.length; at += 1) {
+    if (name[at] === '[') depth += 1
+    else if (name[at] === ']') depth = Math.max(0, depth - 1)
+    else if (depth === 0 && name.startsWith(separator, at)) {
+      parts.push(name.slice(start, at))
+      start = at + separator.length
+      at = start - 1
+    }
+  }
+  return [...parts, name.slice(start)]
+}
+
 export function readTestName(name: string): TestName {
-  const parts = name.split(name.includes(STEP) ? STEP : SCOPE).map((part) => part.trim()).filter((part) => part !== '')
+  const steps = splitOutside(name, STEP)
+  const parts = (steps.length > 1 ? steps : splitOutside(name, SCOPE)).map((part) => part.trim()).filter((part) => part !== '')
   const short = parts.pop() ?? name
   const fileAt = parts.findLastIndex((part) => FILE.test(part))
   const group = parts.slice(fileAt + 1).join(STEP)

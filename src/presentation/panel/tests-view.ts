@@ -127,11 +127,10 @@ function readDetails({ repository, testId }: TrackedTestRow, subject: string): R
   return { do: 'request', name: 'test.read', input: { repository, testId }, subject }
 }
 
-/** What has to be asked for; a refusal to answer stands in the row, so here it only leaves the way to ask again. */
+/** What has to be asked for, as it is when the row is opened. */
 function details(model: PanelModel, { facts }: TrackedTestRow, reading: RequestPress, now: number): Part {
-  const again = button(model, 'secondary', 'Try again', reading, 'Reading…')
-  if (facts === 'unreadable') return html`<p class="quiet">The details could not be read.</p><div class="choices">${again}</div>`
-  if (facts === null) return model.refusal?.subject === reading.subject ? html`<div class="choices">${again}</div>` : busyLine('Reading the details')
+  if (facts === 'unreadable') return html`<p class="quiet">The details could not be read.</p><div class="choices">${button(model, 'secondary', 'Try again', reading, 'Reading…')}</div>`
+  if (facts === null) return model.pending.has(JSON.stringify(reading)) ? busyLine('Reading the details') : html`<div class="choices">${button(model, 'secondary', 'Read the details', reading)}</div>`
   return html`${historyStrip(facts, now)}${failureBox(facts)}`
 }
 

@@ -147,7 +147,6 @@ const read = { do: 'request', name: 'test.read', input: { repository: 'acme/api'
 test('opening a row asks what is known of the test, once', () => {
   const opens = (row: TrackedTestRow) => /data-opens="([^"]*)"/.exec(only(row).markup)?.[1]
   assert.deepEqual(JSON.parse(plain(opens({ ...knownTest, facts: null }) ?? '')), read)
-  assert.ok(only({ ...knownTest, facts: null }).text.includes('Reading the details'))
   assert.deepEqual([opens(knownTest), opens({ ...knownTest, facts: 'unreadable' })], [undefined, undefined])
 })
 
@@ -155,9 +154,15 @@ test('details that cannot be read say so, and can be asked for again', () => {
   const { text, buttons } = only({ ...knownTest, facts: 'unreadable' })
   assert.ok(text.includes('The details could not be read.'))
   assert.deepEqual(buttons.find(({ label }) => label === 'Try again')?.press, read)
-  const refusal = { subject: read.subject, message: "Orca could not reach the plugin's worker." }
-  const unanswered = only({ ...knownTest, facts: null }, { refusal })
-  assert.ok(unanswered.labels.includes('Try again') && !unanswered.text.includes('Reading the details'))
+})
+
+test('details are said to be read only while they are; a row left without them offers to read them', () => {
+  const unread = { ...knownTest, facts: null }
+  const reading = only(unread, { pending: new Set([JSON.stringify(read)]) })
+  assert.ok(reading.text.includes('Reading the details') && !reading.labels.includes('Read the details'))
+  const idle = only(unread)
+  assert.ok(!idle.text.includes('Reading the details'))
+  assert.deepEqual(idle.buttons.find(({ label }) => label === 'Read the details')?.press, read)
 })
 
 test('a long list is cut until it is asked for', () => {

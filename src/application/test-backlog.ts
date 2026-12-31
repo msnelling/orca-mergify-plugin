@@ -49,12 +49,12 @@ export function createTestBacklog(deps: {
   let view: BacklogView | null = null
   /** Counts the loads and resets, so that only the answer to the latest one is kept. */
   let turn = 0
-  /** The repository last asked for, which the view lags while it loads. */
-  let selected: RepositoryRef | null = null
+  /** The repository last asked for, which the view lags while it loads, and its default branch: that is known only while it is in focus. */
+  let selected: { repository: RepositoryRef; branch: string } | null = null
   /** Replaced to forget them, so that an answer still under way goes to the discarded ones. */
   let facts = new Map<string, TestFacts | 'unreadable'>()
 
-  async function read(repository: RepositoryRef): Promise<BacklogView> {
+  async function read(repository: RepositoryRef, branch: string): Promise<BacklogView> {
     const [unhealthy, dormant, quarantines, healthy] = await Promise.all([
       testHealth.tests(repository, { healths: ['flaky', 'broken'] }),
       testHealth.tests(repository, { healths: ['dormant'] }),
@@ -75,16 +75,15 @@ export function createTestBacklog(deps: {
       const { code } = unhealthy.refusal
       return isEmptyState(code) ? { ...found, availability: code } : { ...found, problem: unhealthy.refusal }
     }
-    const branch = defaultBranch(repository)
     const readings = [...unhealthy.value.readings, ...(dormant.ok ? dormant.value.readings : [])]
     const applying = quarantines.ok ? quarantines.value.quarantines.filter((quarantine) => appliesOn(quarantine, branch)) : []
     return { ...found, tests: trackedTests(readings, applying), truncated: { ...found.truncated, unhealthy: unhealthy.value.truncated } }
   }
 
   /** Answers whether the answer was still wanted when it came. */
-  async function load(repository: RepositoryRef): Promise<boolean> {
+  async function load({ repository, branch }: NonNullable<typeof selected>): Promise<boolean> {
     const own = ++turn
-    const loaded = await read(repository)
+    const loaded = await read(repository, branch)
     if (own !== turn) return false
     view = loaded
     return true
@@ -107,15 +106,15 @@ export function createTestBacklog(deps: {
 
   /** Reads back what became of a change, whatever the answer to it was. */
   async function readBack(repository: RepositoryRef): Promise<void> {
-    if (isSelected(repository)) {
-      await load(repository)
+    if (selected && isSelected(repository)) {
+      await load(selected)
       await endHealthyDispatches(repository)
     }
     await refresh(repository)
   }
 
   function isSelected(repository: RepositoryRef): boolean {
-    return selected !== null && repositoryKey(selected) === repositoryKey(repository)
+    return selected !== null && repositoryKey(selected.repository) === repositoryKey(repository)
   }
 
   /** Ends the dispatches at tests of this repository that are healthy again. Answers whether any did. */
@@ -140,9 +139,10 @@ export function createTestBacklog(deps: {
 
   return {
     select: async (repository) => {
-      if (!isSelected(repository)) facts = new Map()
-      selected = repository
-      if (await load(repository)) await readFactsAgain(repository)
+      const held = isSelected(repository) ? selected : null
+      if (!held) facts = new Map()
+      selected = { repository, branch: defaultBranch(repository) || (held?.branch ?? '') }
+      if (await load(selected)) await readFactsAgain(repository)
       // What is on show still has the ended dispatches until a refresh.
       if (await endHealthyDispatches(repository)) await refresh(repository)
     },

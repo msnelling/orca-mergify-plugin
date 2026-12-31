@@ -8,6 +8,10 @@ for (const [name, expected] of [
   ['com.acme.LoginTest::times out', { short: 'times out', file: null, group: 'com.acme.LoginTest' }],
   ['test_login_timeout', { short: 'test_login_timeout', file: null, group: null }],
   ['test_x[a::b]', { short: 'test_x[a::b]', file: null, group: null }],
+  ['tests/test_cmp.py::test_compare[1 > 0]', { short: 'test_compare[1 > 0]', file: 'test_cmp.py', group: null }],
+  ['test_x[a::b[0]]', { short: 'test_x[a::b[0]]', file: null, group: null }],
+  ['a.spec.ts > reads [x > y] > twice', { short: 'twice', file: 'a.spec.ts', group: 'reads [x > y]' }],
+  ['a.spec.ts > closes ] > twice', { short: 'twice', file: 'a.spec.ts', group: 'closes ]' }],
   ['a.spec.ts > ', { short: 'a.spec.ts', file: null, group: null }],
   [' > ', { short: ' > ', file: null, group: null }]
 ] as const) {

@@ -13,7 +13,7 @@ const profile: TestProfile = {
 const change = (over: Partial<HealthChange> = {}): HealthChange => ({ at: FAILED_AT, health: 'flaky', exceptionType: 'Error', pullRequest: { number: 580, title: 'Regenerate the release notes' }, ...over })
 const failure = (over: Partial<TestFailure> = {}): TestFailure => ({ exceptionType: 'Error', message: 'Expected: "d2"', count: 1, lastAt: FAILED_AT, ...over })
 const known: TestFacts = { profile, changes: [change({ at: Date.parse('2026-10-20T00:00:00Z'), health: 'healthy', exceptionType: null, pullRequest: null }), change()], failures: [failure()] }
-const evidence = (over: Partial<TestEvidence> = {}): TestEvidence => ({ health: 'flaky', impact: 'low', places: [{ pipeline: 'Nightly', job: 'e2e' }], facts: known, ...over })
+const evidence = (over: Partial<TestEvidence> = {}): TestEvidence => ({ health: 'flaky', impact: 'low', since: FAILED_AT, places: [{ pipeline: 'Nightly', job: 'e2e' }], facts: known, ...over })
 const withFacts = (over: Partial<TestFacts>) => evidence({ facts: { ...known, ...over } })
 const briefOf = (found: TestEvidence | null, testName = NAME) => composeBrief({ target: { kind: 'test', repository, testName, testId: 't-1' }, defaultBranch: 'main', test: found })
 
@@ -120,13 +120,21 @@ ${FLAKY_STEPS}`
 
 test('what is not known is left out, with the heading of a section that has nothing else', () => {
   const nothing: TestFacts = { profile: null, changes: [], failures: [] }
-  const bare = briefOf(evidence({ impact: null, places: [], facts: nothing }))
+  const bare = briefOf(evidence({ impact: null, since: null, places: [], facts: nothing }))
   assert.ok(bare.includes(`${FORCED} If you could not force it, say so: a rare failure lets many runs pass in a row without a fix.`))
   assert.ok(bare.endsWith(`## Test\n\n- Mergify name: \`${NAME}\`\n\n## Health\n\n- Now: flaky`), bare)
   const unnamed: TestProfile = { ...profile, lastFailureAt: null, lastSuccessAt: null, file: null, functionName: null, framework: null, language: null }
   const partial = briefOf(withFacts({ profile: unnamed, changes: [change({ exceptionType: null, pullRequest: null })] }))
   assert.ok(partial.includes('- Since: 2026-12-31T02:25:46.000Z\n') && partial.endsWith('- 2026-12-31T02:25:46.000Z: flaky'), partial)
   for (const brief of [bare, partial]) assert.ok(!/null|undefined|NaN|File:|Framework:/.test(brief), brief)
+})
+
+test('since when is what Mergify says of its health, not where the history begins', () => {
+  const windowOpens = change({ at: Date.parse('2026-10-03T00:00:00Z'), exceptionType: null, pullRequest: null })
+  const longFlaky = { ...withFacts({ changes: [windowOpens] }), since: Date.parse('2026-06-14T09:00:00Z') }
+  assert.ok(briefOf(longFlaky).includes('- Since: 2026-06-14T09:00:00.000Z\n'))
+  assert.ok(!briefOf({ ...longFlaky, since: null }).includes('- Since:'))
+  assert.ok(briefOf({ ...withFacts({}), since: null }).includes('- Since: 2026-12-31T02:25:46.000Z, after pull request #580'))
 })
 
 test('text from CI cannot leave its quotation, or pass for a heading', () => {

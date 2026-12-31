@@ -86,7 +86,7 @@ test('a backlog test is fixed in the first local project of its repository, from
   const r = await m.fix.dispatch(testLogin, null)
   const sent = m.sent()
   assert.deepEqual({ ...sent, brief: undefined }, { projectId: 'p-api', name: 'fix-flaky-test-login-timeout', baseBranch: 'main', agent: 'claude', brief: undefined })
-  for (const part of ['test_login_timeout', 'Now: flaky, high impact', 'TimeoutError', 'CI, unit', '8.2%', '#405']) assert.ok(sent.brief.includes(part), part)
+  for (const part of ['test_login_timeout', 'Now: flaky, high impact', 'TimeoutError', 'CI, unit', '8.2%', 'Since: 2026-12-31T02:25:46.000Z', '#405']) assert.ok(sent.brief.includes(part), part)
   const record = { key: 'test:acme/api:test_login_timeout', target: testLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true, workspaceSeen: false }
   assert.deepEqual(r, ok(record))
   assert.deepEqual(m.store.current().dispatches, [record])

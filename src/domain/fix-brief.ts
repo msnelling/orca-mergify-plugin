@@ -7,7 +7,8 @@ import type { TestPlace } from './tracked-test.ts'
 
 /** The longest prompt Orca takes. */
 export const BRIEF_LIMIT = 4096
-export type TestEvidence = { health: Health | null; impact: Impact | null; places: readonly TestPlace[]; facts: TestFacts }
+/** `since` is when it entered its health, in epoch milliseconds. */
+export type TestEvidence = { health: Health | null; impact: Impact | null; since: number | null; places: readonly TestPlace[]; facts: TestFacts }
 /** `test` is null for a check, and for a test that Mergify tells nothing of. */
 export type BriefInput = { target: FixTarget; defaultBranch: string; test: TestEvidence | null }
 
@@ -148,13 +149,19 @@ function afterPullRequest({ pullRequest }: HealthChange): string {
   return pullRequest ? `, after pull request #${pullRequest.number} ${quoted(pullRequest.title, LINE_LIMIT)}` : ''
 }
 
+/** The history begins where Mergify's does, which is no change by itself. */
+function sinceText({ since, facts }: TestEvidence): string | null {
+  const latest = latestChange(facts)
+  const at = since ?? (facts.changes.length > 1 ? latest?.at : null)
+  return at ? `${dated(at)}${latest ? afterPullRequest(latest) : ''}` : null
+}
+
 function recorded(testName: string, test: TestEvidence | null, { changes, failures, messageLimit }: Room): string[] {
   const name = line('Mergify name', quoted(testName, NAME_LIMIT))
   if (test === null) return section('Test', [name])
   const { health, impact, places, facts } = test
   const { profile } = facts
   const quote = (text: string | null | undefined) => (text ? quoted(text, LINE_LIMIT) : null)
-  const since = latestChange(facts)
   const framework = profile?.framework && [profile.framework, profile.frameworkVersion].filter(Boolean).join(' ')
   return [
     ...section('Test', [
@@ -169,7 +176,7 @@ function recorded(testName: string, test: TestEvidence | null, { changes, failur
       line('Now', health && `${health}${impact ? `, ${impact} impact` : ''}`),
       line('Success rate', profile && rateText(profile.successRate)),
       line('Failure rate', profile && rateText(profile.failureRate)),
-      line('Since', since && `${dated(since.at)}${afterPullRequest(since)}`),
+      line('Since', sinceText(test)),
       line('Last failure', profile?.lastFailureAt ? dated(profile.lastFailureAt) : null),
       line('Last success', profile?.lastSuccessAt ? dated(profile.lastSuccessAt) : null)
     ]),

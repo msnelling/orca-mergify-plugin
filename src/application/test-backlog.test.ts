@@ -30,7 +30,7 @@ type Overrides = {
   healthy?: Answer<'healthyCount'>
   verdicts?: Answer<'verdicts'>
   quarantine?: Answer<'quarantine'>
-  defaultBranch?: string
+  defaultBranch?: () => string
 }
 
 const asksFor = (which: Parameters<TestHealth['tests']>[1], health: Health) => 'healths' in which && which.healths.includes(health)
@@ -48,7 +48,7 @@ function make(over: Overrides = {}) {
   const backlog = createTestBacklog({
     testHealth,
     store,
-    defaultBranch: () => over.defaultBranch ?? 'main',
+    defaultBranch: over.defaultBranch ?? (() => 'main'),
     refresh: async (repository) => {
       refreshed.push(repository)
     }
@@ -89,11 +89,25 @@ test('each list tells whether it was cut', async () => {
 test('only quarantines that apply on the default branch are held; when that is not known, those of every branch', async () => {
   const quarantines = quarantinesOf(held({ id: 'q-all' }), held({ id: 'q-main', branch: 'main' }), held({ id: 'q-old', branch: 'release' }))
   const idsOn = async (defaultBranch: string) => {
-    const m = make({ unhealthy: list(reading()), quarantines, defaultBranch })
+    const m = make({ unhealthy: list(reading()), quarantines, defaultBranch: () => defaultBranch })
     await m.backlog.select(repo)
     return m.backlog.current()?.tests[0].quarantines.map(({ id }) => id)
   }
   assert.deepEqual([await idsOn('main'), await idsOn('')], [['q-all', 'q-main'], ['q-all']])
+})
+
+test('the default branch is that of when the repository was selected, though the focus moves on while it loads and after', async () => {
+  let known = 'main'
+  const m = make({ unhealthy: list(reading()), quarantines: quarantinesOf(held({ id: 'q-main', branch: 'main' })), defaultBranch: () => known })
+  const idsHeld = () => m.backlog.current()?.tests[0].quarantines.map(({ id }) => id)
+  const loading = m.backlog.select(repo)
+  known = ''
+  await loading
+  assert.deepEqual(idsHeld(), ['q-main'])
+  await m.backlog.quarantine(repo, 'test_login_timeout')
+  assert.deepEqual(idsHeld(), ['q-main'])
+  await m.backlog.select(repo)
+  assert.deepEqual(idsHeld(), ['q-main'])
 })
 
 for (const code of ['quarantine-not-in-plan', 'unavailable'] as const) {
