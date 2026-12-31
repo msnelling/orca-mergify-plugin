@@ -50,7 +50,14 @@ function stateOf(rows: readonly TestReading[], quarantines: readonly Quarantine[
   return rows.some(({ state }) => state === 'skipped') ? 'skipped' : 'active'
 }
 
-function fromRows(rows: readonly TestReading[], quarantines: Quarantine[]): TrackedTest {
+/** A job in which the test is dormant runs without it, so its row counts only when no job runs the test. */
+function rowsThatCount(rows: readonly TestReading[]): readonly TestReading[] {
+  const running = rows.filter(({ health }) => health !== 'dormant')
+  return running.length > 0 ? running : rows
+}
+
+function fromRows(all: readonly TestReading[], quarantines: Quarantine[]): TrackedTest {
+  const rows = rowsThatCount(all)
   const [first] = rows
   const health = rows.map((row) => row.health).reduce(worseHealth)
   const impact = rows.map((row) => row.impact).reduce(higherImpact)

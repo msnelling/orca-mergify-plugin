@@ -57,6 +57,7 @@ const REFUSAL_BY_ERROR_CODE = new Map<unknown, RefusalCode>([
   ['FLAKY_DETECTION_NOT_CONFIGURED', 'test-engine-not-set-up'],
   ['TEST_STATE_OVERLAP', 'already-quarantined'],
   ['TEST_ALREADY_QUARANTINED', 'already-quarantined'],
+  ['TEST_STATE_NOT_FOUND', 'not-quarantined'],
   ['TEST_NAME_GOES_BY_TOO_MANY_TESTS', 'ambiguous-test-name']
 ])
 
@@ -673,7 +674,7 @@ export function createMergifyClient(deps: {
   }
 
   async function lift(repository: RepositoryRef, quarantineId: string): Promise<Result<void>> {
-    const answer = await request('DELETE', `${testStatesPath(repository)}/${encodeURIComponent(quarantineId)}`, { notFound: 'not-quarantined' })
+    const answer = await request('DELETE', `${testStatesPath(repository)}/${encodeURIComponent(quarantineId)}`, TEST_ENGINE)
     return answer.ok || answer.refusal.code === 'not-quarantined' ? ok(undefined) : answer
   }
 

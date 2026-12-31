@@ -58,7 +58,7 @@ function checkBrief({ pullRequest, checkName }: Target<'check'>, { defaultBranch
 Find and fix the root cause. Do not add retries, skips or sleeps, and do not quarantine or delete the test.
 Prove the fix with repeated runs of the test (at least 20 consecutive passes), and say how you ran them.
 Work on this branch, which starts from ${defaultBranch}, and ${opening(asDraft)} when the fix is proven.
-To check the test's health from the terminal, use the \`mergify\` CLI: \`mergify ci --help\` lists its test commands.`
+\`mergify tests show\`, given a test's name, prints its current health.`
 }
 
 // What to do

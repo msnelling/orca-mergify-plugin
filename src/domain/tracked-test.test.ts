@@ -17,6 +17,26 @@ test('a test is quarantined when all its rows are, partly when some are, skipped
   assert.deepEqual([stateOf('quarantined', 'quarantined'), stateOf('quarantined', null), stateOf('skipped', null), stateOf(null)], ['quarantined', 'partly-quarantined', 'skipped', 'active'])
 })
 
+const dormantInNightly = testReading({ health: 'dormant', place: { pipeline: 'Nightly', job: 'e2e' } })
+
+test('a job in which a test is dormant is none of its places while it runs in another', () => {
+  const [merged] = trackedTests([dormantInNightly, testReading()], [])
+  assert.deepEqual([merged.health, merged.places], ['flaky', [{ pipeline: 'CI', job: 'unit' }]])
+})
+
+test('a test quarantined in every job that runs it is quarantined, though it is not where it is dormant', () => {
+  const [merged] = trackedTests([dormantInNightly, testReading({ state: 'quarantined' })], [quarantined({ job: 'unit' })])
+  assert.equal(merged.state, 'quarantined')
+})
+
+test('a test keeps the places of all its failing jobs, and those of its dormant ones when it runs in no other', () => {
+  const e2e = { pipeline: 'CI', job: 'e2e' }
+  const placesOf = (...healths: [TestReading['health'], TestReading['health']]) =>
+    trackedTests([testReading({ health: healths[0] }), testReading({ health: healths[1], place: e2e })], [])[0].places
+  const both = [{ pipeline: 'CI', job: 'unit' }, e2e]
+  assert.deepEqual([placesOf('broken', 'flaky'), placesOf('dormant', 'dormant')], [both, both])
+})
+
 test('a quarantined test that no row tells of is listed with the health its quarantine gives', () => {
   const [only] = trackedTests([], [quarantined({ testId: 't-9', name: 'test_webhook', health: 'healthy' })])
   assert.deepEqual([only.name, only.health, only.state, only.since, only.places], ['test_webhook', 'healthy', 'quarantined', null, []])
