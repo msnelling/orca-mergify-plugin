@@ -1,9 +1,10 @@
 import { hasEnded } from '../domain/fix-dispatch.ts'
 import {
   awaitsDeparture,
-  type DepartureEvent,
+  type Departures,
   diffQueue,
   isMoving,
+  latestByNumber,
   nextStanding,
   phaseOf,
   type QueueEntry,
@@ -86,8 +87,6 @@ type Problems = Map<string, Problem>
 type RepositoryReading = { queue: QueueReading; entries: ReadonlyMap<number, QueueEntry>; unread: ReadonlySet<string> }
 /** By repository key, what this refresh could read, each with the time it was asked. */
 type Readings = Map<string, RepositoryReading & { repository: RepositoryRef; readAt: number }>
-/** By pull request number, the latest departure of each. */
-type Departures = Map<number, DepartureEvent>
 type Resolution = {
   pullRequests: Rows
   others: Rows
@@ -196,16 +195,8 @@ function rowsIn(rows: Rows, repository: string): [string, TrackedPullRequest][] 
   return Object.entries(rows).filter(([, { ref }]) => repositoryKey(ref.repository) === repository)
 }
 
-function latestByNumber(events: DepartureEvent[]): Departures {
-  return new Map([...events].sort((a, b) => a.at - b.at).map((event) => [event.number, event]))
-}
-
-function standingsOf(rows: Rows): Record<string, QueueStanding> {
-  return Object.fromEntries(Object.entries(rows).map(([key, row]) => [key, row.standing]))
-}
-
-function noticeFor(transition: QueueTransition, { ref, branch }: TrackedPullRequest): Notice {
-  return transition.kind === 'merged' ? { kind: 'merged', pullRequest: ref, branch } : { kind: 'left', pullRequest: ref, branch, reason: transition.reason }
+function noticeFor({ key: _, ...transition }: QueueTransition, { ref, branch }: TrackedPullRequest): Notice {
+  return { ...transition, pullRequest: ref, branch }
 }
 
 /** Compares by value, as the store hands out copies; an absent standing equals only another absent one. */
@@ -372,7 +363,7 @@ export function createQueueWatch(deps: {
       if (fresh === 'out-of-reach' && row.standing.kind === 'requested') return { ...row, standing: { kind: 'not-queued' }, readiness: null }
       if (fresh !== 'out-of-reach') state = fresh
     }
-    const standing = nextStanding(row.standing, { entry, departure, state, isUnqueued: readiness !== null, now })
+    const standing = nextStanding(row.standing, { entry, departure, state, unqueuedEvidence: readiness === null ? null : 'listing', now })
     return { ...row, state, standing, readiness: standing.kind === 'not-queued' ? readiness : null }
   }
 
@@ -424,7 +415,7 @@ export function createQueueWatch(deps: {
       for (const [rowKey, row] of followed) {
         resolved[rowKey] = await resolveRow(row, entries.get(row.ref.number) ?? null, departures, readinessOf(row), () => freshState(row))
       }
-      const transitions = new Map(diffQueue(standingsOf(Object.fromEntries(followed)), standingsOf(resolved)).map((transition) => [transition.key, transition]))
+      const transitions = new Map(diffQueue(rows, resolved).map((transition) => [transition.key, transition]))
       for (const [rowKey, row] of Object.entries(resolved)) {
         const transition = transitions.get(rowKey)
         resolution.pullRequests[rowKey] = { ...row, failedTests: await failedTestsOf(row, transition?.kind === 'left', problems) }

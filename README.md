@@ -17,7 +17,7 @@ work on flaky tests.
 
 - **Queue:** add the focused workspace's pull request to the merge queue, or take it out.
 - **Watch:** follow your pull requests, those you opened and those checked out in your workspaces, and be
-  notified when one merges or leaves the queue unmerged.
+  notified when one merges, leaves the queue unmerged or has its queue request cancelled.
 - **Recover:** see why a pull request failed, then requeue it, quarantine a failing test or start an agent
   to fix it.
 - **Tests:** see how many of a repository's tests are broken, flaky, quarantined, dormant and healthy, and what
@@ -59,7 +59,8 @@ it, press **Disconnect** in the panel's settings or run the `Mergify: Disconnect
 The panel and the status bar follow the focused workspace and show its GitHub repository.
 
 - **Your pull request** comes first, with whether it is ready for the queue. One that is not can be queued all
-  the same, and joins once it meets the queue's conditions. Drafts cannot be queued.
+  the same, and joins once it meets the queue's conditions. If you push to it before then, Mergify cancels the
+  request and you have to queue it again. Drafts cannot be queued.
 - **The merge queue** is shown whole. Pull requests that are tested together stand under a heading that says
   what their batch is doing, with the groups it is split into while Mergify looks for the one that failed.
 - **Your other pull requests** and what merged last come next. If you choose to show pull requests from

@@ -1,5 +1,5 @@
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
-import type { ChecksTally, DepartureEvent, PullRequestRef, PullRequestState, QueueMerge, QueuePause, FormingBatch, QueueBatch, QueuePlace, QueueReadiness, QueueStanding, RepositoryRef } from '../domain/queue.ts'
+import type { ChecksTally, DepartureEvent, PullRequestRef, PullRequestState, QueueMerge, QueuePause, FormingBatch, QueueBatch, QueuePlace, QueueReadiness, QueueRow, RepositoryRef } from '../domain/queue.ts'
 import type { TestFacts } from '../domain/test-facts.ts'
 import type { Health, TestVerdict } from '../domain/test-health.ts'
 import type { Quarantine, TestReading } from '../domain/tracked-test.ts'
@@ -34,17 +34,13 @@ export type LocatedPullRequest = PullRequestFacts & { number: number; state: Pul
 export type LocalWorkspace = { id: string; projectId: string | null; path: string; branch: string | null }
 export type LocalProject = { id: string; path: string }
 export type LaunchedFix = { workspaceId: string; branch: string | null; agentStarted: boolean }
-export type TrackedPullRequest = PullRequestFacts & {
+export type TrackedPullRequest = PullRequestFacts & QueueRow & {
   ref: PullRequestRef
   /** Null when no workspace has its branch, as for one the user opened elsewhere. */
   workspaceId: string | null
   projectId: string | null
   branch: string
   url: string
-  state: PullRequestState
-  standing: QueueStanding
-  /** Null when it is in the queue or asked for, and when Mergify does not say. */
-  readiness: QueueReadiness | null
   /** Null while Mergify has not yet answered which tests failed on departure. */
   failedTests: TestVerdict[] | null
 }
@@ -53,6 +49,8 @@ export const EMPTY_TRACKING: TrackingState = { pullRequests: {}, lastSeenAt: {},
 export type Notice =
   | { kind: 'merged'; pullRequest: PullRequestRef; branch: string }
   | { kind: 'left'; pullRequest: PullRequestRef; branch: string; reason: string | null }
+  /** Mergify gave up a request to queue it before it joined, as it does when commits are pushed. */
+  | { kind: 'cancelled'; pullRequest: PullRequestRef; branch: string }
   | { kind: 'command'; command: 'queue' | 'dequeue'; result: Result<PullRequestRef> }
   /** Mergify rejected the stored token, so the plugin gave it up. */
   | { kind: 'disconnected'; refusal: Refusal }

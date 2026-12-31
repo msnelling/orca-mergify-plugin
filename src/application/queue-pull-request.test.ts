@@ -4,7 +4,7 @@ import type { RepositoryRef } from '../domain/queue.ts'
 import { fakeClock, fakeCredentials, fakeLocator, fakeMergeQueue, fakeStore, fakeWorkspaces } from './fakes.ts'
 import { type Credentials, EMPTY_TRACKING, type LocalWorkspace, type MergeQueue, ok, type Result, refuse, type TrackingState } from './ports.ts'
 import { createQueueActions } from './queue-pull-request.ts'
-import { harness, openPullRequest, ref409, ref412, ref418, repo, stored409Left, stored409Queued, stored409Requested, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
+import { harness, leave409, openPullRequest, ref409, ref412, ref418, repo, stored409Left, stored409Queued, stored409Requested, stored412Queued, stored418Ready, ws409, ws418 } from './watch-harness.ts'
 
 function make(tracking: TrackingState, over: { others?: TrackingState['pullRequests']; focused?: LocalWorkspace | null; focusedRefusal?: Result<never>; queue?: MergeQueue['queue'] } = {}) {
   const mergeQueue = fakeMergeQueue()
@@ -236,6 +236,39 @@ test('the focused commands relay a host that does not answer', async () => {
   assert.deepEqual(await m.actions.queueFocused(), refuse('host-unavailable'))
   assert.deepEqual(await m.actions.dequeueFocused(), refuse('host-unavailable'))
   assert.equal(m.mergeQueue.calls.length, 0)
+})
+
+for (const [age, elapsedMs] of [['within its first five minutes', 0], ['after them', 300_000]] as const) {
+  test(`taking back a request that Mergify has cancelled itself, as it does on a push, ends it too: ${age}`, async () => {
+    const m = make(stored409Requested)
+    m.clock.advance(elapsedMs)
+    m.mergeQueue.dequeue = async () => refuse('not-queued')
+    // Neither an earlier stay of its own nor another pull request's departure is this request's.
+    const events = [leave409, { ...leave409, number: 412, at: m.clock.now() }]
+    m.mergeQueue.departuresSince = async (_, since) => ok(events.filter((event) => event.at >= since))
+    assert.deepEqual(await m.actions.dequeue('acme/api#409'), ok(undefined))
+    assert.deepEqual(m.store.current().pullRequests['acme/api#409']?.standing, { kind: 'not-queued' })
+    assert.deepEqual(m.refreshed, [repo])
+  })
+}
+
+test('a request whose pull request has left the queue since, or may have, is kept for the refresh to resolve', async () => {
+  const departed = make(stored409Requested)
+  departed.mergeQueue.departuresSince = async (_, since) => ok([{ ...leave409, at: departed.clock.now() }].filter((event) => event.at >= since))
+  const unanswered = make(stored409Requested)
+  unanswered.mergeQueue.departuresSince = async () => refuse('unavailable')
+  for (const m of [departed, unanswered]) {
+    m.mergeQueue.dequeue = async () => refuse('not-queued')
+    assert.deepEqual(await m.actions.dequeue('acme/api#409'), refuse('not-queued'))
+    assert.deepEqual(m.store.current(), stored409Requested)
+  }
+})
+
+test('a pull request that has left the queue meanwhile is refused, and followed to its end', async () => {
+  const m = make(stored409Queued)
+  m.mergeQueue.dequeue = async () => refuse('not-queued')
+  assert.deepEqual(await m.actions.dequeue('acme/api#409'), refuse('not-queued'))
+  assert.equal(m.store.current().pullRequests['acme/api#409']?.standing.kind, 'queued')
 })
 
 test('a request that is taken back ends at once; a pull request in the queue is followed out of it', async () => {
