@@ -53,7 +53,7 @@ export type WatchedRepository = {
   dueAt: number
   failures: number
   refusal: Refusal | null
-  /** The whole queue on show, that of the default branch if it is known, as last read. Null until it has been, and when there is none or it is out of reach. */
+  /** The whole queue of the default branch as last read. Null until it has been, and when there is none or it is out of reach. */
   queue: QueueReading | null
 }
 /** Without a `repository`, the problem is of none in particular. */
@@ -184,17 +184,19 @@ function combined(first: Demand, second: Demand): Demand {
   return { full: first.full || second.full, repositories: new Set([...first.repositories, ...second.repositories]) }
 }
 
+/** The branches these are to merge into, as far as they are known. */
+function basesOf(rows: readonly TrackedPullRequest[]): Set<string> {
+  return new Set(rows.flatMap(({ base }) => (base === null ? [] : [base])))
+}
+
 /**
- * The branches whose queues are to be read, that of the queue on show first: the default one, then those that pull
- * requests still open are to merge into. Null by itself when none is known.
+ * The branches whose queues are to be read: the default one, whose queue is on show, or null when it is not known,
+ * then those that pull requests still open are to merge into.
  */
-function branchesToRead(repository: string, located: RepositoriesByPath, rows: Rows): [string | null, ...string[]] {
+function branchesToRead(repository: string, located: RepositoriesByPath, rows: Rows): (string | null)[] {
   const own = [...located.values()].find((candidate) => candidate && repositoryKey(candidate.repository) === repository)
-  const bases = Object.values(rows)
-    .filter(({ ref, state, standing }) => repositoryKey(ref.repository) === repository && phaseOf(state, standing) !== null)
-    .flatMap(({ base }) => (base === null ? [] : [base]))
-  const [shown = null, ...others] = new Set(own?.defaultBranch ? [own.defaultBranch, ...bases] : bases)
-  return [shown, ...others]
+  const open = Object.values(rows).filter(({ ref, state, standing }) => repositoryKey(ref.repository) === repository && phaseOf(state, standing) !== null)
+  return [...new Set([own?.defaultBranch || null, ...basesOf(open)])]
 }
 
 function latestByNumber(events: DepartureEvent[]): Departures {
@@ -371,21 +373,20 @@ export function createQueueWatch(deps: {
     return new Map([...checkedOut, ...awaited].map((repository) => [repositoryKey(repository), repository]))
   }
 
-  /** All or nothing: a pull request missing from a partial answer would pass for one that left. */
-  async function readRepository(repository: RepositoryRef, [shown, ...others]: [string | null, ...string[]]): Promise<Result<RepositoryReading>> {
-    const first = await mergeQueue.read(repository, shown)
-    if (!first.ok) return first
-    const places = [...first.value.places]
-    for (const branch of others) {
+  /** The queue of the first branch is the one on show. All or nothing: a pull request missing from a partial answer would pass for one that left. */
+  async function readRepository(repository: RepositoryRef, branches: readonly (string | null)[]): Promise<Result<RepositoryReading>> {
+    const queues: QueueReading[] = []
+    for (const branch of branches) {
       const answer = await mergeQueue.read(repository, branch)
       if (!answer.ok) return answer
-      places.push(...answer.value.places)
+      queues.push(answer.value)
     }
-    return ok({ queue: first.value, entries: new Map(places.map(({ entry }) => [entry.number, entry])) })
+    const places = queues.flatMap((queue) => queue.places)
+    return ok({ queue: queues[0], entries: new Map(places.map(({ entry }) => [entry.number, entry])) })
   }
 
   /** Reads the repositories that are due. One left unread keeps its last refusal on show. */
-  async function readQueues(covered: Map<string, RepositoryRef>, located: RepositoriesByPath, rows: Rows, previous: Repositories, named: ReadonlySet<string>, problems: Problems): Promise<{ readings: Readings; asked: Map<string, Refusal | null> }> {
+  async function readQueues(covered: Map<string, RepositoryRef>, branchesOf: (repository: string) => readonly (string | null)[], previous: Repositories, named: ReadonlySet<string>, problems: Problems): Promise<{ readings: Readings; asked: Map<string, Refusal | null> }> {
     const readings: Readings = new Map()
     const asked = new Map<string, Refusal | null>()
     for (const [key, repository] of covered) {
@@ -395,7 +396,7 @@ export function createQueueWatch(deps: {
         continue
       }
       const readAt = clock.now()
-      const result = await readRepository(repository, branchesToRead(key, located, rows))
+      const result = await readRepository(repository, branchesOf(key))
       if (!result.ok) {
         asked.set(key, result.refusal)
         record(result.refusal, problems, repository)
@@ -433,7 +434,7 @@ export function createQueueWatch(deps: {
   async function readUnqueued(repository: RepositoryRef, rows: readonly TrackedPullRequest[]): Promise<(row: TrackedPullRequest) => QueueReadiness | null> {
     const asks = rows.filter(({ state, standing }) => state === 'open' || standing.kind === 'requested')
     const lists = new Map<string, ReadonlyMap<number, QueueReadiness>>()
-    for (const base of new Set(asks.flatMap((row) => (row.base === null ? [] : [row.base])))) {
+    for (const base of basesOf(asks)) {
       const answer = await mergeQueue.unqueued(repository, base)
       if (answer.ok) lists.set(base, answer.value)
     }
@@ -553,7 +554,7 @@ export function createQueueWatch(deps: {
     const held: Repositories = watched.token === token ? watched.repositories : new Map()
     // Whether each could be read, and how often it could not, is found out anew by a full refresh.
     const previous: Repositories = full ? new Map() : held
-    const { readings, asked } = await readQueues(covered, located, rows, previous, named, problems)
+    const { readings, asked } = await readQueues(covered, (key) => branchesToRead(key, located, rows), previous, named, problems)
     const resolution = await resolveStandings(rows, readings, local, located, loaded.lastSeenAt, problems)
     const listedWorkspaces = new Set(local.map(({ id }) => id))
     // Another account's results. A reset that follows this check is queued behind the update below.

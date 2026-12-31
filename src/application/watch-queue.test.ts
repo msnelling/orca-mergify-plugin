@@ -205,7 +205,7 @@ test('the queue of a repository with a requested or queued row is read even when
   for (const tracking of [stored409Requested, stored409Queued]) {
     const h = harness({ tracking, workspaces: [], projects: [], read: ok(readingOf({ ...entry412, number: 409 })) })
     await h.watch.refresh()
-    assert.deepEqual(h.mergeQueue.calls.filter((c) => c.method === 'read').map((c) => c.args), [[repo, 'main']])
+    assert.deepEqual(readArgs(h), [[repo, null], [repo, 'main']])
     assert.deepEqual(h.watch.state().repositories.map((r) => [r.ref, r.status]), [[repo, 'ok']])
     assert.equal(standingOf(h, 'acme/api#409')?.kind, 'queued')
   }
@@ -753,7 +753,8 @@ test('a change that returns the state it was given writes nothing and tells nobo
   assert.equal(heard, 0)
 })
 
-const queueReads = (h: Harness) => h.mergeQueue.calls.filter((c) => c.method === 'read').length
+const readArgs = (h: Harness) => h.mergeQueue.calls.filter((c) => c.method === 'read').map((c) => c.args)
+const queueReads = (h: Harness) => readArgs(h).length
 const statusOf = (h: Harness) => h.watch.state().repositories[0]?.status
 
 test('pollDelayMs doubles per failure, is capped at 30 minutes, and never undercuts Retry-After', () => {
@@ -1279,7 +1280,7 @@ test('runs that throw after publishing count as failed in a row too', async () =
 })
 
 const web = { owner: 'acme', name: 'web' }
-const reposRead = (h: Harness) => h.mergeQueue.calls.filter((c) => c.method === 'read').map((c) => c.args[0])
+const reposRead = (h: Harness) => readArgs(h).map(([repository]) => repository)
 
 /** As `harness`, with the #418 workspace checked out from a second repository, which no project holds. */
 function twoRepositories(over: Parameters<typeof harness>[0] = {}) {
@@ -1459,11 +1460,12 @@ test('a row takes the facts of the latest lookup, and keeps those it has while g
   assert.deepEqual(factsOf(), facts)
 })
 
-const branchesRead = (h: Harness) => h.mergeQueue.calls.filter(({ method }) => method === 'read').map(({ args }) => args[1])
+const branchesRead = (h: Harness) => readArgs(h).map(([, branch]) => branch)
+const intoRelease = (number: number, branch: string) => ({ ...openPullRequest(number, branch), base: 'release' })
 /** #418 is to merge into `release`; the queue of each branch answers with these. */
 function twoQueues(queues: Record<string, Result<QueueReading>>, over: Parameters<typeof harness>[0] = {}) {
-  const h = harness({ workspaces: [ws418], pullRequests: { 'chore/bump-deps': { ...openPullRequest(418, 'chore/bump-deps'), base: 'release' } }, ...over })
-  h.mergeQueue.read = async (_, branch) => queues[branch ?? ''] ?? ok(readingOf())
+  const h = harness({ workspaces: [ws418], pullRequests: { 'chore/bump-deps': intoRelease(418, 'chore/bump-deps') }, ...over })
+  h.mergeQueue.read = async (_, branch) => queues[branch ?? ''] ?? emptyQueue
   return h
 }
 const entry418 = { ...entry412, number: 418 }
@@ -1495,29 +1497,27 @@ test('while the queue of its branch cannot be read, a queued pull request keeps 
 })
 
 test('the queue of each branch is read once, and none for a pull request that is closed', async () => {
-  const release = (number: number, branch: string) => ({ ...openPullRequest(number, branch), base: 'release' })
   const h = twoQueues({}, {
     workspaces: [ws409, ws412, ws418],
-    pullRequests: { 'chore/bump-deps': release(418, 'chore/bump-deps'), 'fix/cache-eviction': release(412, 'fix/cache-eviction'), 'fix/login-timeout': { ...openPullRequest(409, 'fix/login-timeout'), state: 'closed', base: 'old-release' } }
+    pullRequests: { 'chore/bump-deps': intoRelease(418, 'chore/bump-deps'), 'fix/cache-eviction': intoRelease(412, 'fix/cache-eviction'), 'fix/login-timeout': { ...openPullRequest(409, 'fix/login-timeout'), state: 'closed', base: 'old-release' } }
   })
   await h.watch.refresh()
   assert.deepEqual(branchesRead(h), ['main', 'release'])
 })
 
-test('with the default branch unknown the branches of the pull requests are read, and with none of those Mergify chooses the queue', async () => {
-  for (const [workspaces, expected] of [[[ws418], ['release']], [[], [null]]] as const) {
-    const h = twoQueues({}, { workspaces: [...workspaces] })
-    h.locator.repository = async () => ok({ repository: repo, defaultBranch: '' })
-    await h.watch.refresh()
-    assert.deepEqual(branchesRead(h), expected)
-  }
+test('with the default branch unknown, the queue on show is the one Mergify chooses, not that of a pull request', async () => {
+  const h = twoQueues({ '': ok(readingOf(entry412)), release: ok(readingOf(entry418)) })
+  h.locator.repository = async () => ok({ repository: repo, defaultBranch: '' })
+  await h.watch.refresh()
+  assert.deepEqual(branchesRead(h), [null, 'release'])
+  assert.deepEqual([queueOf(h), standingOf(h, 'acme/api#418')?.kind], [readingOf(entry412), 'queued'])
 })
 
 const listing = (readiness: [number, 'ready' | 'waiting'][]) => async () => ok(new Map(readiness))
 const readinessOf = (h: ReturnType<typeof harness>) => Object.fromEntries(Object.values(h.store.current().pullRequests).map(({ ref, readiness }) => [ref.number, readiness]))
 
 test('a pull request that is not queued is known to be ready or to wait, by its base branch, in one request for each', async () => {
-  const h = harness({ pullRequests: { 'chore/bump-deps': { ...openPullRequest(418, 'chore/bump-deps'), base: 'release' } } })
+  const h = harness({ pullRequests: { 'chore/bump-deps': intoRelease(418, 'chore/bump-deps') } })
   h.mergeQueue.unqueued = async (_, base) => ok(new Map(base === 'main' ? [[412, 'ready' as const]] : [[418, 'waiting' as const]]))
   await h.watch.refresh()
   assert.deepEqual(readinessOf(h), { 412: 'ready', 418: 'waiting' })
