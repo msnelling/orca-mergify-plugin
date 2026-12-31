@@ -35,7 +35,6 @@ type WirePullRequest = {
   title?: string
   updatedAt?: string
   baseRefName?: string
-  statusCheckRollup?: unknown
 }
 type WireCheckRun = { name: string; workflowName?: string | null; status: string; conclusion?: string | null; startedAt?: string | null }
 type WireCommitStatus = { context: string; state: string; startedAt?: string | null }
@@ -54,9 +53,7 @@ const isPullRequest = shape<WirePullRequest>({
   url: isString,
   title: optional(isString),
   updatedAt: optional(isString),
-  baseRefName: optional(isString),
-  // Judged by itself: checks that are not understood must not cost the pull request.
-  statusCheckRollup: (value): value is unknown => true
+  baseRefName: optional(isString)
 })
 
 const isCheckRun = shape<WireCheckRun>({
@@ -122,8 +119,10 @@ function tallyOf(rollup: unknown): ChecksTally | null {
 
 function toPullRequest(json: unknown): LocatedPullRequest | null {
   if (!isPullRequest(json)) return null
-  const { number, headRefName, url, title = '', updatedAt, statusCheckRollup, baseRefName = null } = json
-  return { number, state: stateOf(json), headBranch: headRefName, url, title, updatedAt: timeOf(updatedAt), checks: tallyOf(statusCheckRollup), base: baseRefName }
+  const { number, headRefName, url, title = '', updatedAt, baseRefName = null } = json
+  // Judged by itself: checks that are not understood must not cost the pull request.
+  const rollup = 'statusCheckRollup' in json ? json.statusCheckRollup : null
+  return { number, state: stateOf(json), headBranch: headRefName, url, title, updatedAt: timeOf(updatedAt), checks: tallyOf(rollup), base: baseRefName }
 }
 
 /** Runs at most `limit` tasks at once, the others in the order they came. */

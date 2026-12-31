@@ -137,10 +137,12 @@ async function boot(over: Boot = {}) {
   /** Waits until the worker has nothing left to do but wait for its timer. */
   async function settle(): Promise<void> {
     const activity = () => host.calls.length + fetch.calls.length + exec.calls.length + worker.posts.length + clock.scheduled.length
-    let seen = -1
-    for (let quiet = 0; quiet < 5; quiet = activity() === seen ? quiet + 1 : 0) {
-      seen = activity()
+    let seen = activity()
+    for (let quiet = 0; quiet < 5; ) {
       await new Promise((resolve) => setImmediate(resolve))
+      const now = activity()
+      quiet = now === seen ? quiet + 1 : 0
+      seen = now
     }
   }
   async function focus(id: string | null): Promise<void> {

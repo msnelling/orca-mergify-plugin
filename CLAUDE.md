@@ -24,20 +24,19 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 
 ## Commands
 
-- **Tooling:** Bun for everything, never npm, npx or Node. In a fresh checkout or worktree run
-  `bun install` and `orca plugin types .` (writes Orca's types to `.orca/`, which git ignores) before
-  anything else.
-- **Scripts:** `bun run` alone starts a tool under Node when its first line asks for it, so start
-  tools with `bun run --bun <tool>` in `package.json`.
-- **Type-check:** `bun run typecheck` (Orca's transpile never type-checks). `orca plugin validate .`
+- **Tooling:** Bun for everything, never npm, npx or Node. Use its built-in commands before adding
+  a package: `bun check` and `bun lint` stand in for `tsc`, Biome and ESLint.
+- **Fresh checkout or worktree:** first run `bun install` and `orca plugin types .`, which writes
+  Orca's types to `.orca/` (ignored by git).
+- **Type-check:** `bun check` (Orca's transpile never type-checks). `orca plugin validate .`
   checks the manifest the way Orca will load it.
 - **Tests:** `bun run test` runs every `*.test.ts(x)` under the folder; there is no narrower scope,
   so run them all for any change. It calls `orca plugin test`, not Bun's own runner, because only
-  Orca supplies `orca/testing`; Orca runs them on Node, the one exception to Bun. `orca plugin check .` renders nothing
-  here, as it covers panels made of Orca's components only: the panel's screens are pure functions
-  in `src/presentation/panel/view.ts`, tested on the markup they return.
-- **Lint:** `bun run lint` (Biome; warnings fail). Fix a finding in the code rather than suppressing
-  it.
+  Orca supplies `orca/testing`; Orca runs them on Node, the one exception to Bun.
+  `orca plugin check .` renders nothing here, as it covers panels made of Orca's components only: the
+  panel's screens are pure functions in `src/presentation/panel/view.ts`, tested on the markup they return.
+- **Lint:** `bun lint` (set up in `bunfig.toml`; warnings fail). Fix a finding in the code
+  rather than suppressing it.
 - **Vendored code:** `src/vendor` holds copies of released packages, as a panel cannot import from
   npm. Never edit them; replace them with a newer release.
 - **Pre-commit hook:** none.

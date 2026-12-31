@@ -71,8 +71,8 @@ Dependencies point inwards: `domain` imports nothing outside itself, and `applic
 ```sh
 bun install
 orca plugin types .        # writes the Orca typings the type-check needs to .orca/types/
-bun run typecheck
-bun run lint
+bun check
+bun lint
 bun run test
 orca plugin validate .
 orca plugin dev watch .    # loads this folder into Orca and prints its logs and reloads; Ctrl-C unloads it
