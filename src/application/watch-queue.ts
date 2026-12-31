@@ -1,9 +1,10 @@
 import { hasEnded } from '../domain/fix-dispatch.ts'
 import {
   awaitsDeparture,
-  type DepartureEvent,
+  type Departures,
   diffQueue,
   isMoving,
+  latestByNumber,
   nextStanding,
   phaseOf,
   type QueueEntry,
@@ -86,8 +87,6 @@ type Problems = Map<string, Problem>
 type RepositoryReading = { queue: QueueReading; entries: ReadonlyMap<number, QueueEntry>; unread: ReadonlySet<string> }
 /** By repository key, what this refresh could read, each with the time it was asked. */
 type Readings = Map<string, RepositoryReading & { repository: RepositoryRef; readAt: number }>
-/** By pull request number, the latest departure of each. */
-type Departures = Map<number, DepartureEvent>
 type Resolution = {
   pullRequests: Rows
   others: Rows
@@ -194,10 +193,6 @@ function standingOfOther(row: TrackedPullRequest, entry: QueueEntry | null, read
 
 function rowsIn(rows: Rows, repository: string): [string, TrackedPullRequest][] {
   return Object.entries(rows).filter(([, { ref }]) => repositoryKey(ref.repository) === repository)
-}
-
-function latestByNumber(events: DepartureEvent[]): Departures {
-  return new Map([...events].sort((a, b) => a.at - b.at).map((event) => [event.number, event]))
 }
 
 function noticeFor({ key: _, ...transition }: QueueTransition, { ref, branch }: TrackedPullRequest): Notice {
@@ -368,7 +363,7 @@ export function createQueueWatch(deps: {
       if (fresh === 'out-of-reach' && row.standing.kind === 'requested') return { ...row, standing: { kind: 'not-queued' }, readiness: null }
       if (fresh !== 'out-of-reach') state = fresh
     }
-    const standing = nextStanding(row.standing, { entry, departure, state, isUnqueued: readiness !== null, now })
+    const standing = nextStanding(row.standing, { entry, departure, state, unqueuedEvidence: readiness === null ? null : 'listing', now })
     return { ...row, state, standing, readiness: standing.kind === 'not-queued' ? readiness : null }
   }
 

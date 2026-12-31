@@ -238,16 +238,19 @@ test('the focused commands relay a host that does not answer', async () => {
   assert.equal(m.mergeQueue.calls.length, 0)
 })
 
-test('taking back a request that Mergify has cancelled itself, as it does on a push, ends it too', async () => {
-  const m = make(stored409Requested)
-  m.mergeQueue.dequeue = async () => refuse('not-queued')
-  // Neither an earlier stay of its own nor another pull request's departure is this request's.
-  const events = [leave409, { ...leave409, number: 412, at: m.clock.now() }]
-  m.mergeQueue.departuresSince = async (_, since) => ok(events.filter((event) => event.at >= since))
-  assert.deepEqual(await m.actions.dequeue('acme/api#409'), ok(undefined))
-  assert.deepEqual(m.store.current().pullRequests['acme/api#409']?.standing, { kind: 'not-queued' })
-  assert.deepEqual(m.refreshed, [repo])
-})
+for (const [age, elapsedMs] of [['within its first five minutes', 0], ['after them', 300_000]] as const) {
+  test(`taking back a request that Mergify has cancelled itself, as it does on a push, ends it too: ${age}`, async () => {
+    const m = make(stored409Requested)
+    m.clock.advance(elapsedMs)
+    m.mergeQueue.dequeue = async () => refuse('not-queued')
+    // Neither an earlier stay of its own nor another pull request's departure is this request's.
+    const events = [leave409, { ...leave409, number: 412, at: m.clock.now() }]
+    m.mergeQueue.departuresSince = async (_, since) => ok(events.filter((event) => event.at >= since))
+    assert.deepEqual(await m.actions.dequeue('acme/api#409'), ok(undefined))
+    assert.deepEqual(m.store.current().pullRequests['acme/api#409']?.standing, { kind: 'not-queued' })
+    assert.deepEqual(m.refreshed, [repo])
+  })
+}
 
 test('a request whose pull request has left the queue since, or may have, is kept for the refresh to resolve', async () => {
   const departed = make(stored409Requested)

@@ -1,4 +1,4 @@
-import { pullRequestKey, type PullRequestRef, type RepositoryRef } from '../domain/queue.ts'
+import { latestByNumber, nextStanding, pullRequestKey, type PullRequestRef, type RepositoryRef } from '../domain/queue.ts'
 import { type Clock, type Credentials, type MergeQueue, ok, type PullRequestLocator, type Result, refuse, type TrackedPullRequest, type TrackingStore, type Workspaces } from './ports.ts'
 import { pullRequestOf } from './workspace-pull-request.ts'
 
@@ -83,16 +83,19 @@ export function createQueueActions(deps: {
     })
   }
 
-  /** Mergify cancels a waiting request by itself, as on a push. One it no longer knows of, and that has not left the queue since, is as good as taken back. */
-  async function isCancelled({ repository, number }: PullRequestRef, requestedAt: number): Promise<boolean> {
-    const departures = await mergeQueue.departuresSince(repository, requestedAt)
-    return departures.ok && !departures.value.some((departure) => departure.number === number)
+  /** Whether a refusal to take the row's request back means that it is over: Mergify cancels a waiting one by itself, as on a push. Not when that cannot be told. */
+  async function isEndedByRefusal({ ref, state, standing }: TrackedPullRequest): Promise<boolean> {
+    if (standing.kind !== 'requested') return false
+    const departures = await mergeQueue.departuresSince(ref.repository, standing.at)
+    if (!departures.ok) return false
+    const departure = latestByNumber(departures.value).get(ref.number) ?? null
+    return nextStanding(standing, { entry: null, departure, state, unqueuedEvidence: 'refusal', now: clock.now() }).kind === 'not-queued'
   }
 
   function dequeue(key: string): Promise<Result<void>> {
-    return ask(key, async ({ ref, standing }) => {
-      const answer = await mergeQueue.dequeue(ref)
-      const isMoot = !answer.ok && answer.refusal.code === 'not-queued' && standing.kind === 'requested' && (await isCancelled(ref, standing.at))
+    return ask(key, async (row) => {
+      const answer = await mergeQueue.dequeue(row.ref)
+      const isMoot = !answer.ok && answer.refusal.code === 'not-queued' && (await isEndedByRefusal(row))
       const result = isMoot ? ok(undefined) : answer
       if (result.ok) await withdrawRequest(key)
       return result

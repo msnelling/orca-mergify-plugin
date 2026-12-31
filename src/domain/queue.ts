@@ -18,6 +18,8 @@ export type QueuePause = { reason: string | null }
 /** A pull request that the queue has merged. */
 export type QueueMerge = { number: number; title: string; url: string; author: string; at: number }
 export type DepartureEvent = { number: number; at: number; merged: boolean; checksFailed: boolean; reason: string; batchId: string | null; failedChecks: string[] }
+/** By pull request number, the latest departure of each. */
+export type Departures = Map<number, DepartureEvent>
 export type QueueStanding =
   | { kind: 'not-queued' }
   | { kind: 'requested'; at: number }
@@ -30,13 +32,14 @@ export type QueueStay = Exclude<QueueStanding, { kind: 'not-queued' | 'merged' }
 export type PullRequestPhase = QueueStay['kind'] | 'open' | 'draft'
 /** Whether a pull request nobody has queued meets the conditions of the queue. */
 export type QueueReadiness = 'ready' | 'waiting'
-/** `isUnqueued`: whether Mergify lists it as one nobody has asked to queue. */
-export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; isUnqueued: boolean; now: number }
+/** What says that Mergify holds no request for a pull request: its list of unqueued ones, which can lag behind, or its refusal to take the request back, which cannot. */
+export type UnqueuedEvidence = 'listing' | 'refusal'
+export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; unqueuedEvidence: UnqueuedEvidence | null; now: number }
 /** How a pull request stands with the queue. `readiness` is null when it is in the queue or asked for, and when Mergify does not say. */
 export type QueueRow = { state: PullRequestState; standing: QueueStanding; readiness: QueueReadiness | null }
 export type QueueTransition = { key: string; kind: 'merged' | 'cancelled' } | { key: string; kind: 'left'; reason: string | null }
 
-/** How long Mergify may take to act on a request; one that waits for the conditions of the queue can take any time. */
+/** How long Mergify's list of unqueued pull requests may take to catch up with a request. One that outlasts this waits for the conditions of the queue, which can take any time. */
 const QUEUE_REQUEST_GRACE_MS = 300_000
 
 export function repositoryKey(r: RepositoryRef): string {
@@ -72,7 +75,7 @@ function isRecent({ at }: { at: number }, now: number): boolean {
   return now - at < QUEUE_REQUEST_GRACE_MS
 }
 
-/** Whether news is to be expected soon. A request that has waited longer than Mergify takes waits for conditions, maybe for days. */
+/** Whether news is to be expected soon. A request that is no longer recent waits for conditions, maybe for days. */
 export function isMoving(standing: QueueStanding, now: number): boolean {
   return standing.kind === 'queued' || (standing.kind === 'requested' && isRecent(standing, now))
 }
@@ -81,8 +84,12 @@ export function hasStay(standing: QueueStanding): standing is QueueStay {
   return awaitsDeparture(standing) || standing.kind === 'left'
 }
 
+export function latestByNumber(events: readonly DepartureEvent[]): Departures {
+  return new Map([...events].sort((a, b) => a.at - b.at).map((event) => [event.number, event]))
+}
+
 export function nextStanding(previous: QueueStanding, seen: QueueObservation): QueueStanding {
-  const { entry, departure, state, isUnqueued, now } = seen
+  const { entry, departure, state, unqueuedEvidence, now } = seen
   if (entry) return { kind: 'queued', entry }
   // A departure from before the request belongs to an earlier stay in the queue.
   if (departure && !(previous.kind === 'requested' && departure.at < previous.at)) {
@@ -94,8 +101,8 @@ export function nextStanding(previous: QueueStanding, seen: QueueObservation): Q
     case 'left':
       return closed ? { kind: 'not-queued' } : previous
     case 'requested':
-      if (closed) return { kind: 'not-queued' }
-      return isUnqueued && !isRecent(previous, now) ? { kind: 'not-queued' } : previous
+      if (closed || unqueuedEvidence === 'refusal') return { kind: 'not-queued' }
+      return unqueuedEvidence === 'listing' && !isRecent(previous, now) ? { kind: 'not-queued' } : previous
     case 'queued':
       return closed ? { kind: 'not-queued' } : { kind: 'left', at: now, checksFailed: false, reason: null, batchId: null, failedChecks: [], seen: false }
     case 'merged':
