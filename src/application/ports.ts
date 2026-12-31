@@ -87,14 +87,16 @@ export interface TokenVerifier {
 export interface TokenImporter {
   importToken(): Promise<Result<string>>
 }
-export type PullRequestAuthors = 'me' | 'everyone'
+export type PullRequestAuthors = 'me' | 'others'
 export interface PullRequestLocator {
   /** Null when the path is not a GitHub repository. */
   repository(path: string): Promise<Result<LocatedRepository | null>>
   /** Answers from what was last heard, unless that is as old as `maxAgeMs`. */
   pullRequest(path: string, branch: string, options?: { maxAgeMs?: number }): Promise<Result<LocatedPullRequest | null>>
-  /** Those open in the repository at the path, as fresh as for `pullRequest`; of very many, only the first. Those of everyone leave out what Mergify opens to test a batch. */
-  openPullRequests(path: string, options: { from: PullRequestAuthors; maxAgeMs?: number }): Promise<Result<LocatedPullRequest[]>>
+  /** As fresh as for `pullRequest`, whatever has become of its branch. */
+  pullRequestByNumber(pullRequest: PullRequestRef, options?: { maxAgeMs?: number }): Promise<Result<LocatedPullRequest | null>>
+  /** As fresh as for `pullRequest`; of very many, only the newest. Those of others leave out what Mergify opens to test a batch. */
+  openPullRequests(repository: RepositoryRef, options: { from: PullRequestAuthors; maxAgeMs?: number }): Promise<Result<LocatedPullRequest[]>>
   forget(): void
 }
 export interface Workspaces {

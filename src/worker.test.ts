@@ -104,7 +104,7 @@ const commandLine: ExecScript = (file, args, { cwd }) => {
   if (file === 'orca') return answered({ ok: true, result: { tabs: [] } })
   if (file === 'mergify') return answered(`${TOKEN}\n`)
   if (args[0] === 'repo') return answered({ nameWithOwner: cwd === webProject.path ? 'acme/web' : 'acme/api', defaultBranchRef: { name: 'main' } })
-  if (args[1] === 'list') return answered(cwd === '/work/api' && args.at(-1) === '--search=-author:app/mergify' ? [pullRequestJson(430, 'renovate/linter')] : [])
+  if (args[1] === 'list') return answered(args.includes('acme/api') && args.at(-1) === '--search=-author:@me -author:app/mergify' ? [pullRequestJson(430, 'renovate/linter')] : [])
   const branch = args.at(-1) ?? ''
   const number = BRANCHES[branch]
   if (number === undefined) return { exitCode: 1, stdout: '', stderr: 'no pull requests found' }

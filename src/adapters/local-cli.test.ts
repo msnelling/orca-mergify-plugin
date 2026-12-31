@@ -165,21 +165,31 @@ test('a token that may not read checks still finds the pull request, and checks 
 
 const LIST_FIELDS = `${FIELDS},statusCheckRollup`
 
-test('the open pull requests of a repository are listed in one gh call, the user’s or everyone’s', async () => {
+const API_REPO = { owner: 'acme', name: 'api' }
+
+test('the open pull requests of a repository are listed in one gh call, by the name the repository has now', async () => {
   const x = cli(() => answered([PR_412, { ...PR_412, number: 418, headRefName: 'chore/bump-deps', isDraft: true }]))
-  const found = foundValue(await x.cli.openPullRequests('/work/api', { from: 'me' }))
+  const found = foundValue(await x.cli.openPullRequests(API_REPO, { from: 'me' }))
   assert.deepEqual(found.map(({ number, state, headBranch, checks }) => [number, state, headBranch, checks?.passed]), [[412, 'open', 'fix/cache-eviction', 0], [418, 'draft', 'chore/bump-deps', 0]])
-  await x.cli.openPullRequests('/work/api', { from: 'everyone' })
-  const list = ['pr', 'list', '--state', 'open', '--limit', '100', '--json', LIST_FIELDS]
-  assert.deepEqual(x.exec.calls.map(({ args, options }) => [args, options.cwd]), [
-    [[...list, '--search=author:@me'], '/work/api'],
+  await x.cli.openPullRequests(API_REPO, { from: 'others' })
+  const list = (limit: string) => ['pr', 'list', '-R', 'acme/api', '--state', 'open', '--limit', limit, '--json', LIST_FIELDS]
+  assert.deepEqual(x.exec.calls.map(({ args }) => args), [
+    [...list('100'), '--search=author:@me'],
     // Mergify opens a pull request of its own for each batch it tests.
-    [[...list, '--search=-author:app/mergify'], '/work/api']
+    [...list('50'), '--search=-author:@me -author:app/mergify']
   ])
 })
 
+test('a pull request is found by its number, whatever its branch, and is null when there is none', async () => {
+  const x = cli(() => answered(PR_412))
+  assert.equal(foundValue(await x.cli.pullRequestByNumber({ repository: API_REPO, number: 412 })).headBranch, 'fix/cache-eviction')
+  assert.deepEqual(x.exec.calls[0].args, ['pr', 'view', '-R', 'acme/api', '--json', LIST_FIELDS, '--', '412'])
+  const none = cli(() => failed(1, 'GraphQL: Could not resolve to a PullRequest with the number of 9. (repository.pullRequest)'))
+  assert.deepEqual(await none.cli.pullRequestByNumber({ repository: API_REPO, number: 9 }), ok(null))
+})
+
 test('with none open the list is empty; one that is not understood, or a failure, is refused', async () => {
-  const listed = (script: ExecScript) => cli(script).cli.openPullRequests('/w', { from: 'me' })
+  const listed = (script: ExecScript) => cli(script).cli.openPullRequests(API_REPO, { from: 'me' })
   assert.deepEqual(await listed(() => answered([])), ok([]))
   assert.deepEqual(await listed(() => answered([PR_412, { number: '418' }])), refusedBy('gh', 'unexpected-response'))
   assert.deepEqual(await listed(() => failed(1, 'HTTP 502')), refusedBy('gh', 'unknown'))
@@ -187,17 +197,17 @@ test('with none open the list is empty; one that is not understood, or a failure
 
 test('a token that may not read checks still lists the pull requests', async () => {
   const x = cli((_file, args) => (args.includes(LIST_FIELDS) ? failed(1, 'GraphQL: Resource not accessible by personal access token') : answered([{ ...PR_412, statusCheckRollup: undefined }])))
-  assert.deepEqual(foundValue(await x.cli.openPullRequests('/w', { from: 'me' })).map(({ number, checks }) => [number, checks]), [[412, null]])
+  assert.deepEqual(foundValue(await x.cli.openPullRequests(API_REPO, { from: 'me' })).map(({ number, checks }) => [number, checks]), [[412, null]])
 })
 
 test('a list is kept until it is as old as asked for, each on its own', async () => {
   const x = cli(() => answered([PR_412]))
-  await x.cli.openPullRequests('/w', { from: 'me' })
-  await x.cli.openPullRequests('/w', { from: 'everyone' })
+  await x.cli.openPullRequests(API_REPO, { from: 'me' })
+  await x.cli.openPullRequests(API_REPO, { from: 'others' })
   x.clock.advance(60_000)
-  await x.cli.openPullRequests('/w', { from: 'me' })
+  await x.cli.openPullRequests(API_REPO, { from: 'me' })
   assert.equal(x.exec.calls.length, 2)
-  await x.cli.openPullRequests('/w', { from: 'me', maxAgeMs: 60_000 })
+  await x.cli.openPullRequests(API_REPO, { from: 'me', maxAgeMs: 60_000 })
   assert.equal(x.exec.calls.length, 3)
 })
 

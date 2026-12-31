@@ -14,7 +14,7 @@ import {
   repositoryKey
 } from '../domain/queue.ts'
 import type { TestVerdict } from '../domain/test-health.ts'
-import type { FreshState, PullRequestDiscovery, Rows } from './discover-pull-requests.ts'
+import type { Discovery, FreshState, PullRequestDiscovery, Rows } from './discover-pull-requests.ts'
 import {
   type Clock,
   type Credentials,
@@ -83,8 +83,8 @@ export type QueueWatch = {
 
 /** By repository and code, the first refusal of each, so a failure shared by many lookups is reported once. */
 type Problems = Map<string, Problem>
-/** What the queues of a repository hold: the one on show, and by number the entries of all that were read. */
-type RepositoryReading = { queue: QueueReading; entries: ReadonlyMap<number, QueueEntry> }
+/** What the queues of a repository hold: the one on show, and by number the entries of all that were read. `unread` are the branches whose queue could not be. */
+type RepositoryReading = { queue: QueueReading; entries: ReadonlyMap<number, QueueEntry>; unread: ReadonlySet<string> }
 /** By repository key, what this refresh could read, each with the time it was asked. */
 type Readings = Map<string, RepositoryReading & { repository: RepositoryRef; readAt: number }>
 /** By pull request number, the latest departure of each. */
@@ -170,13 +170,18 @@ function basesOf(rows: readonly TrackedPullRequest[]): Set<string> {
   return new Set(rows.flatMap(({ base }) => (base === null ? [] : [base])))
 }
 
+/** `needed` are the branches that the rest of the reading cannot do without, the one whose queue is on show first; `extra` are those of the pull requests of others. */
+type Branches = { needed: readonly (string | null)[]; extra: readonly string[] }
+
 /**
  * The branches whose queues are to be read: the default one, whose queue is on show, or null when it is not known,
  * then those that pull requests still open are to merge into.
  */
-function branchesToRead(repository: string, located: ReadonlyMap<string, LocatedRepository>, rows: Rows): (string | null)[] {
+function branchesToRead(repository: string, located: ReadonlyMap<string, LocatedRepository>, rows: Rows, others: Rows): Branches {
   const open = Object.values(rows).filter(({ ref, state, standing }) => repositoryKey(ref.repository) === repository && phaseOf(state, standing) !== null)
-  return [...new Set([located.get(repository)?.defaultBranch || null, ...basesOf(open)])]
+  const needed = new Set([located.get(repository)?.defaultBranch || null, ...basesOf(open)])
+  const extra = basesOf(rowsIn(others, repository).map(([, row]) => row))
+  return { needed: [...needed], extra: [...extra].filter((branch) => !needed.has(branch)) }
 }
 
 /**
@@ -263,8 +268,8 @@ export function createQueueWatch(deps: {
   const { credentials, mergeQueue, testHealth, discovery, store, notifier, clock } = deps
   const listeners = new Set<(state: WatchState) => void>()
   let current = DISCONNECTED
-  /** The repositories of the last completed refresh, and the token it asked with: they outlast a state without them, for when that token is back. `others` is null when they were not to be shown. */
-  let watched: { token: string | null; repositories: Repositories; others: Rows | null } = { token: null, repositories: new Map(), others: null }
+  /** The repositories of the last completed refresh, and the token it asked with: they outlast a state without them, for when that token is back. `others` is as discovered, with how they were found to stand. */
+  let watched: { token: string | null; repositories: Repositories; others: Discovery['others'] } = { token: null, repositories: new Map(), others: null }
   /** As of the last refresh, since the schedule is asked for synchronously. Until one has read them, the shortest delay. */
   let intervals: PollIntervals = { activeMs: MIN_SCHEDULE_DELAY_MS, idleMs: MIN_SCHEDULE_DELAY_MS }
   /** Null from the start of a run until it fails. */
@@ -293,20 +298,30 @@ export function createQueueWatch(deps: {
     return new Map([...checkedOut, ...awaited].map((repository) => [repositoryKey(repository), repository]))
   }
 
-  /** The queue of the first branch is the one on show. All or nothing: a pull request missing from a partial answer would pass for one that left. */
-  async function readRepository(repository: RepositoryRef, branches: readonly (string | null)[]): Promise<Result<RepositoryReading>> {
+  /**
+   * All or nothing for the branches that are needed: a pull request missing from a partial answer would pass for one that
+   * left. Nothing hangs on the extra ones, so the first that is refused is where it stops asking.
+   */
+  async function readRepository(repository: RepositoryRef, { needed, extra }: Branches): Promise<Result<RepositoryReading>> {
     const queues: QueueReading[] = []
-    for (const branch of branches) {
+    for (const branch of needed) {
       const answer = await mergeQueue.read(repository, branch)
       if (!answer.ok) return answer
       queues.push(answer.value)
     }
+    const unread = new Set(extra)
+    for (const branch of extra) {
+      const answer = await mergeQueue.read(repository, branch)
+      if (!answer.ok) break
+      queues.push(answer.value)
+      unread.delete(branch)
+    }
     const places = queues.flatMap((queue) => queue.places)
-    return ok({ queue: queues[0], entries: new Map(places.map(({ entry }) => [entry.number, entry])) })
+    return ok({ queue: queues[0], entries: new Map(places.map(({ entry }) => [entry.number, entry])), unread })
   }
 
   /** Reads the repositories that are due. One left unread keeps its last refusal on show. */
-  async function readQueues(covered: Map<string, RepositoryRef>, branchesOf: (repository: string) => readonly (string | null)[], previous: Repositories, named: ReadonlySet<string>, problems: Problems): Promise<{ readings: Readings; asked: Map<string, Refusal | null> }> {
+  async function readQueues(covered: Map<string, RepositoryRef>, branchesOf: (repository: string) => Branches, previous: Repositories, named: ReadonlySet<string>, problems: Problems): Promise<{ readings: Readings; asked: Map<string, Refusal | null> }> {
     const readings: Readings = new Map()
     const asked = new Map<string, Refusal | null>()
     for (const [key, repository] of covered) {
@@ -388,9 +403,9 @@ export function createQueueWatch(deps: {
 
   async function resolveStandings(rows: Rows, others: Rows, readings: Readings, freshState: (row: TrackedPullRequest) => Promise<FreshState>, lastSeenAt: TrackingState['lastSeenAt'], problems: Problems): Promise<Resolution> {
     const resolution: Resolution = { pullRequests: { ...rows }, others: { ...others }, departuresReadTo: {}, notices: new Map(), departureRefusals: new Map() }
-    for (const [key, { repository, entries, readAt }] of readings) {
+    for (const [key, { repository, entries, unread, readAt }] of readings) {
       const own = rowsIn(rows, key)
-      const unfollowed = rowsIn(others, key)
+      const unfollowed = rowsIn(others, key).filter(([, { base }]) => base === null || !unread.has(base))
       let departures: Departures | null = new Map()
       if (own.some(([, row]) => awaitsDeparture(row.standing) && !entries.has(row.ref.number))) {
         const result = await mergeQueue.departuresSince(repository, lastSeenAt[key] ?? readAt - FIRST_DEPARTURES_WINDOW_MS)
@@ -445,15 +460,16 @@ export function createQueueWatch(deps: {
     const loaded = await store.load()
     const held = watched.token === token ? watched : { repositories: new Map() as Repositories, others: null }
     const problems: Problems = new Map()
-    const discovered = await discovery.discover({ tracked: loaded.pullRequests, others: held.others ?? {} }, { full, report: (refusal) => record(refusal, problems) })
+    const discovered = await discovery.discover({ tracked: loaded.pullRequests, others: held.others?.rows ?? {} }, { full, report: (refusal) => record(refusal, problems) })
     if (!discovered.ok) return discovered
     const { rows, others, repositories: located, listedWorkspaces, freshState } = discovered.value
     const covered = coveredRepositories(located, rows)
-    // Whether each could be read, and how often it could not, is found out anew by a full refresh. How the pull requests of
-    // others stand is not known until the queues are read with them in mind.
-    const previous: Repositories = full || (others && !held.others) ? new Map() : held.repositories
-    const { readings, asked } = await readQueues(covered, (key) => branchesToRead(key, located, { ...rows, ...others }), previous, named, problems)
-    const resolution = await resolveStandings(rows, others ?? {}, readings, freshState, loaded.lastSeenAt, problems)
+    // Whether each could be read, and how often it could not, is found out anew by a full refresh.
+    const previous: Repositories = full ? new Map() : held.repositories
+    // How the pull requests of others stand is not known until the queues are read with them in mind.
+    const wanted = others && others.repository !== held.others?.repository ? new Set([...named, others.repository]) : named
+    const { readings, asked } = await readQueues(covered, (key) => branchesToRead(key, located, rows, others?.rows ?? {}), previous, wanted, problems)
+    const resolution = await resolveStandings(rows, others?.rows ?? {}, readings, freshState, loaded.lastSeenAt, problems)
     // Another account's results. A reset that follows this check is queued behind the update below.
     const stored = await credentials.token()
     if (!stored.ok) return stored
@@ -478,7 +494,7 @@ export function createQueueWatch(deps: {
     }
     // One that the user has queued meanwhile is followed from now on.
     const unfollowed = Object.fromEntries(Object.entries(resolution.others).filter(([key]) => !(key in tracking.pullRequests)))
-    watched = { token, repositories, others: others && unfollowed }
+    watched = { token, repositories, others: others && { ...others, rows: unfollowed } }
     publish({ connected: true, repositories: [...repositories.values()], tracking, others: unfollowed, problems: [...problems.values()] })
     // Only after saving, so no later refresh can report the same departure again.
     for (const notice of notices) await notifier.notify(notice)

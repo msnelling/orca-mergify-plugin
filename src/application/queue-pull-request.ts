@@ -75,7 +75,7 @@ export function createQueueActions(deps: {
   }
 
   async function queue(key: string): Promise<Result<void>> {
-    // Before the row is loaded, so that the row is never from an earlier account than the token.
+    // Before the row is loaded, so that a tracked one is never from an earlier account than the token. What GitHub lists of others is of no account.
     const token = await credentials.token()
     return ask(key, async (row) => {
       const allowed = await isNoDraft(row)
