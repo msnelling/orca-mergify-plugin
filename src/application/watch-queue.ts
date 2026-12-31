@@ -3,12 +3,9 @@ import {
   awaitsDeparture,
   type DepartureEvent,
   diffQueue,
-  hasStay,
   isMoving,
   nextStanding,
   phaseOf,
-  type PullRequestState,
-  pullRequestKey,
   type QueueEntry,
   type QueueReadiness,
   type QueueStanding,
@@ -17,20 +14,17 @@ import {
   repositoryKey
 } from '../domain/queue.ts'
 import type { TestVerdict } from '../domain/test-health.ts'
-import { lookupPath } from './current-repository.ts'
+import type { FreshState, PullRequestDiscovery, Rows } from './discover-pull-requests.ts'
 import {
   type Clock,
   type Credentials,
   EMPTY_TRACKING,
-  type LocalProject,
-  type LocalWorkspace,
   type LocatedRepository,
   type MergeQueue,
   type Notice,
   type Notifier,
   ok,
   type PollIntervals,
-  type PullRequestLocator,
   type QueueReading,
   type Refusal,
   refuse,
@@ -38,11 +32,9 @@ import {
   type TestHealth,
   type TrackedPullRequest,
   type TrackingState,
-  type TrackingStore,
-  type Workspaces
+  type TrackingStore
 } from './ports.ts'
 import { isEmptyState } from './test-backlog.ts'
-import { pullRequestOf } from './workspace-pull-request.ts'
 
 export type RepositoryStatus = 'ok' | 'no-queue' | 'inaccessible' | 'failing'
 /** A repository, when it was last read and how that went (`refusal` is why it failed), and when to read it again. */
@@ -86,21 +78,14 @@ export type QueueWatch = {
   subscribe(listener: (state: WatchState) => void): () => void
 }
 
-type Rows = TrackingState['pullRequests']
 /** By repository and code, the first refusal of each, so a failure shared by many lookups is reported once. */
 type Problems = Map<string, Problem>
-/** Null is a path that is not a GitHub repository; undefined, one whose lookup was refused. */
-type RepositoriesByPath = Map<string, LocatedRepository | null | undefined>
-/** By workspace id, the checked-out branch whose pull request could not be looked up. */
-type UnansweredBranches = Map<string, string>
 /** What the queues of a repository hold: the one on show, and by number the entries of all that were read. */
 type RepositoryReading = { queue: QueueReading; entries: ReadonlyMap<number, QueueEntry> }
 /** By repository key, what this refresh could read, each with the time it was asked. */
 type Readings = Map<string, RepositoryReading & { repository: RepositoryRef; readAt: number }>
 /** By pull request number, the latest departure of each. */
 type Departures = Map<number, DepartureEvent>
-/** What is answered when a pull request can no longer be asked about: no checkout of its repository is left. */
-type FreshState = PullRequestState | 'out-of-reach' | null
 type Resolution = {
   pullRequests: Rows
   /** By repository key, how far its departures have now been read. */
@@ -126,8 +111,6 @@ type Failure = { runs: number; at: number; refusal: Refusal }
 const FIRST_DEPARTURES_WINDOW_MS = 86_400_000
 const MAX_POLL_DELAY_MS = 1_800_000
 const MIN_SCHEDULE_DELAY_MS = 1_000
-/** Each answer costs a run of `gh`, so what is on show may lag GitHub by this much. */
-const SHOWN_FACTS_MAX_AGE_MS = 60_000
 
 const DISCONNECTED: WatchState = { connected: false, repositories: [], tracking: EMPTY_TRACKING, problems: [] }
 
@@ -141,12 +124,6 @@ function tokenRefusalIn(problems: Problems): Result<never> | null {
   const codes = new Set([...problems.values()].map(({ code }) => code))
   const code = (['credential-rejected', 'secrets-unavailable'] as const).find((candidate) => codes.has(candidate))
   return code ? refuse(code) : null
-}
-
-/** Whether the path is known to hold the repository with this key. */
-function isCheckoutOf(located: RepositoriesByPath, path: string, key: string): boolean {
-  const own = located.get(path)
-  return own != null && repositoryKey(own.repository) === key
 }
 
 /** A repository without a queue, or out of the token's reach, stays so until a full refresh asks again. */
@@ -193,10 +170,9 @@ function basesOf(rows: readonly TrackedPullRequest[]): Set<string> {
  * The branches whose queues are to be read: the default one, whose queue is on show, or null when it is not known,
  * then those that pull requests still open are to merge into.
  */
-function branchesToRead(repository: string, located: RepositoriesByPath, rows: Rows): (string | null)[] {
-  const own = [...located.values()].find((candidate) => candidate && repositoryKey(candidate.repository) === repository)
+function branchesToRead(repository: string, located: ReadonlyMap<string, LocatedRepository>, rows: Rows): (string | null)[] {
   const open = Object.values(rows).filter(({ ref, state, standing }) => repositoryKey(ref.repository) === repository && phaseOf(state, standing) !== null)
-  return [...new Set([own?.defaultBranch || null, ...basesOf(open)])]
+  return [...new Set([located.get(repository)?.defaultBranch || null, ...basesOf(open)])]
 }
 
 function latestByNumber(events: DepartureEvent[]): Departures {
@@ -260,17 +236,14 @@ export function createQueueWatch(deps: {
   credentials: Credentials
   mergeQueue: MergeQueue
   testHealth: TestHealth
-  locator: PullRequestLocator
-  workspaces: Workspaces
+  discovery: PullRequestDiscovery
   store: TrackingStore
   notifier: Notifier
   clock: Clock
-  /** The repository on show, if one is. */
-  focused: () => RepositoryRef | null
   intervals: () => Promise<PollIntervals>
   credentialRejected: () => Promise<void>
 }): QueueWatch {
-  const { credentials, mergeQueue, testHealth, locator, workspaces, store, notifier, clock } = deps
+  const { credentials, mergeQueue, testHealth, discovery, store, notifier, clock } = deps
   const listeners = new Set<(state: WatchState) => void>()
   let current = DISCONNECTED
   /** The repositories of the last completed refresh, and the token it asked with: they outlast a state without them, for when that token is back. */
@@ -296,79 +269,9 @@ export function createQueueWatch(deps: {
     publish(rejection ? { ...DISCONNECTED, problems: [rejection] } : DISCONNECTED)
   }
 
-  /** Asked once per path that `lookupPath` answers, so once per project. */
-  async function locateRepositories(projects: LocalProject[], local: LocalWorkspace[], problems: Problems): Promise<RepositoriesByPath> {
-    /** By path, the path whose lookup answers for it. */
-    const askedAt = new Map(projects.map(({ path }) => [path, path]))
-    for (const workspace of local) {
-      if (!askedAt.has(workspace.path)) askedAt.set(workspace.path, lookupPath(workspace, projects))
-    }
-    const asked = await Promise.all([...new Set(askedAt.values())].map(async (path) => ({ path, lookup: await locator.repository(path) })))
-    const answers: RepositoriesByPath = new Map()
-    for (const { path, lookup } of asked) {
-      if (!lookup.ok) record(lookup.refusal, problems)
-      answers.set(path, lookup.ok ? lookup.value : undefined)
-    }
-    return new Map([...askedAt].map(([path, source]) => [path, answers.get(source)]))
-  }
-
-  /**
-   * How old an answer about the workspace's pull request may be. Checks move on by themselves, so those of the open
-   * pull requests on show are kept up to date; anything else is asked about again by a full refresh only.
-   */
-  function maxAgeOf(workspace: Pick<LocalWorkspace, 'id' | 'branch'>, repository: RepositoryRef, tracked: Rows): number | undefined {
-    const shown = deps.focused()
-    if (!shown || repositoryKey(shown) !== repositoryKey(repository)) return undefined
-    const row = pullRequestOf(workspace, Object.values(tracked))
-    return row?.state === 'open' || row?.state === 'draft' ? SHOWN_FACTS_MAX_AGE_MS : undefined
-  }
-
-  /** A row already tracked keeps what has been learnt about its stay in the queue. */
-  async function locatePullRequests(local: LocalWorkspace[], located: RepositoriesByPath, tracked: Rows, problems: Problems): Promise<{ found: Rows; unanswered: UnansweredBranches }> {
-    const found: Rows = {}
-    const unanswered: UnansweredBranches = new Map()
-    const answerable = local.flatMap(({ id, projectId, path, branch }) => {
-      const own = located.get(path)
-      if (branch === null || own === null) return []
-      if (own === undefined) {
-        unanswered.set(id, branch)
-        return []
-      }
-      return [{ id, projectId, path, branch, own }]
-    })
-    const asked = await Promise.all(answerable.map(async (workspace) => ({ ...workspace, lookup: await locator.pullRequest(workspace.path, workspace.branch, { maxAgeMs: maxAgeOf(workspace, workspace.own.repository, tracked) }) })))
-    // In list order, whichever answered first: of two workspaces on one pull request, the last has its row.
-    for (const { id, projectId, branch, own, lookup } of asked) {
-      if (!lookup.ok) {
-        unanswered.set(id, branch)
-        record(lookup.refusal, problems)
-        continue
-      }
-      const pullRequest = lookup.value
-      if (pullRequest === null) continue
-      const { number, headBranch: _, ...told } = pullRequest
-      const ref = { repository: own.repository, number }
-      const key = pullRequestKey(ref)
-      const { standing, readiness, failedTests }: Pick<TrackedPullRequest, 'standing' | 'readiness' | 'failedTests'> = tracked[key] ?? { standing: { kind: 'not-queued' }, readiness: null, failedTests: [] }
-      found[key] = { ref, workspaceId: id, projectId, branch, ...told, standing, readiness, failedTests }
-    }
-    return { found, unanswered }
-  }
-
-  /**
-   * The rows that outlast a refresh which may not find them again: a stay in the queue is followed to
-   * its end, and a departure stays on show, whatever became of the workspace; any other row lasts only
-   * while the lookup for its branch could not answer.
-   */
-  function carriedOver(rows: Rows, unanswered: UnansweredBranches): Rows {
-    return Object.fromEntries(
-      Object.entries(rows).filter(([, { standing, workspaceId, branch }]) => hasStay(standing) || unanswered.get(workspaceId) === branch)
-    )
-  }
-
   /** The repositories checked out here, and those of rows still to leave the queue, whose fate only their queue can tell. */
-  function coveredRepositories(located: RepositoriesByPath, rows: Rows): Map<string, RepositoryRef> {
-    const checkedOut = [...located.values()].flatMap((own) => (own ? [own.repository] : []))
+  function coveredRepositories(located: ReadonlyMap<string, LocatedRepository>, rows: Rows): Map<string, RepositoryRef> {
+    const checkedOut = [...located.values()].map(({ repository }) => repository)
     const awaited = Object.values(rows).flatMap(({ ref, standing }) => (awaitsDeparture(standing) ? [ref.repository] : []))
     return new Map([...checkedOut, ...awaited].map((repository) => [repositoryKey(repository), repository]))
   }
@@ -406,24 +309,6 @@ export function createQueueWatch(deps: {
       readings.set(key, { ...result.value, repository, readAt })
     }
     return { readings, asked }
-  }
-
-  /**
-   * What GitHub says of a pull request now, asked from its own workspace or else from any checkout of
-   * its repository. Its last known state when the answer is about another
-   * pull request; null when a lookup was refused, so that a later refresh can ask again.
-   */
-  async function freshState({ ref, workspaceId, branch, state }: TrackedPullRequest, local: LocalWorkspace[], located: RepositoriesByPath, problems: Problems): Promise<FreshState> {
-    const own = local.filter(({ id }) => id === workspaceId).map(({ path }) => path)
-    const checkout = [...own, ...located.keys()].find((path) => isCheckoutOf(located, path, repositoryKey(ref.repository)))
-    // A path whose repository is unknown might have been the one to ask.
-    if (checkout === undefined) return [...located.values()].includes(undefined) ? null : 'out-of-reach'
-    const lookup = await locator.pullRequest(checkout, branch, { maxAgeMs: 0 })
-    if (!lookup.ok) {
-      record(lookup.refusal, problems)
-      return null
-    }
-    return lookup.value?.number === ref.number ? lookup.value.state : state
   }
 
   /**
@@ -484,7 +369,7 @@ export function createQueueWatch(deps: {
     return verdicts.ok ? verdicts.value : known
   }
 
-  async function resolveStandings(rows: Rows, readings: Readings, local: LocalWorkspace[], located: RepositoriesByPath, lastSeenAt: TrackingState['lastSeenAt'], problems: Problems): Promise<Resolution> {
+  async function resolveStandings(rows: Rows, readings: Readings, freshState: (row: TrackedPullRequest) => Promise<FreshState>, lastSeenAt: TrackingState['lastSeenAt'], problems: Problems): Promise<Resolution> {
     const resolution: Resolution = { pullRequests: { ...rows }, departuresReadTo: {}, notices: new Map(), departureRefusals: new Map() }
     for (const [key, { repository, entries, readAt }] of readings) {
       const own = Object.entries(rows).filter(([, row]) => repositoryKey(row.ref.repository) === key)
@@ -504,7 +389,7 @@ export function createQueueWatch(deps: {
       const readinessOf = await readUnqueued(repository, own.flatMap(([, row]) => (entries.has(row.ref.number) ? [] : [row])))
       const resolved: Rows = {}
       for (const [rowKey, row] of own) {
-        resolved[rowKey] = await resolveRow(row, entries.get(row.ref.number) ?? null, departures, readinessOf(row), () => freshState(row, local, located, problems))
+        resolved[rowKey] = await resolveRow(row, entries.get(row.ref.number) ?? null, departures, readinessOf(row), () => freshState(row))
       }
       const transitions = new Map(diffQueue(standingsOf(Object.fromEntries(own)), standingsOf(resolved)).map((transition) => [transition.key, transition]))
       for (const [rowKey, row] of Object.entries(resolved)) {
@@ -539,24 +424,16 @@ export function createQueueWatch(deps: {
    */
   async function run(token: string, { full, repositories: named }: Demand): Promise<Result<void>> {
     const loaded = await store.load()
-    if (full) locator.forget()
-    const listed = await workspaces.local()
-    if (!listed.ok) return listed
-    const listedProjects = await workspaces.projects()
-    if (!listedProjects.ok) return listedProjects
-    const local = listed.value
-    const projects = listedProjects.value
     const problems: Problems = new Map()
-    const located = await locateRepositories(projects, local, problems)
-    const { found, unanswered } = await locatePullRequests(local, located, loaded.pullRequests, problems)
-    const rows = { ...carriedOver(loaded.pullRequests, unanswered), ...found }
+    const discovered = await discovery.discover(loaded.pullRequests, { full, report: (refusal) => record(refusal, problems) })
+    if (!discovered.ok) return discovered
+    const { rows, repositories: located, listedWorkspaces, freshState } = discovered.value
     const covered = coveredRepositories(located, rows)
     const held: Repositories = watched.token === token ? watched.repositories : new Map()
     // Whether each could be read, and how often it could not, is found out anew by a full refresh.
     const previous: Repositories = full ? new Map() : held
     const { readings, asked } = await readQueues(covered, (key) => branchesToRead(key, located, rows), previous, named, problems)
-    const resolution = await resolveStandings(rows, readings, local, located, loaded.lastSeenAt, problems)
-    const listedWorkspaces = new Set(local.map(({ id }) => id))
+    const resolution = await resolveStandings(rows, readings, freshState, loaded.lastSeenAt, problems)
     // Another account's results. A reset that follows this check is queued behind the update below.
     const stored = await credentials.token()
     if (!stored.ok) return stored

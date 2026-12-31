@@ -15,6 +15,7 @@ import { createTrackingStore } from './adapters/orca/tracking-store.ts'
 import { createWorkspaces } from './adapters/orca/workspaces.ts'
 import { createConnection } from './application/connection.ts'
 import { createCurrentRepository } from './application/current-repository.ts'
+import { createPullRequestDiscovery } from './application/discover-pull-requests.ts'
 import { createFixDispatcher } from './application/dispatch-fix.ts'
 import { type Clock, type Notifier, ok, type Result, refuse } from './application/ports.ts'
 import { createPullRequestOpener } from './application/open-pull-request.ts'
@@ -62,12 +63,10 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     credentials,
     mergeQueue: mergify,
     testHealth: mergify,
-    locator: cli,
-    workspaces,
+    discovery: createPullRequestDiscovery({ locator: cli, workspaces, focused: () => current.held()?.repository ?? null }),
     store,
     notifier: announcer,
     clock,
-    focused: () => current.held()?.repository ?? null,
     intervals: async () => {
       const { activePollSeconds, idlePollSeconds } = await settings.read()
       return { activeMs: activePollSeconds * 1000, idleMs: idlePollSeconds * 1000 }

@@ -1,6 +1,7 @@
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
 import type { DepartureEvent, PullRequestState, QueueEntry, QueueMerge, QueueStanding, RepositoryRef } from '../domain/queue.ts'
 import type { TestVerdict } from '../domain/test-health.ts'
+import { createPullRequestDiscovery } from './discover-pull-requests.ts'
 import { fakeClock, fakeCredentials, fakeLocator, fakeMergeQueue, fakeNotifier, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
 import { EMPTY_TRACKING, type LocalProject, type LocalWorkspace, type LocatedPullRequest, ok, type PollIntervals, type QueueReading, type RefusalCode, type Result, refuse, type TrackedPullRequest, type TrackingState } from './ports.ts'
 import { createQueueWatch } from './watch-queue.ts'
@@ -140,12 +141,10 @@ export function harness(over: Overrides = {}) {
     credentials,
     mergeQueue,
     testHealth,
-    locator,
-    workspaces,
+    discovery: createPullRequestDiscovery({ locator, workspaces, focused: () => over.focused ?? null }),
     store,
     notifier,
     clock,
-    focused: () => over.focused ?? null,
     intervals: over.intervals ?? (async () => ({ activeMs: 30_000, idleMs: 300_000 })),
     credentialRejected: over.credentialRejected ?? (async () => {})
   })
