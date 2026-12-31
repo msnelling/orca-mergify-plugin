@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 
-import { BRIEF_LIMIT, canDispatch, composeBrief, type FixDispatch, type FixTarget, fixTargetKey, fixWorkspaceName, hasEnded, testSlug } from './fix-dispatch.ts'
+import { canDispatch, type FixDispatch, type FixTarget, fixTargetKey, fixWorkspaceName, hasEnded, testSlug } from './fix-dispatch.ts'
 
 const repo = { owner: 'acme', name: 'api' }
 const t = { kind: 'test', repository: repo, testName: 'test_login_timeout', testId: 't-1' } as const
@@ -54,64 +54,3 @@ test('slugs are lower-case, hyphenated, at most 40 characters, never empty', () 
   assert.equal(fixWorkspaceName(t), 'fix-flaky-test-login-timeout')
   assert.equal(fixWorkspaceName(c), 'fix-flaky-build-lint')
 })
-
-test('the brief for a test names it, relays the verdict and samples, and sets the rules', () => {
-  const brief = composeBrief({
-    target: t,
-    defaultBranch: 'main',
-    verdict: { health: 'flaky', impact: 'high' },
-    failures: [{ exceptionType: 'TimeoutError', message: 'login took 31s', count: 14 }]
-  })
-  for (const part of [
-    'test_login_timeout',
-    'acme/api',
-    'flaky',
-    'high impact',
-    'TimeoutError',
-    'login took 31s',
-    '14',
-    'root cause',
-    'retries',
-    'skip',
-    'sleep',
-    'repeated runs',
-    'pull request',
-    'main',
-    'mergify'
-  ])
-    assert.ok(brief.includes(part), part)
-})
-
-test('the brief for a check names the pull request and the check', () => {
-  const brief = composeBrief({ target: c, defaultBranch: 'main', verdict: null, failures: [] })
-  assert.ok(brief.includes('#409') && brief.includes('build / lint'))
-  assert.ok(!brief.includes('Mergify classes it as'))
-})
-
-test('failure samples are listed most frequent first', () => {
-  const brief = composeBrief({
-    target: t,
-    defaultBranch: 'main',
-    verdict: null,
-    failures: [
-      { exceptionType: 'RareError', message: 'once', count: 1 },
-      { exceptionType: 'CommonError', message: 'often', count: 9 }
-    ]
-  })
-  assert.ok(brief.includes('CommonError') && brief.indexOf('CommonError') < brief.indexOf('RareError'))
-})
-
-test('the brief never exceeds the limit, however long the name or the samples', () => {
-  const failures = Array.from({ length: 50 }, (_, i) => ({ exceptionType: `E${i}`, message: 'm'.repeat(2000), count: i }))
-  const brief = composeBrief({
-    target: { ...t, testName: 'n'.repeat(3000) },
-    defaultBranch: 'main',
-    verdict: { health: 'broken', impact: null },
-    failures
-  })
-  assert.ok(brief.length <= BRIEF_LIMIT)
-  assert.ok(brief.includes('root cause') && brief.includes('pull request')) // the rules survive truncation
-  assert.ok(brief.includes('E49') && !brief.includes('E0 ')) // the rarest samples are the ones dropped
-})
-
-test('composeBrief takes no credential', () => assert.equal(composeBrief.length, 1))

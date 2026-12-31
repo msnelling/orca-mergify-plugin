@@ -125,7 +125,6 @@ export function fakeTestHealth() {
     backlog: async () => ok({ tests: [], truncated: false }),
     verdicts: async () => ok([]),
     failedTests: async () => ok([]),
-    failures: async () => ok([]),
     quarantine: async () => ok(undefined)
   })
 }

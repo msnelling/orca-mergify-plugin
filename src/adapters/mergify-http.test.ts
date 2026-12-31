@@ -385,7 +385,6 @@ test('owner and repository names are path-encoded', async () => {
 const SEARCH = '/ci/acme/repositories/api/search/tests'
 const TEST_STATES = '/ci/acme/repositories/api/test-states'
 const BATCH = '/ci/acme/repositories/api/test-selection/batches/b-1/failure-first'
-const FAILURES = '/ci/acme/repositories/api/tests/t-1/failures'
 
 const testRow = (test_id: string, over: Record<string, unknown> = {}) => ({
   test_id,
@@ -537,26 +536,21 @@ test('failed tests of a batch are flattened, de-duplicated and capped at 50', as
   assert.deepEqual(r.ok && r.value.slice(0, 3), ['test_login_timeout', 'test_a', 't0'])
 })
 
-test('failure samples map type, message and count', async () => {
-  const c = client([['GET', FAILURES, { status: 200, body: { failures: [{ id: 'f-1', exception_type: 'TimeoutError', exception_message: 'login took 31s', failure_count: 14 }] } }]])
-  assert.deepEqual(await c.api.failures(repo, 't-1'), ok([{ exceptionType: 'TimeoutError', message: 'login took 31s', count: 14 }]))
-})
-
 test('batch and test ids are path-encoded', async () => {
   const c = client([['GET', '/ci/', { status: 200, body: { failed_jobs: [], failures: [] } }]])
   await c.api.failedTests(repo, 'b/1')
-  await c.api.failures(repo, 't?1')
+  await c.api.facts(repo, 't?1')
   assert.deepEqual(c.fetch.calls.map((x) => x.url), [
     `${API}/ci/acme/repositories/api/test-selection/batches/b%2F1/failure-first`,
+    `${API}/ci/acme/repositories/api/tests/t%3F1`,
+    `${API}/ci/acme/repositories/api/tests/t%3F1/health-transitions?window=90d`,
     `${API}/ci/acme/repositories/api/tests/t%3F1/failures`
   ])
 })
 
-test('a failed-tests or failure-samples body that is not the expected shape is unexpected-response', async () => {
+test('a failed-tests body that is not the expected shape is unexpected-response', async () => {
   for (const body of [{}, { failed_jobs: [{ failing_tests: [7] }] }])
     assert.deepEqual(await client([['GET', BATCH, { status: 200, body }]]).api.failedTests(repo, 'b-1'), refuse('unexpected-response'))
-  for (const body of [{}, { failures: [{ exception_type: 'TimeoutError' }] }])
-    assert.deepEqual(await client([['GET', FAILURES, { status: 200, body }]]).api.failures(repo, 't-1'), refuse('unexpected-response'))
 })
 
 test('quarantine always sets auto-unquarantine and sends the reason', async () => {
@@ -592,7 +586,7 @@ test('a 404 with no error_code means Test Engine is not set up, on every Test En
   for (const answer of [
     await c.api.verdicts(repo, ['test_login_timeout']),
     await c.api.failedTests(repo, 'b-1'),
-    await c.api.failures(repo, 't-1'),
+    await c.api.facts(repo, 't-1'),
     await c.api.quarantine(repo, 'test_login_timeout', 'r')
   ])
     assert.deepEqual(answer, refuse('test-engine-not-set-up', 'Not found'))

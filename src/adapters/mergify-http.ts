@@ -12,7 +12,7 @@ import {
   type TokenVerifier
 } from '../application/ports.ts'
 import { type BatchStage, type DepartureEvent, type PullRequestRef, type QueueBatch, type QueueMerge, type QueuePlace, type RepositoryRef, pullRequestUrl } from '../domain/queue.ts'
-import { type FailureSample, type Health, type Impact, mergeVerdicts, type TestVerdict } from '../domain/test-health.ts'
+import { type Health, type Impact, mergeVerdicts, type TestVerdict } from '../domain/test-health.ts'
 import type { HealthChange, TestFacts, TestFailure, TestProfile } from '../domain/test-facts.ts'
 import type { Quarantine, TestReading } from '../domain/tracked-test.ts'
 import { arrayOf, type Guard, isBoolean, isHealth, isImpact, isNumber, isObject, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
@@ -142,8 +142,6 @@ type WireProfile = {
 type WireTransitions = { transitions: { at: string; health_status: Health; exception_type: string | null; pull_request: { number: number; title: string } | null }[] }
 type WireTestFailures = { failures: { exception_type: string; exception_message: string; failure_count: number; last_failure_at: string }[] }
 type WireFailureFirst = { failed_jobs: { failing_tests: string[] }[] }
-type WireFailure = { exception_type: string; exception_message: string; failure_count: number }
-type WireFailures = { failures: WireFailure[] }
 
 const isTimestamp = (value: unknown): value is string => isString(value) && !Number.isNaN(Date.parse(value))
 const isAuthor = shape<WireAuthor>({ login: isString })
@@ -271,10 +269,6 @@ const isFailureFirst = shape<WireFailureFirst>({
   failed_jobs: arrayOf(shape<WireFailureFirst['failed_jobs'][number]>({ failing_tests: arrayOf(isString) }))
 })
 
-const isFailures = shape<WireFailures>({
-  failures: arrayOf(shape<WireFailure>({ exception_type: isString, exception_message: isString, failure_count: isNumber }))
-})
-
 const toVerdicts = (pages: readonly WireSearch[]): TestVerdict[] =>
   mergeVerdicts(
     pages.flatMap(({ tests }) =>
@@ -343,13 +337,6 @@ const toTestFailures = ({ failures }: WireTestFailures): TestFailure[] =>
 
 const toFailedTests = ({ failed_jobs }: WireFailureFirst) =>
   [...new Set(failed_jobs.flatMap((job) => job.failing_tests))].slice(0, FAILED_TEST_LIMIT)
-
-const toFailureSamples = ({ failures }: WireFailures): FailureSample[] =>
-  failures.map((failure) => ({
-    exceptionType: failure.exception_type,
-    message: failure.exception_message,
-    count: failure.failure_count
-  }))
 
 const timeOf = (eta: string | null | undefined) => (eta ? Date.parse(eta) : null)
 
@@ -743,13 +730,6 @@ export function createMergifyClient(deps: {
         `${testEnginePath(repository)}/test-selection/batches/${encodeURIComponent(batchId)}/failure-first`,
         isFailureFirst,
         toFailedTests,
-        TEST_ENGINE
-      ),
-    failures: (repository, testId) =>
-      get(
-        `${testEnginePath(repository)}/tests/${encodeURIComponent(testId)}/failures`,
-        isFailures,
-        toFailureSamples,
         TEST_ENGINE
       ),
     quarantine

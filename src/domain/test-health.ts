@@ -1,7 +1,6 @@
 export type Health = 'healthy' | 'flaky' | 'broken' | 'dormant'
 export type Impact = 'low' | 'medium' | 'high'
 export type TestVerdict = { testId: string; name: string; health: Health; impact: Impact | null; quarantined: boolean }
-export type FailureSample = { exceptionType: string; message: string; count: number }
 export type TestAvailability = 'available' | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked'
 export type RowContext = 'failed-pull-request' | 'backlog'
 

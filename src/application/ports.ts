@@ -1,7 +1,7 @@
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
 import type { ChecksTally, DepartureEvent, PullRequestRef, PullRequestState, QueueMerge, QueuePause, FormingBatch, QueueBatch, QueuePlace, QueueReadiness, QueueStanding, RepositoryRef } from '../domain/queue.ts'
 import type { TestFacts } from '../domain/test-facts.ts'
-import type { FailureSample, Health, TestVerdict } from '../domain/test-health.ts'
+import type { Health, TestVerdict } from '../domain/test-health.ts'
 import type { Quarantine, TestReading } from '../domain/tracked-test.ts'
 
 export type RefusalCode =
@@ -85,7 +85,6 @@ export interface TestHealth {
   /** One verdict per test id. */
   verdicts(repository: RepositoryRef, testNames: readonly string[]): Promise<Result<TestVerdict[]>>
   failedTests(repository: RepositoryRef, batchId: string): Promise<Result<string[]>>
-  failures(repository: RepositoryRef, testId: string): Promise<Result<FailureSample[]>>
   quarantine(repository: RepositoryRef, testName: string, reason: string): Promise<Result<void>>
 }
 /** The shape of a personal Mergify user token. */

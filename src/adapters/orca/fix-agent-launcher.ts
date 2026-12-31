@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { type FixAgentLauncher, type LaunchedFix, ok, type Result, refuse } from '../../application/ports.ts'
-import { BRIEF_LIMIT } from '../../domain/fix-dispatch.ts'
+import { BRIEF_LIMIT } from '../../domain/fix-brief.ts'
 
 /** How Orca names the workspace it kept when its agent failed to start. */
 const KEPT_WORKSPACE = /workspace was created: (\S+)/

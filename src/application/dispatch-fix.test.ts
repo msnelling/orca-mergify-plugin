@@ -1,16 +1,26 @@
 import { assert, test } from 'orca/testing'
 
 import type { FixTarget } from '../domain/fix-dispatch.ts'
+import type { TestFacts } from '../domain/test-facts.ts'
+import type { TestReading } from '../domain/tracked-test.ts'
 import { createFixDispatcher } from './dispatch-fix.ts'
 import { fakeLauncher, fakeLocator, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
 import { EMPTY_TRACKING, type FixAgentLauncher, type LaunchedFix, type LocalProject, ok, type Result, refuse, type TestHealth, type TrackingState } from './ports.ts'
-import { dispatchLogin, flakyLogin, project, ref409, repo } from './watch-harness.ts'
+import { dispatchLogin, project, ref409, repo } from './watch-harness.ts'
 
 const pApiAgain: LocalProject = { id: 'p-api-2', path: '/work/api-2' }
 const pOther: LocalProject = { id: 'p-web', path: '/work/web' }
 const testLogin = dispatchLogin.target
 const checkLint: FixTarget = { kind: 'check', pullRequest: ref409, checkName: 'build / lint' }
 const launched: LaunchedFix = { workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true }
+
+const at = Date.parse('2026-12-31T02:25:46Z')
+const loginReading: TestReading = { testId: 't-login', name: 'test_login_timeout', health: 'flaky', impact: 'high', since: at, place: { pipeline: 'CI', job: 'unit' }, state: null }
+const loginFacts: TestFacts = {
+  profile: { failureRate: 0.082, successRate: 0.918, lastFailureAt: at, lastSuccessAt: at, file: null, functionName: null, framework: null, frameworkVersion: null, language: null },
+  changes: [{ at, health: 'flaky', exceptionType: null, pullRequest: { number: 405, title: 'Change 405' } }],
+  failures: [{ exceptionType: 'TimeoutError', message: 'login took 31s', count: 14, lastAt: at }]
+}
 
 type Answer<M extends keyof TestHealth> = Awaited<ReturnType<TestHealth[M]>>
 type Request = Parameters<FixAgentLauncher['launch']>[0]
@@ -25,16 +35,14 @@ type Overrides = {
   launch?: Result<LaunchedFix>
   /** Holds the launch until `release` is called. */
   slowLaunch?: boolean
-  failures?: Answer<'failures'>
-  verdicts?: Answer<'verdicts'>
+  tests?: Answer<'tests'>
+  facts?: Answer<'facts'>
 }
 
 function make(over: Overrides = {}) {
   const testHealth = fakeTestHealth()
-  const failures = over.failures ?? ok([{ exceptionType: 'TimeoutError', message: 'login took 31s', count: 14 }])
-  const verdicts = over.verdicts ?? ok([flakyLogin])
-  testHealth.failures = async () => failures
-  testHealth.verdicts = async () => verdicts
+  testHealth.tests = async () => over.tests ?? ok({ readings: [loginReading], truncated: false })
+  testHealth.facts = async () => over.facts ?? ok(loginFacts)
 
   const launcher = fakeLauncher()
   let release = () => {}
@@ -78,7 +86,7 @@ test('a backlog test is fixed in the first local project of its repository, from
   const r = await m.fix.dispatch(testLogin, null)
   const sent = m.sent()
   assert.deepEqual({ ...sent, brief: undefined }, { projectId: 'p-api', name: 'fix-flaky-test-login-timeout', baseBranch: 'main', agent: 'claude', brief: undefined })
-  for (const part of ['test_login_timeout', 'flaky', 'high impact', 'TimeoutError']) assert.ok(sent.brief.includes(part), part)
+  for (const part of ['test_login_timeout', 'Now: flaky, high impact', 'TimeoutError', 'CI, unit', '8.2%', '#405']) assert.ok(sent.brief.includes(part), part)
   const record = { key: 'test:acme/api:test_login_timeout', target: testLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true, workspaceSeen: false }
   assert.deepEqual(r, ok(record))
   assert.deepEqual(m.store.current().dispatches, [record])
@@ -161,9 +169,23 @@ test('when no project is found and a lookup was refused, that refusal is the rea
   assert.deepEqual(await m.fix.dispatch(testLogin, null), refuse('cli-missing'))
 })
 
-test('missing failure samples or verdicts do not stop the dispatch', async () => {
-  const m = make({ failures: refuse('unavailable'), verdicts: refuse('unavailable') })
-  assert.equal((await m.fix.dispatch(testLogin, null)).ok, true)
+test('what Mergify will not tell does not stop the dispatch', async () => {
+  const silent = make({ tests: refuse('unavailable'), facts: refuse('unavailable') })
+  assert.equal((await silent.fix.dispatch(testLogin, null)).ok, true)
+  assert.ok(silent.sent().brief.startsWith('Fix the test `test_login_timeout`'))
+  const factless = make({ facts: refuse('unavailable') })
+  await factless.fix.dispatch(testLogin, null)
+  assert.ok(factless.sent().brief.includes('Now: flaky, high impact'))
+  const unlisted = make({ tests: ok({ readings: [], truncated: false }) })
+  await unlisted.fix.dispatch(testLogin, null)
+  assert.ok(unlisted.sent().brief.includes('TimeoutError'))
+})
+
+test('a target that does not say which test it is gets the facts of the one with its name', async () => {
+  const m = make()
+  await m.fix.dispatch({ ...testLogin, testId: null } as FixTarget, null)
+  assert.deepEqual(m.testHealth.calls.map(({ method, args }) => [method, args]), [['tests', [repo, { name: 'test_login_timeout' }]], ['facts', [repo, 't-login']]])
+  assert.ok(m.sent().brief.includes('TimeoutError'))
 })
 
 test('clear removes the record by key and refreshes', async () => {

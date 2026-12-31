@@ -28,7 +28,11 @@ const WORKSPACES = [
   WEB_WORKSPACE
 ]
 
-const FLAKY_LOGIN = { test_id: 't-1', test_name: 'test_login_timeout', state: null, health_status: 'flaky', failed_executions_impact: 'high' }
+const FLAKY_LOGIN = { test_id: 't-1', test_name: 'test_login_timeout', state: null, health_status: 'flaky', failed_executions_impact: 'high', pipeline_name: 'CI', job_name: 'unit', health_status_started_at: '2023-11-14T20:00:00Z' }
+const FACTS_LOGIN = {
+  failure_ratio: 0.082, success_ratio: 0.918, last_failure_at: '2023-11-14T22:00:00Z', last_success_at: null, test_filepath: null,
+  test_function_name: null, test_framework: null, test_framework_version: null, test_programming_language: null
+}
 
 type Boot = {
   secrets?: Record<string, string>
@@ -92,7 +96,9 @@ function routes({ queued = [412], merged = [], statusAnswers = 200, userAnswers 
     ['GET', JOURNAL, { status: journalAnswers, body: { commits: [journalCommit] } }],
     ['POST', '/repos/acme/api/merge-queue/pull/', { status: 202 }],
     ['GET', '/ci/acme/repositories/api/search/tests', { status: 200, body: { tests: [FLAKY_LOGIN] } }],
-    ['GET', '/ci/acme/repositories/api/tests/t-1/failures', { status: 200, body: { failures: [] } }]
+    ['GET', '/ci/acme/repositories/api/tests/t-1/failures', { status: 200, body: { failures: [{ exception_type: 'TimeoutError', exception_message: 'login took 31s', failure_count: 14, last_failure_at: '2023-11-14T22:00:00Z' }] } }],
+    ['GET', '/ci/acme/repositories/api/tests/t-1/health-transitions', { status: 200, body: { transitions: [] } }],
+    ['GET', '/ci/acme/repositories/api/tests/t-1', { status: 200, body: FACTS_LOGIN }]
   ]
 }
 
@@ -636,7 +642,7 @@ test('fix dispatch creates one workspace with the settings agent and a brief, an
   assert.deepEqual(answer, { ok: true })
   const created = b.host.callsOf('workspace.create') as { agent: string; baseBranch: string; prompt: string }[]
   assert.deepEqual([created.length, created[0].agent, created[0].baseBranch], [1, 'codex', 'main'])
-  assert.ok(created[0].prompt.includes('test_login_timeout'))
+  for (const part of ['test_login_timeout', '8.2%', 'TimeoutError']) assert.ok(created[0].prompt.includes(part), part)
   const dispatched = () => (b.host.data().storage.tracking as TrackingState).dispatches.map(({ key }) => key)
   assert.deepEqual(dispatched(), ['test:acme/api:test_login_timeout'])
   assert.deepEqual(await b.worker.request('fix.clear', { key: 'test:acme/api:test_login_timeout' }), { ok: true })
