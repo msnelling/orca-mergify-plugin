@@ -14,12 +14,11 @@ import {
   repositoryKey
 } from '../domain/queue.ts'
 import type { TestVerdict } from '../domain/test-health.ts'
-import type { Discovery, FreshState, PullRequestDiscovery, Rows } from './discover-pull-requests.ts'
+import { type Discovery, type FreshState, type LocalRepositories, type PullRequestDiscovery, type Rows, rowsWhere } from './discover-pull-requests.ts'
 import {
   type Clock,
   type Credentials,
   EMPTY_TRACKING,
-  type LocatedRepository,
   type MergeQueue,
   type Notice,
   type Notifier,
@@ -170,25 +169,25 @@ function basesOf(rows: readonly TrackedPullRequest[]): Set<string> {
   return new Set(rows.flatMap(({ base }) => (base === null ? [] : [base])))
 }
 
-/** `needed` are the branches that the rest of the reading cannot do without, the one whose queue is on show first; `extra` are those of the pull requests of others. */
-type Branches = { needed: readonly (string | null)[]; extra: readonly string[] }
+/** `needed` are the branches that the rest of the reading cannot do without, the one whose queue is on show first; `forOthers` are those only the pull requests of others are to merge into. */
+type Branches = { needed: readonly (string | null)[]; forOthers: readonly string[] }
 
 /**
  * The branches whose queues are to be read: the default one, whose queue is on show, or null when it is not known,
  * then those that pull requests still open are to merge into.
  */
-function branchesToRead(repository: string, located: ReadonlyMap<string, LocatedRepository>, rows: Rows, others: Rows): Branches {
-  const open = Object.values(rows).filter(({ ref, state, standing }) => repositoryKey(ref.repository) === repository && phaseOf(state, standing) !== null)
+function branchesToRead(repository: string, located: LocalRepositories, rows: Rows, others: Rows): Branches {
+  const open = rowsIn(rows, repository).flatMap(([, row]) => (phaseOf(row.state, row.standing) === null ? [] : [row]))
   const needed = new Set([located.get(repository)?.defaultBranch || null, ...basesOf(open)])
-  const extra = basesOf(rowsIn(others, repository).map(([, row]) => row))
-  return { needed: [...needed], extra: [...extra].filter((branch) => !needed.has(branch)) }
+  const forOthers = basesOf(rowsIn(others, repository).map(([, row]) => row))
+  return { needed: [...needed], forOthers: [...forOthers].filter((branch) => !needed.has(branch)) }
 }
 
 /**
  * How a pull request that is not followed stands: in the queue or not. One that the user had queued and that has merged
  * stays so for as long as GitHub still lists it as open.
  */
-function standingUnfollowed(row: TrackedPullRequest, entry: QueueEntry | null, readiness: QueueReadiness | null): TrackedPullRequest {
+function standingOfOther(row: TrackedPullRequest, entry: QueueEntry | null, readiness: QueueReadiness | null): TrackedPullRequest {
   if (entry) return { ...row, standing: { kind: 'queued', entry }, readiness: null }
   return row.standing.kind === 'merged' ? row : { ...row, standing: { kind: 'not-queued' }, readiness }
 }
@@ -292,7 +291,7 @@ export function createQueueWatch(deps: {
   }
 
   /** The repositories checked out here, and those of rows still to leave the queue, whose fate only their queue can tell. */
-  function coveredRepositories(located: ReadonlyMap<string, LocatedRepository>, rows: Rows): Map<string, RepositoryRef> {
+  function coveredRepositories(located: LocalRepositories, rows: Rows): Map<string, RepositoryRef> {
     const checkedOut = [...located.values()].map(({ repository }) => repository)
     const awaited = Object.values(rows).flatMap(({ ref, standing }) => (awaitsDeparture(standing) ? [ref.repository] : []))
     return new Map([...checkedOut, ...awaited].map((repository) => [repositoryKey(repository), repository]))
@@ -300,17 +299,17 @@ export function createQueueWatch(deps: {
 
   /**
    * All or nothing for the branches that are needed: a pull request missing from a partial answer would pass for one that
-   * left. Nothing hangs on the extra ones, so the first that is refused is where it stops asking.
+   * left. Nothing hangs on those for others, so the first that is refused is where it stops asking.
    */
-  async function readRepository(repository: RepositoryRef, { needed, extra }: Branches): Promise<Result<RepositoryReading>> {
+  async function readRepository(repository: RepositoryRef, { needed, forOthers }: Branches): Promise<Result<RepositoryReading>> {
     const queues: QueueReading[] = []
     for (const branch of needed) {
       const answer = await mergeQueue.read(repository, branch)
       if (!answer.ok) return answer
       queues.push(answer.value)
     }
-    const unread = new Set(extra)
-    for (const branch of extra) {
+    const unread = new Set(forOthers)
+    for (const branch of forOthers) {
       const answer = await mergeQueue.read(repository, branch)
       if (!answer.ok) break
       queues.push(answer.value)
@@ -404,10 +403,10 @@ export function createQueueWatch(deps: {
   async function resolveStandings(rows: Rows, others: Rows, readings: Readings, freshState: (row: TrackedPullRequest) => Promise<FreshState>, lastSeenAt: TrackingState['lastSeenAt'], problems: Problems): Promise<Resolution> {
     const resolution: Resolution = { pullRequests: { ...rows }, others: { ...others }, departuresReadTo: {}, notices: new Map(), departureRefusals: new Map() }
     for (const [key, { repository, entries, unread, readAt }] of readings) {
-      const own = rowsIn(rows, key)
-      const unfollowed = rowsIn(others, key).filter(([, { base }]) => base === null || !unread.has(base))
+      const followed = rowsIn(rows, key)
+      const judged = rowsIn(others, key).filter(([, { base }]) => base === null || !unread.has(base))
       let departures: Departures | null = new Map()
-      if (own.some(([, row]) => awaitsDeparture(row.standing) && !entries.has(row.ref.number))) {
+      if (followed.some(([, row]) => awaitsDeparture(row.standing) && !entries.has(row.ref.number))) {
         const result = await mergeQueue.departuresSince(repository, lastSeenAt[key] ?? readAt - FIRST_DEPARTURES_WINDOW_MS)
         if (result.ok) {
           departures = latestByNumber(result.value)
@@ -419,13 +418,13 @@ export function createQueueWatch(deps: {
           record(result.refusal, problems, repository)
         }
       }
-      const readinessOf = await readUnqueued(repository, [...own, ...unfollowed].flatMap(([, row]) => (entries.has(row.ref.number) ? [] : [row])))
-      for (const [rowKey, row] of unfollowed) resolution.others[rowKey] = standingUnfollowed(row, entries.get(row.ref.number) ?? null, readinessOf(row))
+      const readinessOf = await readUnqueued(repository, [...followed, ...judged].flatMap(([, row]) => (entries.has(row.ref.number) ? [] : [row])))
+      for (const [rowKey, row] of judged) resolution.others[rowKey] = standingOfOther(row, entries.get(row.ref.number) ?? null, readinessOf(row))
       const resolved: Rows = {}
-      for (const [rowKey, row] of own) {
+      for (const [rowKey, row] of followed) {
         resolved[rowKey] = await resolveRow(row, entries.get(row.ref.number) ?? null, departures, readinessOf(row), () => freshState(row))
       }
-      const transitions = new Map(diffQueue(standingsOf(Object.fromEntries(own)), standingsOf(resolved)).map((transition) => [transition.key, transition]))
+      const transitions = new Map(diffQueue(standingsOf(Object.fromEntries(followed)), standingsOf(resolved)).map((transition) => [transition.key, transition]))
       for (const [rowKey, row] of Object.entries(resolved)) {
         const transition = transitions.get(rowKey)
         resolution.pullRequests[rowKey] = { ...row, failedTests: await failedTestsOf(row, transition?.kind === 'left', problems) }
@@ -493,9 +492,9 @@ export function createQueueWatch(deps: {
       repositories.set(key, scheduled(latest, busy.has(key) ? intervals.activeMs : intervals.idleMs))
     }
     // One that the user has queued meanwhile is followed from now on.
-    const unfollowed = Object.fromEntries(Object.entries(resolution.others).filter(([key]) => !(key in tracking.pullRequests)))
-    watched = { token, repositories, others: others && { ...others, rows: unfollowed } }
-    publish({ connected: true, repositories: [...repositories.values()], tracking, others: unfollowed, problems: [...problems.values()] })
+    const othersLeft = rowsWhere(resolution.others, (_, key) => !(key in tracking.pullRequests))
+    watched = { token, repositories, others: others && { ...others, rows: othersLeft } }
+    publish({ connected: true, repositories: [...repositories.values()], tracking, others: othersLeft, problems: [...problems.values()] })
     // Only after saving, so no later refresh can report the same departure again.
     for (const notice of notices) await notifier.notify(notice)
     return ok(undefined)

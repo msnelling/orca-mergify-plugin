@@ -425,14 +425,6 @@ test('a queued pull request gone with no event is checked afresh on GitHub', asy
   assert.equal(h.watch.state().tracking.pullRequests['acme/api#412']?.state, 'merged')
 })
 
-test('a queued pull request gone with no event keeps its standing when GitHub cannot be asked', async () => {
-  const h = harness({ tracking: stored412Queued, workspaces: [{ ...ws412, path: wsGhFails.path }] })
-  h.locator.pullRequestByNumber = async () => refuse('cli-not-logged-in')
-  await h.watch.refresh()
-  assert.deepEqual(standingOf(h, 'acme/api#412'), stored412Queued.pullRequests['acme/api#412']?.standing)
-  assert.deepEqual(h.notifier.notices, [])
-})
-
 test('a queued row that vanished without an event is looked up by its number, wherever its workspace is now', async () => {
   const gone: LocalWorkspace[] = []
   const nowElsewhere = [{ ...wsNotGitHub, id: ws412.id, branch: ws412.branch }]

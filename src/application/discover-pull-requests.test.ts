@@ -3,7 +3,7 @@ import type { RepositoryRef } from '../domain/queue.ts'
 import { createPullRequestDiscovery, type Discovery, type Rows } from './discover-pull-requests.ts'
 import { fakeLocator, fakeWorkspaces } from './fakes.ts'
 import { type LocalWorkspace, type LocatedPullRequest, ok, type Refusal, type Result, refuse } from './ports.ts'
-import { entry412, openPullRequest, project, repo, stored412, stored412Left, webProject, webRepo, ws412 } from './watch-harness.ts'
+import { entry412, focusOn, openPullRequest, project, repo, stored412, stored412Left, webProject, webRepo, ws412 } from './watch-harness.ts'
 
 const patch423 = openPullRequest(423, 'octo-dev-patch-1')
 
@@ -17,10 +17,11 @@ function make({ workspaces: local = [], mine = ok([patch423]), theirs, focused }
   const workspaces = fakeWorkspaces()
   workspaces.projects = async () => ok([project, webProject])
   workspaces.local = async () => ok(local)
+  workspaces.focused = async () => ok(focused ? focusOn(focused) : null)
   locator.repository = async (path) => ok({ repository: path === webProject.path ? webRepo : repo, defaultBranch: 'main' })
   locator.pullRequest = async (_, branch) => ok(branch === ws412.branch ? openPullRequest(412, branch) : null)
   locator.openPullRequests = async ({ name }, { from }) => (name === webRepo.name ? ok([]) : from === 'me' ? mine : (theirs ?? ok([])))
-  const discovery = createPullRequestDiscovery({ locator, workspaces, focused: () => focused ?? null, includesOthers: async () => theirs !== undefined })
+  const discovery = createPullRequestDiscovery({ locator, workspaces, includesOthers: async () => theirs !== undefined })
   const refusals: Refusal[] = []
   async function discover(tracked: Rows = {}, others: Rows = {}): Promise<Discovery> {
     const found = await discovery.discover({ tracked, others }, { full: false, report: (refusal) => refusals.push(refusal) })

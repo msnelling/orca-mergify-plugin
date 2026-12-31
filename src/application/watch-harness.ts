@@ -27,6 +27,12 @@ export const wsNotGitHub: LocalWorkspace = { ...workspace(1, '/work/notes', 'mai
 /** `gh` is not logged in for its pull request lookup. */
 export const wsGhFails = workspace(409, '/work/api-login', 'fix/login-timeout')
 
+/** A workspace of the repository, at the path of its project, whose branch has no pull request. */
+export function focusOn({ name }: RepositoryRef): LocalWorkspace {
+  const { id, path } = name === webRepo.name ? webProject : project
+  return { id: `identity:ws-${name}`, projectId: id, path, branch: 'main' }
+}
+
 export function openPullRequest(number: number, branch: string): LocatedPullRequest {
   return { number, state: 'open', headBranch: branch, url: `https://github.com/acme/api/pull/${number}`, title: `Change ${number}`, updatedAt: 1_699_999_000_000, checks: { passed: 3, failed: 0, running: 1 }, base: 'main' }
 }
@@ -124,6 +130,7 @@ export function harness(over: Overrides = {}) {
   }
   const holds409 = over.tracking?.pullRequests['acme/api#409'] !== undefined
   workspaces.local = async () => (over.localRefusal ? refuse(over.localRefusal) : ok(over.workspaces ?? (holds409 ? [ws412, ws418, ws409] : [ws412, ws418])))
+  workspaces.focused = async () => ok(over.focused ? focusOn(over.focused) : null)
   workspaces.projects = async () => (over.projectsRefusal ? refuse(over.projectsRefusal) : ok(over.projects ?? [project]))
   locator.repository = async (path) => {
     if (over.locatorRefusal) return refuse(over.locatorRefusal)
@@ -150,7 +157,7 @@ export function harness(over: Overrides = {}) {
     credentials,
     mergeQueue,
     testHealth,
-    discovery: createPullRequestDiscovery({ locator, workspaces, focused: () => over.focused ?? null, includesOthers: async () => over.others !== undefined }),
+    discovery: createPullRequestDiscovery({ locator, workspaces, includesOthers: async () => over.others !== undefined }),
     store,
     notifier,
     clock,

@@ -673,6 +673,15 @@ test('with the setting for it the pull requests of others are shown, and one tha
   await b.worker.deactivate()
 })
 
+test('the pull requests of others are there from the first refresh after connecting', async () => {
+  const b = await boot({ secrets: {}, settings: { showPullRequestsFrom: 'everyone' } })
+  await b.settle()
+  await b.worker.request('connection.saveToken', { token: TOKEN })
+  await b.settle()
+  assert.deepEqual(lastShown(b).others.map(({ number }) => number), [430])
+  await b.worker.deactivate()
+})
+
 test('each fix opens its pull request as the setting says when it is dispatched', async () => {
   const b = await boot({ storage: { tracking: stored409LeftWithFlakyLogin } })
   await b.settle()
