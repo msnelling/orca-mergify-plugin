@@ -32,7 +32,9 @@ export type PullRequestPhase = QueueStay['kind'] | 'open' | 'draft'
 export type QueueReadiness = 'ready' | 'waiting'
 /** `isUnqueued`: whether Mergify lists it as one nobody has asked to queue. */
 export type QueueObservation = { entry: QueueEntry | null; departure: DepartureEvent | null; state: PullRequestState; isUnqueued: boolean; now: number }
-export type QueueTransition = { key: string; kind: 'merged' } | { key: string; kind: 'left'; reason: string | null }
+/** How a pull request stands with the queue; `readiness` is null unless Mergify lists it as one nobody has asked to queue. */
+export type QueueRow = { state: PullRequestState; standing: QueueStanding; readiness: QueueReadiness | null }
+export type QueueTransition = { key: string; kind: 'merged' | 'cancelled' } | { key: string; kind: 'left'; reason: string | null }
 
 /** How long Mergify may take to act on a request; one that waits for the conditions of the queue can take any time. */
 const QUEUE_REQUEST_GRACE_MS = 300_000
@@ -102,9 +104,15 @@ export function nextStanding(previous: QueueStanding, seen: QueueObservation): Q
   }
 }
 
-export function diffQueue(previous: Record<string, QueueStanding>, next: Record<string, QueueStanding>): QueueTransition[] {
-  return Object.entries(next).flatMap(([key, standing]): QueueTransition[] => {
-    const before = previous[key]
+/** Whether Mergify knows it as an open pull request that nobody has asked to queue. */
+function isOpenUnqueued({ state, standing, readiness }: QueueRow): boolean {
+  return standing.kind === 'not-queued' && readiness !== null && phaseOf(state, standing) !== null
+}
+
+export function diffQueue(previous: Record<string, QueueRow>, next: Record<string, QueueRow>): QueueTransition[] {
+  return Object.entries(next).flatMap(([key, row]): QueueTransition[] => {
+    const { standing } = row
+    const before = previous[key]?.standing
     // Only a pull request that had a stay in the queue can be reported as merged out of it.
     if (standing.kind === 'merged') {
       return before && hasStay(before) ? [{ key, kind: 'merged' }] : []
@@ -112,6 +120,7 @@ export function diffQueue(previous: Record<string, QueueStanding>, next: Record<
     if (standing.kind === 'left' && !(before?.kind === 'left' && before.at === standing.at)) {
       return [{ key, kind: 'left', reason: standing.reason }]
     }
+    if (before?.kind === 'requested' && isOpenUnqueued(row)) return [{ key, kind: 'cancelled' }]
     return []
   })
 }

@@ -238,6 +238,21 @@ test('the focused commands relay a host that does not answer', async () => {
   assert.equal(m.mergeQueue.calls.length, 0)
 })
 
+test('taking back a request that Mergify has cancelled itself, as it does on a push, ends it too', async () => {
+  const m = make(stored409Requested)
+  m.mergeQueue.dequeue = async () => refuse('not-queued')
+  assert.deepEqual(await m.actions.dequeue('acme/api#409'), ok(undefined))
+  assert.deepEqual(m.store.current().pullRequests['acme/api#409']?.standing, { kind: 'not-queued' })
+  assert.deepEqual(m.refreshed, [repo])
+})
+
+test('a pull request that has left the queue meanwhile is refused, and followed to its end', async () => {
+  const m = make(stored409Queued)
+  m.mergeQueue.dequeue = async () => refuse('not-queued')
+  assert.deepEqual(await m.actions.dequeue('acme/api#409'), refuse('not-queued'))
+  assert.equal(m.store.current().pullRequests['acme/api#409']?.standing.kind, 'queued')
+})
+
 test('a request that is taken back ends at once; a pull request in the queue is followed out of it', async () => {
   const m = make(stored409Requested)
   assert.deepEqual(await m.actions.dequeue('acme/api#409'), ok(undefined))

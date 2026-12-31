@@ -493,6 +493,7 @@ test('notices', () => {
   const left = (reason: string | null): Notice => ({ kind: 'left', pullRequest: ref409, branch: 'fix/login-timeout', reason })
   assert.deepEqual(presentNotice(left('The check `ci / test` failed')), { title: '#409 left the merge queue', body: 'The check ci / test failed' })
   assert.deepEqual(presentNotice(left(null)), { title: '#409 left the merge queue' })
+  assert.deepEqual(presentNotice({ kind: 'cancelled', pullRequest: ref418, branch: 'chore/bump-deps' }), { title: 'Queue request for #418 was cancelled', body: 'Queue it again if it should still merge.' })
   assert.deepEqual(presentNotice({ kind: 'command', command: 'queue', result: ok(ref418) }), { title: 'Queue requested for #418' })
   assert.deepEqual(presentNotice({ kind: 'command', command: 'dequeue', result: ok(ref418) }), { title: 'Dequeued #418' })
   assert.deepEqual(presentNotice({ kind: 'command', command: 'queue', result: refuse('no-workspace') }), { title: 'Could not queue', body: 'No workspace is focused.' })

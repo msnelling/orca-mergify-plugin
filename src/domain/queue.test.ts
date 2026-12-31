@@ -8,6 +8,7 @@ import {
   parseRepositoryKey,
   pullRequestKey,
   type QueueObservation,
+  type QueueRow,
   type QueueStanding,
   type QueueTransition,
   repositoryKey
@@ -65,9 +66,22 @@ const diffs: [string, Record<string, QueueStanding>, Record<string, QueueStandin
   ['entering the queue is silent', { [k]: { kind: 'not-queued' } }, { [k]: { kind: 'queued', entry } }, []],
   ['a pull request that vanished is silent', { [k]: { kind: 'queued', entry } }, {}, []]
 ]
+const openRow = (standing: QueueStanding): QueueRow => ({ state: 'open', standing, readiness: null })
+const openRows = (standings: Record<string, QueueStanding>) => Object.fromEntries(Object.entries(standings).map(([key, standing]) => [key, openRow(standing)]))
 for (const [name, previous, next, expected] of diffs) {
-  test(`diffQueue: ${name}`, () => assert.deepEqual(diffQueue(previous, next), expected))
+  test(`diffQueue: ${name}`, () => assert.deepEqual(diffQueue(openRows(previous), openRows(next)), expected))
 }
+
+test('diffQueue: a request is cancelled when Mergify lists its pull request as unqueued again, not when it was closed or lost sight of', () => {
+  const notQueued = openRow({ kind: 'not-queued' })
+  const from = (previous: QueueStanding, next: QueueRow) => diffQueue({ [k]: openRow(previous) }, { [k]: next })
+  for (const readiness of ['ready', 'waiting'] as const) {
+    assert.deepEqual(from({ kind: 'requested', at: 1 }, { ...notQueued, readiness }), [{ key: k, kind: 'cancelled' }])
+    assert.deepEqual(from({ kind: 'not-queued' }, { ...notQueued, readiness }), [])
+    assert.deepEqual(from({ kind: 'requested', at: 1 }, { ...notQueued, readiness, state: 'closed' }), [])
+  }
+  assert.deepEqual(from({ kind: 'requested', at: 1 }, notQueued), [])
+})
 
 test('a queued or requested pull request awaits its departure; one that left still has a stay to show', () => {
   const standings: QueueStanding[] = [{ kind: 'not-queued' }, { kind: 'requested', at: 1 }, { kind: 'queued', entry }, left(9), { kind: 'merged' }]

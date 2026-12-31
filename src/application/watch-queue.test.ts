@@ -1535,6 +1535,18 @@ test('a request that waits for the conditions of the queue stays, is read at the
   assert.deepEqual([kind(), readinessOf(h)], ['not-queued', { 418: 'waiting' }])
 })
 
+test('a request that Mergify has cancelled is notified once', async () => {
+  const h = harness({ workspaces: [ws418] })
+  await h.watch.refresh()
+  await setStanding(h, 'acme/api#418', { kind: 'requested', at: h.clock.now() })
+  h.mergeQueue.unqueued = listing([[418, 'waiting']])
+  h.clock.advance(300_000)
+  await h.watch.refresh()
+  h.clock.advance(300_000)
+  await h.watch.refresh()
+  assert.deepEqual(h.notifier.notices, [{ kind: 'cancelled', pullRequest: ref418, branch: 'chore/bump-deps' }])
+})
+
 for (const [state, standing, notices] of [['merged', 'merged', ['merged']], ['closed', 'not-queued', []]] as const) {
   test(`a request whose pull request was ${state} by hand ends, once Mergify has had its time`, async () => {
     const h = harness({ workspaces: [ws418], freshState: { 'chore/bump-deps': state } })

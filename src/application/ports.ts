@@ -53,6 +53,8 @@ export const EMPTY_TRACKING: TrackingState = { pullRequests: {}, lastSeenAt: {},
 export type Notice =
   | { kind: 'merged'; pullRequest: PullRequestRef; branch: string }
   | { kind: 'left'; pullRequest: PullRequestRef; branch: string; reason: string | null }
+  /** Mergify gave up a request to queue it before it joined, as it does when commits are pushed. */
+  | { kind: 'cancelled'; pullRequest: PullRequestRef; branch: string }
   | { kind: 'command'; command: 'queue' | 'dequeue'; result: Result<PullRequestRef> }
   /** Mergify rejected the stored token, so the plugin gave it up. */
   | { kind: 'disconnected'; refusal: Refusal }

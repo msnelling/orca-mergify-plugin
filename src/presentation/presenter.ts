@@ -404,6 +404,8 @@ export function presentNotice(notice: Notice): { title: string; body?: string } 
       const body = shortReason(notice.reason)
       return body === '' ? { title } : { title, body }
     }
+    case 'cancelled':
+      return { title: `Queue request for #${notice.pullRequest.number} was cancelled`, body: 'Queue it again if it should still merge.' }
     case 'command': {
       const { command, result } = notice
       if (!result.ok) return { title: `Could not ${command}`, body: describeRefusal(result.refusal) }
