@@ -63,7 +63,12 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     credentials,
     mergeQueue: mergify,
     testHealth: mergify,
-    discovery: createPullRequestDiscovery({ locator: cli, workspaces, includesOthers: async () => (await settings.read()).showPullRequestsFrom === 'everyone' }),
+    discovery: createPullRequestDiscovery({
+      locator: cli,
+      workspaces,
+      shown: () => current.held()?.repository ?? null,
+      includesOthers: async () => (await settings.read()).showPullRequestsFrom === 'everyone'
+    }),
     store,
     notifier: announcer,
     clock,
@@ -125,11 +130,11 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
 
   function refresh(options?: Parameters<QueueWatch['refresh']>[0]): Promise<void> {
     return thenReschedule(async () => {
+      // First, as what is on show decides what the watch looks up. It may have been refused before.
+      await current.follow()
       try {
         await watch.refresh(options)
       } finally {
-        // The focused repository may have been refused before, and a full refresh forgets what was located.
-        await current.follow()
         followMerges(options?.full ?? false)
       }
     })
@@ -155,7 +160,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     const before = current.held()
     await current.follow()
     const now = current.held()
-    // While the repository was unknown, a refresh was on its way already.
+    // Unknown until now: its refresh is on its way already or, if the lookup was refused before, left to the next poll.
     if (before === undefined || !now) return
     if (before === null || repositoryKey(before.repository) !== repositoryKey(now.repository)) await refresh()
   }

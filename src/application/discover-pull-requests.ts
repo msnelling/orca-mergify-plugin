@@ -22,7 +22,7 @@ export type Discovery = {
 }
 type Report = (refusal: Refusal) => void
 export type PullRequestDiscovery = {
-  /** Refused when Orca did not tell where to look; `report` hears of each lookup that was refused. A full one forgets the lookups before. */
+  /** Refused when Orca did not list the workspaces and projects to look in; `report` hears of each lookup that was refused. A full one forgets the lookups before. */
   discover(known: Known, options: { full: boolean; report: Report }): Promise<Result<Discovery>>
 }
 
@@ -82,9 +82,11 @@ function mayHaveChanged(workspace: Pick<LocalWorkspace, 'id' | 'branch'>, reposi
 }
 
 /** Finds the pull requests to follow: those checked out here, and those the user has opened in the same repositories. How they stand in the queue is for the watch to learn. */
-export function createPullRequestDiscovery({ locator, workspaces, includesOthers }: {
+export function createPullRequestDiscovery({ locator, workspaces, shown: repositoryOnShow, includesOthers }: {
   locator: PullRequestLocator
   workspaces: Workspaces
+  /** The repository on show, if one is. */
+  shown: () => RepositoryRef | null
   /** Whether the pull requests of others are to be shown too. */
   includesOthers: () => Promise<boolean>
 }): PullRequestDiscovery {
@@ -177,12 +179,10 @@ export function createPullRequestDiscovery({ locator, workspaces, includesOthers
       if (!listed.ok) return listed
       const listedProjects = await workspaces.projects()
       if (!listedProjects.ok) return listedProjects
-      const focused = await workspaces.focused()
-      if (!focused.ok) return focused
       const local = listed.value
       const located = await locateRepositories(listedProjects.value, local, report)
       const repositories = byKey(located)
-      const shown = (focused.value && located.get(focused.value.path)?.repository) ?? null
+      const shown = repositoryOnShow()
       const maxAgeIn: MaxAge = (repository) => (shown && repositoryKey(shown) === repositoryKey(repository) ? SHOWN_FACTS_MAX_AGE_MS : undefined)
       const isOutOfReach = ({ repository }: PullRequestRef) => !repositories.has(repositoryKey(repository))
       /** A repository that is not known to be checked out may be at a path whose lookup was refused. */

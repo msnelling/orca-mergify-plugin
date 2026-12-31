@@ -174,9 +174,9 @@ test('the open pull requests of a repository are listed in one gh call, by the n
   await x.cli.openPullRequests(API_REPO, { from: 'others' })
   const list = (limit: string) => ['pr', 'list', '-R', 'acme/api', '--state', 'open', '--limit', limit, '--json', LIST_FIELDS]
   assert.deepEqual(x.exec.calls.map(({ args }) => args), [
-    [...list('100'), '--search=author:@me'],
+    [...list('100'), '--search=author:@me sort:created-desc'],
     // Mergify opens a pull request of its own for each batch it tests.
-    [...list('50'), '--search=-author:@me -author:app/mergify']
+    [...list('50'), '--search=-author:@me -author:app/mergify sort:created-desc']
   ])
 })
 

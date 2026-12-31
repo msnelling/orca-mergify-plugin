@@ -20,10 +20,10 @@ const GH_NOT_LOGGED_IN_EXIT = 4
 const TOKEN_ARGS = ['auth', 'token', '--api-url', 'https://api.mergify.com']
 const REPOSITORY_ARGS = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
 const PULL_REQUEST_FIELDS = 'number,state,isDraft,headRefName,url,title,updatedAt,baseRefName'
-/** `search` is in GitHub's syntax. A list with checks takes gh up to a tenth of a second for each pull request. */
+/** `search` is in GitHub's syntax, and sorted so that the limit cuts off the oldest. A list with checks takes gh up to a tenth of a second for each pull request. */
 const LISTS: Record<PullRequestAuthors, { limit: number; search: string }> = {
-  me: { limit: 100, search: 'author:@me' },
-  others: { limit: 50, search: '-author:@me -author:app/mergify' }
+  me: { limit: 100, search: 'author:@me sort:created-desc' },
+  others: { limit: 50, search: '-author:@me -author:app/mergify sort:created-desc' }
 }
 // What gh says when the token may not read a field, for which it refuses the whole pull request.
 const NO_ACCESS = /resource not accessible/i

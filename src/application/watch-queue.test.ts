@@ -1410,7 +1410,7 @@ const agedLookups = (h: Harness) =>
 
 test('what GitHub says of the open pull requests of the focused repository is at most a minute old after a refresh', async () => {
   const rows = { ...stored412.pullRequests, ...stored418Ready.pullRequests }
-  const h = twoRepositories({ focused: repo, tracking: { ...EMPTY_TRACKING, pullRequests: rows }, workspaces: [ws412, { ...ws418, projectId: null }, { ...ws409, branch: 'main' }] })
+  const h = twoRepositories({ shown: repo, tracking: { ...EMPTY_TRACKING, pullRequests: rows }, workspaces: [ws412, { ...ws418, projectId: null }, { ...ws409, branch: 'main' }] })
   await h.watch.refresh()
   assert.deepEqual(agedLookups(h), [['fix/cache-eviction', 60_000]])
   const nowhere = harness({ tracking: stored412 })
@@ -1421,14 +1421,14 @@ test('what GitHub says of the open pull requests of the focused repository is at
 test('a pull request that has merged or was closed is not asked about again', async () => {
   const row = stored412.pullRequests['acme/api#412']
   for (const state of ['merged', 'closed', 'draft'] as const) {
-    const h = harness({ focused: repo, workspaces: [ws412], tracking: { ...EMPTY_TRACKING, pullRequests: { 'acme/api#412': { ...row, state } } } })
+    const h = harness({ shown: repo, workspaces: [ws412], tracking: { ...EMPTY_TRACKING, pullRequests: { 'acme/api#412': { ...row, state } } } })
     await h.watch.refresh()
     assert.equal(agedLookups(h).length, state === 'draft' ? 1 : 0)
   }
 })
 
 test('a row takes the facts of the latest lookup, and keeps those it has while gh cannot answer', async () => {
-  const h = harness({ focused: repo, tracking: stored412, workspaces: [ws412] })
+  const h = harness({ shown: repo, tracking: stored412, workspaces: [ws412] })
   const facts = { title: 'Evict entries', updatedAt: h.clock.now(), checks: { passed: 4, failed: 0, running: 0 } }
   h.locator.pullRequest = async (_, branch) => ok({ ...openPullRequest(412, branch), ...facts })
   await h.watch.refresh()
@@ -1585,7 +1585,7 @@ const othersOf = (h: Harness) => Object.values(h.watch.state().others).map(({ re
 
 test('the pull requests of others show how they stand in the queue of their branch, but are not stored, told of or polled for', async () => {
   const queues: Record<string, Result<QueueReading>> = { release: ok(readingOf(entry418)) }
-  const h = twoQueues(queues, { workspaces: [], focused: repo, others: [intoRelease(418, 'renovate/linter'), openPullRequest(430, 'renovate/base')] })
+  const h = twoQueues(queues, { workspaces: [], shown: repo, others: [intoRelease(418, 'renovate/linter'), openPullRequest(430, 'renovate/base')] })
   h.mergeQueue.unqueued = async (_, base) => ok(new Map(base === 'main' ? [[430, 'waiting' as const]] : []))
   await h.watch.refresh()
   assert.deepEqual(othersOf(h), [[418, 'queued', null], [430, 'not-queued', 'waiting']])
@@ -1598,14 +1598,14 @@ test('the pull requests of others show how they stand in the queue of their bran
 })
 
 test('between two readings the pull requests of others stay as they stood', async () => {
-  const h = twoQueues({ release: ok(readingOf(entry418)) }, { workspaces: [], focused: repo, others: [intoRelease(418, 'renovate/linter')] })
+  const h = twoQueues({ release: ok(readingOf(entry418)) }, { workspaces: [], shown: repo, others: [intoRelease(418, 'renovate/linter')] })
   await h.watch.refresh()
   await h.watch.refresh()
   assert.deepEqual([othersOf(h), branchesRead(h)], [[[418, 'queued', null]], ['main', 'release']])
 })
 
 test('when the pull requests of others are first asked for, the queues are read at once to tell how they stand', async () => {
-  const over: Parameters<typeof harness>[0] = { workspaces: [], focused: repo }
+  const over: Parameters<typeof harness>[0] = { workspaces: [], shown: repo }
   const h = harness(over)
   h.mergeQueue.read = async (_, branch) => (branch === 'release' ? ok(readingOf(entry418)) : emptyQueue)
   await h.watch.refresh()
@@ -1618,7 +1618,7 @@ test('when the pull requests of others are first asked for, the queues are read 
 })
 
 test('a pull request of others that merged after the user queued it is not offered again while GitHub still lists it', async () => {
-  const h = harness({ workspaces: [], tracking: stored412Queued, focused: repo, others: [openPullRequest(412, 'fix/cache-eviction')] })
+  const h = harness({ workspaces: [], tracking: stored412Queued, shown: repo, others: [openPullRequest(412, 'fix/cache-eviction')] })
   h.mergeQueue.departuresSince = async () => ok([{ ...leave409, number: 412, at: h.clock.now(), merged: true, checksFailed: false }])
   for (let run = 0; run < 3; run += 1) {
     await h.watch.refresh({ full: true })
@@ -1628,7 +1628,7 @@ test('a pull request of others that merged after the user queued it is not offer
 })
 
 test('a pull request of others that the user queues during a refresh is shown once, as followed', async () => {
-  const h = harness({ workspaces: [], focused: repo, others: [openPullRequest(412, 'fix/cache-eviction')] })
+  const h = harness({ workspaces: [], shown: repo, others: [openPullRequest(412, 'fix/cache-eviction')] })
   h.mergeQueue.read = async () => {
     await h.store.update((latest) => ({ ...latest, pullRequests: stored412Queued.pullRequests }))
     return emptyQueue
@@ -1639,7 +1639,7 @@ test('a pull request of others that the user queues during a refresh is shown on
 
 test('a branch that only pull requests of others are to merge into, and whose queue cannot be read, leaves the rest as read', async () => {
   const h = twoQueues({ main: ok(readingOf(entry412)), stack: refuse('rate-limited'), release: ok(readingOf(entry418)) }, {
-    workspaces: [ws412], focused: repo,
+    workspaces: [ws412], shown: repo,
     others: [{ ...openPullRequest(430, 'stack/2'), base: 'stack' }, openPullRequest(431, 'renovate/base')]
   })
   h.mergeQueue.unqueued = async () => ok(new Map([[430, 'waiting' as const], [431, 'waiting' as const]]))
@@ -1650,7 +1650,7 @@ test('a branch that only pull requests of others are to merge into, and whose qu
 })
 
 test('after one refusal no more branches are asked about for the pull requests of others', async () => {
-  const h = twoQueues({ 'stack/1': refuse('rate-limited') }, { workspaces: [], focused: repo, others: ['stack/1', 'stack/2'].map((base, i) => ({ ...openPullRequest(430 + i, `stack/${i + 2}`), base })) })
+  const h = twoQueues({ 'stack/1': refuse('rate-limited') }, { workspaces: [], shown: repo, others: ['stack/1', 'stack/2'].map((base, i) => ({ ...openPullRequest(430 + i, `stack/${i + 2}`), base })) })
   await h.watch.refresh()
   assert.deepEqual(branchesRead(h), ['main', 'stack/1'])
 })

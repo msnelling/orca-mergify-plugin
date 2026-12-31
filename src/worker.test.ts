@@ -104,7 +104,7 @@ const commandLine: ExecScript = (file, args, { cwd }) => {
   if (file === 'orca') return answered({ ok: true, result: { tabs: [] } })
   if (file === 'mergify') return answered(`${TOKEN}\n`)
   if (args[0] === 'repo') return answered({ nameWithOwner: cwd === webProject.path ? 'acme/web' : 'acme/api', defaultBranchRef: { name: 'main' } })
-  if (args[1] === 'list') return answered(args.includes('acme/api') && args.at(-1) === '--search=-author:@me -author:app/mergify' ? [pullRequestJson(430, 'renovate/linter')] : [])
+  if (args[1] === 'list') return answered(args.includes('acme/api') && args.at(-1) === '--search=-author:@me -author:app/mergify sort:created-desc' ? [pullRequestJson(430, 'renovate/linter')] : [])
   const branch = args.at(-1) ?? ''
   const number = BRANCHES[branch]
   if (number === undefined) return { exitCode: 1, stdout: '', stderr: 'no pull requests found' }
@@ -546,6 +546,13 @@ test('a repository that could not be looked up when it was focused is looked up 
   b.clock.scheduled.at(-1)?.run()
   await b.settle()
   assert.equal(lastShown(b).name, 'acme/api')
+  await b.worker.deactivate()
+})
+
+test('the queue is read also while Orca does not say which workspace is focused', async () => {
+  const b = await boot({ results: { 'workspace.readContext': unavailable } })
+  await b.settle()
+  assert.ok(b.fetch.calls.some(({ url }) => url.includes('/repos/acme/api/merge-queue/status')))
   await b.worker.deactivate()
 })
 
