@@ -10,7 +10,7 @@ const list = new Intl.ListFormat('en-GB', { type: 'conjunction' })
 export const listed = (names: readonly string[]) => list.format(names)
 export const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
-function pressable(model: PanelModel, press: Press): Html {
+export function pressable(model: PanelModel, press: Press): Html {
   const key = JSON.stringify(press)
   return html`data-press="${key}"${model.pending.has(key) && html` aria-disabled="true"`}`
 }
@@ -33,13 +33,14 @@ export function opener(model: PanelModel, pullRequest: string, url: string, cont
 }
 
 /** `count` is null while it is not known. */
-export function tab(model: PanelModel, name: Tab, label: string, count: number | null): Html {
+export function tab(model: PanelModel, name: Tab, label: string, count: number | string | null): Html {
   return html`<button type="button" class="tab"${model.tab === name && html` aria-current="true"`} ${pressable(model, { do: 'show-tab', tab: name })}>${label}${count !== null && html` <span class="number">${count}</span>`}</button>`
 }
 
 export const leaveQueue = (key: string): Press => ({ do: 'request', name: 'queue.remove', input: { pullRequest: key }, subject: key })
 
-export function badge(tone: 'good' | 'bad' | 'warn' | 'plain', text: string): Html {
+/** `held` is the tone of what is in quarantine. */
+export function badge(tone: 'good' | 'bad' | 'warn' | 'held' | 'plain', text: string): Html {
   return html`<span class="badge ${tone}">${text}</span>`
 }
 
@@ -74,6 +75,8 @@ function duration(ms: number): string {
 
 /** As Orca writes times. */
 export const ago = (at: number, now: number) => (now - at < 60_000 ? 'just now' : `${duration(now - at)} ago`)
+/** For how long it has been so. */
+export const lasting = (at: number, now: number) => duration(Math.max(now - at, 60_000))
 export const ahead = (at: number, now: number) => `~${duration(Math.max(at - now, 60_000))}`
 
 export function ordinal(n: number): string {

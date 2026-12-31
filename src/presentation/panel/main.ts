@@ -68,6 +68,14 @@ root.addEventListener('click', ({ target }) => {
   if (!pressed?.dataset.press || pressed.getAttribute('aria-disabled') === 'true') return
   void controller.press(JSON.parse(pressed.dataset.press) as Press)
 })
+// It does not bubble. What a row opens to is asked for when it is first opened.
+root.addEventListener(
+  'toggle',
+  ({ target }) => {
+    if (target instanceof HTMLDetailsElement && target.open && target.dataset.opens) void controller.press(JSON.parse(target.dataset.opens) as Press)
+  },
+  { capture: true }
+)
 root.addEventListener('input', ({ target }) => {
   if (target instanceof HTMLInputElement && target.id === TOKEN_FIELD) controller.typed(target.value)
 })
