@@ -76,7 +76,8 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 - **PR labels:** choose from the repository's own label list (`gh label list`) the labels that
   describe the change, such as `enhancement`, `bug` or `documentation`; at most two. Never apply
   `duplicate`, `invalid`, `wontfix`, `question`, `good first issue` or `help wanted`.
-- **Draft CI:** there is no CI.
+- **Draft CI:** the only workflow is Claude's review, `.github/workflows/claude-code-review.yml`. It is
+  advisory and runs on drafts too, on each push. Its rules are in `.claude/agents/code-reviewer.md`.
 - **Production telemetry:** none.
 
 ## Review feedback
