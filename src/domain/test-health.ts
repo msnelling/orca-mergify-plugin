@@ -2,7 +2,6 @@ export type Health = 'healthy' | 'flaky' | 'broken' | 'dormant'
 export type Impact = 'low' | 'medium' | 'high'
 export type TestVerdict = { testId: string; name: string; health: Health; impact: Impact | null; quarantined: boolean }
 export type TestAvailability = 'available' | 'quarantine-not-in-plan' | 'test-engine-not-set-up' | 'branch-not-tracked'
-export type RowContext = 'failed-pull-request' | 'backlog'
 
 /** The worse, the higher. */
 export const HEALTH_RANK: Record<Health, number> = { healthy: 0, dormant: 1, flaky: 2, broken: 3 }
@@ -12,8 +11,9 @@ export function offersQuarantine(v: TestVerdict): boolean {
   return !v.quarantined && isFailing(v.health)
 }
 
-export function offersFix(v: TestVerdict, context: RowContext): boolean {
-  return context === 'backlog' ? isFailing(v.health) : v.health === 'flaky'
+/** On a failed pull request: one that is broken there is for the pull request itself to mend. */
+export function offersFix(v: TestVerdict): boolean {
+  return v.health === 'flaky'
 }
 
 /** A failed check is offered a fix only when its failure has no named tests to offer one instead. */

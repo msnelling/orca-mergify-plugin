@@ -345,7 +345,7 @@ const readingOfTest = (over: Partial<TestReading>): TestReading => ({ testId: 't
 const [trackedLogin] = trackedTests([readingOfTest({})], [])
 const [trackedInvoice] = trackedTests([readingOfTest({ testId: 't-invoice', name: 'test_invoice_totals', health: 'broken', impact: null })], [])
 
-const NOT_LOADED = { isLoaded: false, note: null, rows: [] }
+const NOT_LOADED = { isLoaded: false, note: null, figures: null, rows: [] }
 
 test('the tests are offered until they are loaded, and one held for another repository is not shown', () => {
   assert.deepEqual(testsOf(state()), NOT_LOADED)
@@ -354,15 +354,21 @@ test('the tests are offered until they are loaded, and one held for another repo
 
 test('the backlog held for the focused repository is shown', () => {
   const tests = testsOf(state(), view('available', { tests: [trackedLogin, trackedInvoice], truncated: { unhealthy: true, dormant: false, quarantined: false } }))
-  assert.deepEqual([tests.isLoaded, tests.note], [true, 'Not all tests are shown.'])
+  assert.deepEqual([tests.isLoaded, tests.note, tests.figures?.broken], [true, null, { count: 1, isMore: true }])
   assert.deepEqual(tests.rows.map((t) => [t.key, t.canQuarantine, t.canFix]), [
     ['test:acme/api:test_login_timeout', true, true],
     ['test:acme/api:test_invoice_totals', true, true]
   ])
 })
 
-test('a backlog without tests says so', () => {
-  assert.deepEqual(testsOf(state(), view('available')), { isLoaded: true, note: 'None found.', rows: [] })
+test('a backlog without tests has figures, and no note', () => {
+  const tests = testsOf(state(), view('available', { healthy: 1284 }))
+  assert.deepEqual([tests.isLoaded, tests.note, tests.figures?.healthy, tests.rows], [true, null, 1284, []])
+})
+
+test('dormant tests, and healthy ones that are quarantined, are among the rows', () => {
+  const tests = trackedTests([readingOfTest({ health: 'dormant' })], [{ id: 'q-1', testId: 't-hook', name: 'test_webhook', health: 'healthy', byHand: true, reason: '', at: 1, endsWhenHealthy: false, branch: null, pipeline: null, job: null }])
+  assert.deepEqual(testsOf(state(), view('available', { tests })).rows.map(({ testName, canFix, canLift }) => [testName, canFix, canLift]), [['test_webhook', false, true], ['test_login_timeout', false, false]])
 })
 
 test('a backlog that could not be loaded says why, and has no rows', () => {
@@ -376,7 +382,7 @@ for (const [availability, note] of [
   ['branch-not-tracked', "Mergify does not track tests on this repository's default branch."]
 ] as const) {
   test(`${availability} replaces the rows with one note`, () => {
-    assert.deepEqual(testsOf(state(), view(availability)), { isLoaded: true, note, rows: [] })
+    assert.deepEqual(testsOf(state(), view(availability)), { isLoaded: true, note, figures: null, rows: [] })
   })
 }
 
@@ -406,6 +412,16 @@ test("a backlog's problem that a note already tells is not said again", () => {
   }
   const problem = { code: 'secrets-unavailable', detail: null } as const
   assert.deepEqual(testsOf(state({ problems: [problem] }), view('available', { problem })), NOT_LOADED)
+})
+
+test('tests that could not be read are told of before a plan without quarantine', () => {
+  const problem = { code: 'secrets-unavailable', detail: null } as const
+  assert.equal(testsOf(state(), view('available', { problem, quarantineProblem: { code: 'quarantine-not-in-plan', detail: null } })).note, describeRefusal(problem))
+})
+
+test('quarantines that could not be read for a reason that is already told are not told of again', () => {
+  const quarantineProblem = { code: 'rate-limited', detail: null } as const
+  assert.equal(testsOf(state({ repositories: [repoStatus('acme/api', 'failing')] }), view('available', { quarantineProblem })).note, null)
 })
 
 test("another repository's trouble, or a note that tells something else, leaves the backlog's problem in place", () => {

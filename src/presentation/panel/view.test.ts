@@ -91,7 +91,7 @@ const action = (over: Partial<PullRequestRow>) => card(over).buttons.filter(({ l
 
 test("the focused workspace's pull request comes first, with its title, state, checks and the one thing to do", () => {
   const { text } = draw(fixtures.ready)
-  assert.match(text, /^api \| Queue \| 0 \| Flaky tests \| 3 \| #418 \| Ready \| Drop the unused queue settings \| Updated 10m ago \| Add to merge queue \| 22 passing \| Merge queue \|/)
+  assert.match(text, /^api \| Queue \| 0 \| Flaky tests \| 4 \| #418 \| Ready \| Drop the unused queue settings \| Updated 10m ago \| Add to merge queue \| 22 passing \| Merge queue \|/)
 })
 
 test('what can be done follows its state', () => {
@@ -221,12 +221,12 @@ const onTests = { tab: 'tests' as const }
 
 test('the queue and the tests each have a tab, with how many there are', () => {
   const queue = draw(fixtures.queued)
-  assert.match(queue.text, /^api \| Queue \| 4 \| Flaky tests \| 3 \| #412/)
+  assert.match(queue.text, /^api \| Queue \| 4 \| Flaky tests \| 4 \| #412/)
   assert.match(queue.markup, /aria-current="true"[^>]*>Queue/)
-  assert.ok(!queue.text.includes('test_invoice_totals'))
+  assert.ok(!queue.text.includes('totals include the late fee'))
   const tests = draw(fixtures.queued, onTests)
   assert.match(tests.markup, /aria-current="true"[^>]*>Flaky tests/)
-  assert.match(tests.text, /^api \| Queue \| 4 \| Flaky tests \| 3 \| test_login_timeout \| Agent working .* test_invoice_totals \| Broken/)
+  assert.match(tests.text, /^api \| Queue \| 4 \| Flaky tests \| 4 \| .*invoice-totals.test.ts > totals include the late fee \| Broken, high impact .* Agent working/)
   assert.ok(!tests.text.includes('Evict cache entries') && !tests.markup.includes('<details open>'))
   assert.deepEqual(tests.buttons.filter(({ label }) => label.startsWith('Flaky') || label.startsWith('Queue')).map(({ press }) => press), [{ do: 'show-tab', tab: 'queue' }, { do: 'show-tab', tab: 'tests' }])
 })
@@ -243,8 +243,8 @@ test('Refresh reads what is on show', () => {
 })
 
 test('a long list of tests is cut until it is asked for', () => {
-  const rows = Array.from({ length: 20 }, (_, n) => ({ ...fixtures.test1, key: `test:${n}`, testName: `test_${n}` }))
-  const many = { ...fixtures.emptyView, tests: { isLoaded: true, note: null, rows } }
+  const rows = Array.from({ length: 20 }, (_, n) => ({ ...fixtures.knownTest, key: `test:${n}`, testName: `test_${n}` }))
+  const many = { ...fixtures.emptyView, tests: { ...fixtures.testsLoaded, rows } }
   assert.ok(drawView(many, onTests).labels.includes('Show all 20') && !drawView(many, onTests).text.includes('test_19'))
   const all = drawView(many, { ...onTests, allTests: true })
   assert.ok(all.text.includes('test_19') && !all.labels.includes('Show all 20'))
@@ -255,8 +255,8 @@ test('tests that are being read, are none, or cannot be read are said to be so',
   assert.ok(draw(fixtures.empty, { ...onTests, pending }).text.includes('Reading the test results'))
   assert.ok(draw(fixtures.empty, onTests).text.includes('The test results have not been read'))
   const withTests = (tests: RepositoryView['tests']) => drawView({ ...fixtures.emptyView, tests }, onTests).text
-  assert.ok(withTests({ isLoaded: true, note: null, rows: [] }).includes('No flaky or broken tests'))
-  assert.equal(count(withTests({ isLoaded: true, note: 'Test Engine is not set up for this repository.', rows: [] }), 'Test Engine is not set up'), 1)
+  assert.ok(withTests({ isLoaded: true, note: null, figures: null, rows: [] }).includes('No flaky or broken tests'))
+  assert.equal(count(withTests({ isLoaded: true, note: 'Test Engine is not set up for this repository.', figures: null, rows: [] }), 'Test Engine is not set up'), 1)
 })
 
 test('what has merged is listed with who and when, and one that has just merged is marked', () => {

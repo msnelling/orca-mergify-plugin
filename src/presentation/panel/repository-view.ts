@@ -1,5 +1,6 @@
 // The merge queue of one repository, laid out as Orca's own pull request sidebar is.
 import type { CheckRow, ChecksTally, FixRequest, FixState, MergedRow, PullRequestRow, RepositoryView, TestRow, TestsSection, WatchedSummary } from '../protocol.ts'
+import { isIn } from '../../domain/tracked-test.ts'
 import { type Html, html, type Part } from './html.ts'
 import { icon } from './icons.ts'
 import { queueLine, type Shown } from './line-view.ts'
@@ -203,13 +204,14 @@ function lineSection(shown: Shown, view: RepositoryView, focused: string | null)
 
 export const loadTests = (repository: string): Press => ({ do: 'load-tests', repository })
 
-function testsTab(model: PanelModel, repository: string, { isLoaded, note, rows }: TestsSection): Html {
+function testsTab(model: PanelModel, repository: string, { isLoaded, note, rows: all }: TestsSection): Html {
+  const rows = all.filter((row) => isIn(row, null))
   const shown = model.allTests ? rows : rows.slice(0, TESTS_AT_FIRST)
   const isLoading = model.pending.has(JSON.stringify(loadTests(repository)))
   const content = (): Part => {
     if (!isLoaded && isLoading) return busyLine('Reading the test results')
     if (rows.length === 0) return html`<p class="block quiet">${note ?? (isLoaded ? 'No flaky or broken tests.' : 'The test results have not been read.')}</p>`
-    return html`<ul>${shown.map((row) => testItem(model, 'secondary', row, TESTS, null, false))}</ul>
+    return html`<ul>${shown.map((row) => testItem(model, 'secondary', { ...row, health: row.health ?? 'healthy', quarantined: isIn(row, 'quarantined') }, TESTS, null, false))}</ul>
       ${shown.length < rows.length && html`<div class="actions">${button(model, 'quiet', `Show all ${rows.length}`, { do: 'all-tests' })}</div>`}${note !== null && html`<p class="fine block">${note}</p>`}`
   }
   return html`${refusalAt(model, TESTS)}${content()}`
@@ -234,6 +236,6 @@ export function repositoryScreen(model: PanelModel, view: RepositoryView, elsewh
   const focused = pullRequests.find(({ isFocused }) => isFocused)?.key ?? null
   if (placeholder === 'no-queue') return html`${cards.map((row) => card(shown, row))}<p class="block quiet">This repository has no merge queue.${elsewhere}</p>`
   const isOnTests = tests !== null && model.tab === 'tests'
-  return html`${tests && html`<nav class="tabs" aria-label="View">${tab(model, 'queue', 'Queue', placeholder === null ? view.line.length : null)}${tab(model, 'tests', 'Flaky tests', tests.isLoaded ? tests.rows.length : null)}</nav>`}
+  return html`${tests && html`<nav class="tabs" aria-label="View">${tab(model, 'queue', 'Queue', placeholder === null ? view.line.length : null)}${tab(model, 'tests', 'Flaky tests', tests.isLoaded ? tests.rows.filter((row) => isIn(row, null)).length : null)}</nav>`}
     ${isOnTests ? testsTab(model, name, tests) : html`${cards.map((row) => card(shown, row))}${lineSection(shown, view, focused)}${waitingToJoin(shown, others)}${mergedSection(shown, name, merged)}`}`
 }

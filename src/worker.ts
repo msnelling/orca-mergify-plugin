@@ -281,6 +281,23 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     })
   )
   orca.panels.handle(
+    'test.lift',
+    answer(async ({ repository, testId }) => {
+      const owner = repositoryOf(repository)
+      return owner.ok ? backlog.lift(owner.value, testId) : owner
+    })
+  )
+  orca.panels.handle(
+    'test.read',
+    answer(async ({ repository, testId }) => {
+      const owner = repositoryOf(repository)
+      if (!owner.ok) return owner
+      await backlog.readFacts(owner.value, testId)
+      publish()
+      return ok(undefined)
+    })
+  )
+  orca.panels.handle(
     'fix.dispatch',
     answer(async (request) => {
       const target = await fixTargetOf(request)

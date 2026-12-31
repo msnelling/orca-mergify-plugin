@@ -12,13 +12,15 @@ import {
 } from '../application/ports.ts'
 import type { PluginSettings } from '../application/settings.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
-import { isIn, mayQuarantine } from '../domain/tracked-test.ts'
+import { mayFix, type TrackedTest } from '../domain/tracked-test.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import { pullRequestOf } from '../application/workspace-pull-request.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
 import { type PullRequestPhase, phaseOf, pullRequestKey, type QueueBatch, type QueueEntry, type QueueMerge, type QueuePlace as Place, type QueueStanding, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
-import { offersCheckFix, offersFix, offersQuarantine, type RowContext, type TestVerdict } from '../domain/test-health.ts'
+import { offersCheckFix, offersFix, offersQuarantine, type TestVerdict } from '../domain/test-health.ts'
 import type { ActionResult, BatchRow, CheckRow, ConnectAttempt, ConnectFailure, FixState, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection, WatchedSummary } from './protocol.ts'
+import { figuresOf, lacksQuarantine, trackedTestRow } from './tests-presenter.ts'
+import { cut, flatten } from './text.ts'
 
 export type PresenterInput = {
   watch: WatchState
@@ -44,8 +46,6 @@ type Offers = {
 
 const REASON_LIMIT = 120
 const TOOLTIP_REFRESH = 'Mergify: press to refresh'
-const TRUNCATED_NOTE = 'Not all tests are shown.'
-const NO_TESTS_NOTE = 'None found.'
 const KIND_ORDER: Record<PullRequestPhase, number> = { left: 0, queued: 1, requested: 2, open: 3, draft: 4 }
 
 const SENTENCES: Record<RefusalCode, string> = {
@@ -95,15 +95,6 @@ const REPOSITORY_NOTES: Record<RepositoryStatus, { note: string | null; tells: r
   failing: { note: 'Mergify is not answering; retrying.', tells: ['unavailable', 'rate-limited', 'unexpected-response', 'unknown'] }
 }
 
-function flatten(text: string): string {
-  return text.replaceAll('`', '').replace(/\s+/g, ' ').trim()
-}
-
-/** Says that it was cut when it was. */
-function cut(text: string, limit: number): string {
-  return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`
-}
-
 /** A departure reason fit for one line; empty when there is none. */
 function shortReason(reason: string | null): string {
   return flatten(reason ?? '').slice(0, REASON_LIMIT)
@@ -150,10 +141,11 @@ function fixOffer(target: FixTarget, offered: boolean, { dispatches }: Offers): 
   return { key, canFix: offered && !dispatch, fix: dispatch ? { workspaceId: dispatch.workspaceId, agentStarted: dispatch.agentStarted } : null }
 }
 
-function testRow(repository: RepositoryRef, verdict: TestVerdict, context: RowContext, offers: Offers): TestRow {
+/** A test that failed on a pull request. */
+function testRow(repository: RepositoryRef, verdict: TestVerdict, offers: Offers): TestRow {
   const { testId, name: testName, health, impact, quarantined } = verdict
   return {
-    ...fixOffer({ kind: 'test', repository, testName, testId }, offersFix(verdict, context), offers),
+    ...fixOffer({ kind: 'test', repository, testName, testId }, offersFix(verdict), offers),
     repository: repositoryKey(repository),
     testName,
     testId,
@@ -186,7 +178,7 @@ function pullRequestRow(row: TrackedPullRequest, kind: PullRequestPhase, isFocus
     checks,
     progress: standing.kind === 'queued' ? progressOf(standing.entry) : null,
     reason: standing.kind === 'left' ? reasonOf(standing.reason) : null,
-    tests: hasLeft(row) ? (row.failedTests ?? []).map((test) => testRow(ref.repository, test, 'failed-pull-request', offers)) : [],
+    tests: hasLeft(row) ? (row.failedTests ?? []).map((test) => testRow(ref.repository, test, offers)) : [],
     failedChecks: hasLeft(row) ? checkRows(row, offers) : []
   }
 }
@@ -257,31 +249,25 @@ function notesFor(watch: WatchState, current: Shown): string[] {
   return [...new Set([...(note ? [note] : []), ...untold.map(problemNote)])]
 }
 
-const lacksQuarantine = (refusal: Refusal | null) => refusal?.code === 'quarantine-not-in-plan'
-
-/** Leaves out a problem that `notes`, or the status of the repository, already tells. */
-function backlogNote({ availability, tests, truncated, quarantineProblem, problem }: BacklogView, status: RepositoryStatus | null, notes: readonly string[]): string | null {
-  if (availability !== 'available') return SENTENCES[availability]
-  if (quarantineProblem && !problem) return lacksQuarantine(quarantineProblem) ? SENTENCES[quarantineProblem.code] : describeRefusal(quarantineProblem)
-  if (problem) {
-    const note = describeRefusal(problem)
-    return isTold(problem, status) || notes.includes(note) ? null : note
-  }
-  if (tests.length === 0) return NO_TESTS_NOTE
-  return truncated.unhealthy ? TRUNCATED_NOTE : null
+/** Why there are no tests, or what is not known of them. Leaves out a problem that `notes`, or the status of the repository, already tells. */
+function backlogNote(backlog: BacklogView, status: RepositoryStatus | null, notes: readonly string[]): string | null {
+  if (backlog.availability !== 'available') return SENTENCES[backlog.availability]
+  const problem = backlog.problem ?? backlog.quarantineProblem
+  if (problem === null) return null
+  if (problem.code === 'quarantine-not-in-plan') return SENTENCES[problem.code]
+  const note = describeRefusal(problem)
+  return isTold(problem, status) || notes.includes(note) ? null : note
 }
 
 function testsSection(backlog: BacklogView | null, status: RepositoryStatus | null, notes: readonly string[], offers: Offers): TestsSection {
-  if (!backlog) return { isLoaded: false, note: null, rows: [] }
+  if (!backlog) return { isLoaded: false, note: null, figures: null, rows: [] }
+  const { repository, availability, problem, tests } = backlog
+  const offerFor = (test: TrackedTest) => fixOffer({ kind: 'test', repository, testName: test.name, testId: test.testId }, mayFix(test), offers)
   return {
-    isLoaded: backlog.problem === null,
+    isLoaded: problem === null,
     note: backlogNote(backlog, status, notes),
-    rows: backlog.tests.flatMap((test) => {
-      const { testId, name, health, impact } = test
-      if (health === null || !isIn(test, null)) return []
-      const row = testRow(backlog.repository, { testId, name, health, impact, quarantined: isIn(test, 'quarantined') }, 'backlog', offers)
-      return [{ ...row, canQuarantine: mayQuarantine(test) && offers.quarantine }]
-    })
+    figures: problem === null && availability === 'available' ? figuresOf(backlog) : null,
+    rows: tests.map((test) => trackedTestRow(backlog, test, offerFor(test)))
   }
 }
 
@@ -314,7 +300,7 @@ function repositoryView({ watch, backlog, merged }: PresenterInput, { repository
   const hasQueue = status !== 'no-queue'
   const rows = rowsOf(watch, current)
   const held = isOf(backlog?.repository, current) ? backlog : null
-  const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held?.availability !== 'quarantine-not-in-plan' && !lacksQuarantine(held?.quarantineProblem ?? null) }
+  const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held === null || !lacksQuarantine(held) }
   // Without a queue nothing is in it, whatever was last heard; what has left it still wants an answer.
   const pullRequests = pullRequestRows(hasQueue ? rows : rows.filter(hasLeft), pullRequestOf(workspace, rows), offers)
   return {

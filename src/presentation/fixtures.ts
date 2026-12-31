@@ -1,6 +1,6 @@
 // Snapshots for the panel's tests.
 import { DEFAULT_SETTINGS } from '../application/settings.ts'
-import type { BatchRow, ConnectAttempt, PullRequestRow, QueuePlace, RepositoryView, Snapshot, TestRow, WatchedSummary } from './protocol.ts'
+import type { BatchRow, ConnectAttempt, PullRequestRow, QueuePlace, RepositoryView, Snapshot, TestRow, TestsSection, TrackedTestRow, WatchedSummary } from './protocol.ts'
 
 export const NOW = 1_798_625_520_000
 const MINUTE = 60_000
@@ -53,11 +53,40 @@ export const test1: TestRow = {
   fix: null
 }
 
-export const tests: TestRow[] = [
-  { ...test1, quarantined: true, canQuarantine: false, canFix: false, fix: { workspaceId: 'identity:ws-fix', agentStarted: true } },
-  { ...test1, key: 'test:acme/api:test_export_pagination', testName: 'test_export_pagination', testId: 't-2', impact: 'medium' },
-  { ...test1, key: 'test:acme/api:test_invoice_totals', testName: 'test_invoice_totals', testId: 't-3', health: 'broken', impact: null }
+const DAY = 24 * 60 * MINUTE
+/** A flaky test of the repository, that nothing has been done about and nobody has asked about yet. */
+export function tracked(testId: string, shortName: string, file: string | null, over: Partial<TrackedTestRow> = {}): TrackedTestRow {
+  const testName = file === null ? shortName : `tests/${file} > ${shortName}`
+  return {
+    key: `test:acme/api:${testName}`, repository: 'acme/api', testName, testId, shortName, file, group: null, health: 'flaky', impact: 'high', since: NOW - 6 * DAY,
+    places: ['CI, unit'], state: 'active', quarantines: [], canQuarantine: true, canLift: false, canFix: true, fix: null, facts: null, ...over
+  }
+}
+const heldRow = { state: 'quarantined', canQuarantine: false, canLift: true } as const
+
+/** Known in full. */
+export const knownTest = tracked('t-4', 'opens the details of that row', 'audit-log.spec.ts', {
+  group: 'Audit-log row activation', impact: 'low', since: NOW - 9 * 60 * MINUTE, places: ['Nightly, e2e-flaky-detection'],
+  facts: {
+    failureRate: 0.006, lastFailureAt: NOW - 9 * 60 * MINUTE, since: { key: 'acme/api#580', number: 580, title: 'Regenerate the release notes', url: urlOf(580) },
+    changes: [{ at: NOW - 71 * DAY, health: 'healthy' }, { at: NOW - 9 * 60 * MINUTE, health: 'flaky' }],
+    failure: { type: 'Error', message: 'expect(locator).toHaveText(expected) failed\nExpected: "d2"\nReceived: "d1"', count: 1 }, otherFailures: 0
+  }
+})
+export const quarantinedTest = tracked('t-2', 'expires after the login timeout', 'login.spec.ts', {
+  ...heldRow, since: NOW - 12 * DAY, quarantines: [{ byHand: false, at: NOW - 12 * DAY, reason: 'Flaky', endsWhenHealthy: true, covers: null }]
+})
+/** In the order the worker sends them. */
+export const tests: TrackedTestRow[] = [
+  tracked('t-5', 'retries a failed webhook', 'webhook.test.ts', { ...heldRow, health: 'healthy', impact: null, since: null, canFix: false, quarantines: [{ byHand: true, at: NOW - 11 * DAY, reason: 'Times out', endsWhenHealthy: false, covers: null }] }),
+  tracked('t-1', 'totals include the late fee', 'invoice-totals.test.ts', { health: 'broken', since: NOW - 2 * DAY }),
+  quarantinedTest,
+  tracked('t-3', 'paginates past the last page', 'export.spec.ts', { canFix: false, fix: { workspaceId: 'identity:ws-fix', agentStarted: true } }),
+  knownTest,
+  tracked('t-6', 'imports a legacy report', 'legacy-import.test.ts', { health: 'dormant', impact: null, since: NOW - 21 * DAY, canQuarantine: false, canFix: false })
 ]
+const figure = (count: number) => ({ count, isMore: false })
+export const testsLoaded: TestsSection = { isLoaded: true, note: null, figures: { broken: figure(1), flaky: figure(3), quarantined: figure(2), dormant: figure(1), healthy: 1284 }, rows: tests }
 
 /** Nothing queued, and no pull request of the user's. */
 export const emptyView: RepositoryView = {
@@ -70,7 +99,7 @@ export const emptyView: RepositoryView = {
   pause: null,
   merged: [],
   placeholder: null,
-  tests: { isLoaded: false, note: null, rows: [] },
+  tests: { isLoaded: false, note: null, figures: null, rows: [] },
   unseenDepartures: 0
 }
 
@@ -84,7 +113,7 @@ export const readyView: RepositoryView = {
   ...emptyView,
   pullRequests: [own(418, 'Drop the unused queue settings', { isFocused: true }), own(421, 'Paginate the export', { readiness: 'waiting', checks: { passed: 9, failed: 2, running: 1 } }), own(422, 'Try the new parser', { kind: 'draft' })],
   merged,
-  tests: { isLoaded: true, note: null, rows: tests }
+  tests: testsLoaded
 }
 
 const checks = { passed: 45, total: 67, failed: 0 }
