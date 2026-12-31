@@ -637,16 +637,15 @@ export function createMergifyClient(deps: {
     return answer.ok ? ok(answer.value.pages.flatMap(toDepartures)) : answer
   }
 
-  const searchTests = (repository: RepositoryRef, filter: Record<string, readonly string[]>, limit: number) =>
-    readPages(testSearchPath(repository), isSearch, {
+  const searchTests = <Wire>(repository: RepositoryRef, isPage: (json: unknown) => json is Wire, filter: Record<string, string | readonly string[]>, limit: number) =>
+    readPages(testSearchPath(repository), isPage, {
       ...TEST_ENGINE,
       limit,
       query: { ...filter, ...SEARCH_PAGE_SIZE }
     })
 
   async function tests(repository: RepositoryRef, which: { healths: readonly Health[] } | { name: string }): Promise<Result<{ readings: TestReading[]; truncated: boolean }>> {
-    const filter: Record<string, string | readonly string[]> = 'name' in which ? { test_name: which.name } : { health_status: which.healths }
-    const answer = await readPages(testSearchPath(repository), isReadings, { ...TEST_ENGINE, limit: BACKLOG_PAGE_LIMIT, query: { ...filter, ...SEARCH_PAGE_SIZE } })
+    const answer = await searchTests(repository, isReadings, 'name' in which ? { test_name: which.name } : { health_status: which.healths }, BACKLOG_PAGE_LIMIT)
     if (!answer.ok) return answer
     const { pages, truncated } = answer.value
     const readings = pages.flatMap((page) => page.tests.map(toTestReading))
@@ -677,20 +676,13 @@ export function createMergifyClient(deps: {
     return answer.ok || answer.refusal.code === 'not-quarantined' ? ok(undefined) : answer
   }
 
-  async function backlog(repository: RepositoryRef): Promise<Result<{ tests: TestVerdict[]; truncated: boolean }>> {
-    const answer = await searchTests(repository, { health_status: ['flaky', 'broken'] }, BACKLOG_PAGE_LIMIT)
-    if (!answer.ok) return answer
-    const { pages, truncated } = answer.value
-    return ok({ tests: toVerdicts(pages), truncated })
-  }
-
   /** All or nothing: a test missing from a partial answer would pass for healthy. */
   async function verdicts(repository: RepositoryRef, testNames: readonly string[]): Promise<Result<TestVerdict[]>> {
     const room = URL_LIMIT - `${BASE_URL}${testSearchPath(repository)}${queryString(SEARCH_PAGE_SIZE)}`.length
     const pages: WireSearch[] = []
     // No name makes no batch: with nothing to filter on, Mergify would answer every test of the repository.
     for (const batch of batchByQueryLength('test_name', testNames, room)) {
-      const answer = await searchTests(repository, { test_name: batch }, VERDICT_PAGE_LIMIT)
+      const answer = await searchTests(repository, isSearch, { test_name: batch }, VERDICT_PAGE_LIMIT)
       if (!answer.ok) return answer
       if (answer.value.truncated) return refuse('unexpected-response')
       pages.push(...answer.value.pages)
@@ -723,7 +715,6 @@ export function createMergifyClient(deps: {
     healthyCount: (repository) => get(`${testEnginePath(repository)}/tests/stats/healthy_tests`, isStat, ({ value }) => value, TEST_ENGINE),
     facts,
     lift,
-    backlog,
     verdicts,
     failedTests: (repository, batchId) =>
       get(

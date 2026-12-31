@@ -395,6 +395,9 @@ const testRow = (test_id: string, over: Record<string, unknown> = {}) => ({
   ...over
 })
 
+/** What a row says besides, where it is asked for. */
+const placed = { pipeline_name: 'CI', job_name: 'unit', health_status_started_at: null }
+
 const testPage = (rows: unknown[], next?: string) => ({
   status: 200,
   body: { tests: rows },
@@ -403,27 +406,17 @@ const testPage = (rows: unknown[], next?: string) => ({
 
 const endlessTests = () => client([['GET', SEARCH, testPage([testRow('t-1')], '2')]])
 
-test('the backlog asks for flaky and broken tests and merges the rows of one test', async () => {
-  const c = client([['GET', SEARCH, { status: 200, body: { tests: [
-    { test_id: 't-1', test_name: 'test_login_timeout', state: null, health_status: 'flaky', failed_executions_impact: 'low' },
-    { test_id: 't-1', test_name: 'test_login_timeout', state: 'quarantined', health_status: 'flaky', failed_executions_impact: 'high' },
-    { test_id: 't-3', test_name: 'test_invoice_totals', state: 'skipped', health_status: 'broken', failed_executions_impact: null }] } }]])
-  assert.deepEqual(await c.api.backlog(repo), ok({ truncated: false, tests: [
+test('verdicts merge the rows of one test', async () => {
+  const c = client([['GET', SEARCH, testPage([testRow('t-1'), testRow('t-1', { state: 'quarantined', failed_executions_impact: 'high' }), testRow('t-3', { test_name: 'test_invoice_totals', state: 'skipped', health_status: 'broken', failed_executions_impact: null })])]])
+  assert.deepEqual(await c.api.verdicts(repo, ['test_login_timeout', 'test_invoice_totals']), ok([
     { testId: 't-1', name: 'test_login_timeout', health: 'flaky', impact: 'high', quarantined: true },
-    { testId: 't-3', name: 'test_invoice_totals', health: 'broken', impact: null, quarantined: false }] }))
-  assert.equal(c.fetch.calls[0].url, 'https://api.mergify.com/v1/ci/acme/repositories/api/search/tests?health_status=flaky&health_status=broken&per_page=100')
+    { testId: 't-3', name: 'test_invoice_totals', health: 'broken', impact: null, quarantined: false }
+  ]))
 })
 
-test('the backlog stops after two pages and says it is truncated', async () => {
-  const c = endlessTests()
-  const r = await c.api.backlog(repo)
-  assert.equal(r.ok && r.value.truncated, true)
-  assert.equal(c.fetch.calls.length, 2)
-})
-
-test('the backlog asks for no more rows than the limit the port states', async () => {
-  const c = endlessTests()
-  await c.api.backlog(repo)
+test('a list of tests asks for no more rows than the limit the port states', async () => {
+  const c = client([['GET', SEARCH, testPage([testRow('t-1', placed)], '2')]])
+  await c.api.tests(repo, { healths: ['flaky'] })
   const asked = c.fetch.calls.map((call) => Number(new URL(call.url).searchParams.get('per_page')))
   assert.equal(asked[0] * asked.length, BACKLOG_LIMIT)
 })
@@ -525,7 +518,7 @@ test('a test row with a missing field, or a health or impact outside the known s
     testRow('t-1', { state: undefined })
   ]) {
     const c = client([['GET', SEARCH, testPage([row])]])
-    assert.deepEqual(await c.api.backlog(repo), refuse('unexpected-response'))
+    assert.deepEqual(await c.api.verdicts(repo, ['test_login_timeout']), refuse('unexpected-response'))
   }
 })
 
@@ -572,7 +565,7 @@ for (const [status, code, refusal] of [
   })
 
 test('the three empty states are told apart on a Test Engine read', async () => {
-  const one = (status: number, body: unknown) => client([['GET', SEARCH, { status, body }]]).api.backlog(repo)
+  const one = (status: number, body: unknown) => client([['GET', SEARCH, { status, body }]]).api.tests(repo, { healths: ['flaky'] })
   assert.deepEqual(await one(402, { detail: 'Plan.', error_code: 'SUBSCRIPTION_FEATURE_REQUIRED' }), refuse('quarantine-not-in-plan', 'Plan.'))
   assert.deepEqual(await one(404, { detail: 'Not found' }), refuse('test-engine-not-set-up', 'Not found'))
   assert.deepEqual(await one(422, { detail: 'Branch.', error_code: 'TEST_BRANCH_NOT_TRACKED' }), refuse('branch-not-tracked', 'Branch.'))
@@ -594,7 +587,6 @@ test('a 404 with no error_code means Test Engine is not set up, on every Test En
 
 const TEST = '/ci/acme/repositories/api/tests/t-1'
 const HEALTHY = '/ci/acme/repositories/api/tests/stats/healthy_tests'
-const placed = { pipeline_name: 'CI', job_name: 'unit', health_status_started_at: null }
 const wireQuarantine = {
   id: 'q-1', test_id: 't-1', test_name: 'test_login_timeout', state: 'quarantined', health_status: null, source: 'auto', reason: 'Flaky',
   created_at: '2026-12-20T00:00:00Z', unquarantine_when_healthy: true, branch_name: 'main', pipeline_name: null, job_name: null

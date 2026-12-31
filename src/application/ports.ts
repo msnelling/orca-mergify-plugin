@@ -69,7 +69,7 @@ export interface MergeQueue {
   queue(pullRequest: PullRequestRef): Promise<Result<void>>
   dequeue(pullRequest: PullRequestRef): Promise<Result<void>>
 }
-/** The most rows `TestHealth.backlog` reads, one per test, pipeline and job; past it the backlog is truncated. */
+/** The most rows one list of tests, or of quarantines, is read to; past it the list is truncated. */
 export const BACKLOG_LIMIT = 200
 export interface TestHealth {
   /** At most `BACKLOG_LIMIT` rows of the default branch; of a name, only those of that exact one. */
@@ -81,7 +81,6 @@ export interface TestHealth {
   facts(repository: RepositoryRef, testId: string): Promise<Result<TestFacts>>
   /** One that is already gone counts as lifted. */
   lift(repository: RepositoryRef, quarantineId: string): Promise<Result<void>>
-  backlog(repository: RepositoryRef): Promise<Result<{ tests: TestVerdict[]; truncated: boolean }>>
   /** One verdict per test id. */
   verdicts(repository: RepositoryRef, testNames: readonly string[]): Promise<Result<TestVerdict[]>>
   failedTests(repository: RepositoryRef, batchId: string): Promise<Result<string[]>>

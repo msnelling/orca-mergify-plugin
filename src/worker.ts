@@ -78,7 +78,15 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
   })
   const current = createCurrentRepository({ workspaces, locator: cli, isConnected: () => watch.state().connected })
   const actions = createQueueActions({ credentials, mergeQueue: mergify, workspaces, locator: cli, store, clock, refresh: (repository) => refresh({ repository }) })
-  const backlog = createTestBacklog({ testHealth: mergify, store, refresh: (repository) => refresh({ repository }) })
+  const backlog = createTestBacklog({
+    testHealth: mergify,
+    store,
+    defaultBranch: (repository) => {
+      const held = current.held()
+      return held && repositoryKey(held.repository) === repositoryKey(repository) ? held.defaultBranch : ''
+    },
+    refresh: (repository) => refresh({ repository })
+  })
   const connection = createConnection({
     credentials,
     verifier: mergify,

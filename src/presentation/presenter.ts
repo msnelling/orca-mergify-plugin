@@ -12,6 +12,7 @@ import {
 } from '../application/ports.ts'
 import type { PluginSettings } from '../application/settings.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
+import { isIn, mayQuarantine } from '../domain/tracked-test.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import { pullRequestOf } from '../application/workspace-pull-request.ts'
 import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
@@ -256,15 +257,18 @@ function notesFor(watch: WatchState, current: Shown): string[] {
   return [...new Set([...(note ? [note] : []), ...untold.map(problemNote)])]
 }
 
+const lacksQuarantine = (refusal: Refusal | null) => refusal?.code === 'quarantine-not-in-plan'
+
 /** Leaves out a problem that `notes`, or the status of the repository, already tells. */
-function backlogNote({ availability, tests, truncated, problem }: BacklogView, status: RepositoryStatus | null, notes: readonly string[]): string | null {
+function backlogNote({ availability, tests, truncated, quarantineProblem, problem }: BacklogView, status: RepositoryStatus | null, notes: readonly string[]): string | null {
   if (availability !== 'available') return SENTENCES[availability]
+  if (quarantineProblem && !problem) return lacksQuarantine(quarantineProblem) ? SENTENCES[quarantineProblem.code] : describeRefusal(quarantineProblem)
   if (problem) {
     const note = describeRefusal(problem)
     return isTold(problem, status) || notes.includes(note) ? null : note
   }
   if (tests.length === 0) return NO_TESTS_NOTE
-  return truncated ? TRUNCATED_NOTE : null
+  return truncated.unhealthy ? TRUNCATED_NOTE : null
 }
 
 function testsSection(backlog: BacklogView | null, status: RepositoryStatus | null, notes: readonly string[], offers: Offers): TestsSection {
@@ -272,7 +276,12 @@ function testsSection(backlog: BacklogView | null, status: RepositoryStatus | nu
   return {
     isLoaded: backlog.problem === null,
     note: backlogNote(backlog, status, notes),
-    rows: backlog.tests.map((test) => testRow(backlog.repository, test, 'backlog', offers))
+    rows: backlog.tests.flatMap((test) => {
+      const { testId, name, health, impact } = test
+      if (health === null || !isIn(test, null)) return []
+      const row = testRow(backlog.repository, { testId, name, health, impact, quarantined: isIn(test, 'quarantined') }, 'backlog', offers)
+      return [{ ...row, canQuarantine: mayQuarantine(test) && offers.quarantine }]
+    })
   }
 }
 
@@ -305,7 +314,7 @@ function repositoryView({ watch, backlog, merged }: PresenterInput, { repository
   const hasQueue = status !== 'no-queue'
   const rows = rowsOf(watch, current)
   const held = isOf(backlog?.repository, current) ? backlog : null
-  const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held?.availability !== 'quarantine-not-in-plan' }
+  const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held?.availability !== 'quarantine-not-in-plan' && !lacksQuarantine(held?.quarantineProblem ?? null) }
   // Without a queue nothing is in it, whatever was last heard; what has left it still wants an answer.
   const pullRequests = pullRequestRows(hasQueue ? rows : rows.filter(hasLeft), pullRequestOf(workspace, rows), offers)
   return {

@@ -4,6 +4,7 @@ import type { ConnectionState } from '../application/connection.ts'
 import type { CurrentRepository, FocusedRepository } from '../application/current-repository.ts'
 import { DEFAULT_SETTINGS } from '../application/settings.ts'
 import type { BacklogView } from '../application/test-backlog.ts'
+import { type TestReading, trackedTests } from '../domain/tracked-test.ts'
 import { dispatchLogin, flakyLogin, merge405, readingOf, ref409, ref412, ref418, repo, webRepo } from '../application/watch-harness.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
@@ -88,7 +89,7 @@ function testsOf(watch: WatchState, backlog: BacklogView | null = null) {
 }
 
 function view(availability: TestAvailability, over: Partial<BacklogView> = {}): BacklogView {
-  return { repository: repo, availability, tests: [], truncated: false, problem: null, ...over }
+  return { repository: repo, availability, tests: [], truncated: { unhealthy: false, dormant: false, quarantined: false }, healthy: null, quarantineProblem: null, facts: new Map(), problem: null, ...over }
 }
 
 test('disconnected, the snapshot is that and why, if there is a reason', () => {
@@ -340,15 +341,19 @@ test('a host that does not answer is a note, and what is held stays on show', ()
   assert.deepEqual([snapshotOf(watch).notes, shown(watch).pullRequests.length], [['Orca is not answering; retrying.'], 1])
 })
 
+const readingOfTest = (over: Partial<TestReading>): TestReading => ({ testId: 't-login', name: 'test_login_timeout', health: 'flaky', impact: 'high', since: 1000, place: { pipeline: 'CI', job: 'unit' }, state: null, ...over })
+const [trackedLogin] = trackedTests([readingOfTest({})], [])
+const [trackedInvoice] = trackedTests([readingOfTest({ testId: 't-invoice', name: 'test_invoice_totals', health: 'broken', impact: null })], [])
+
 const NOT_LOADED = { isLoaded: false, note: null, rows: [] }
 
 test('the tests are offered until they are loaded, and one held for another repository is not shown', () => {
   assert.deepEqual(testsOf(state()), NOT_LOADED)
-  assert.deepEqual(testsOf(state(), view('available', { repository: webRepo, tests: [flakyLogin] })), NOT_LOADED)
+  assert.deepEqual(testsOf(state(), view('available', { repository: webRepo, tests: [trackedLogin] })), NOT_LOADED)
 })
 
 test('the backlog held for the focused repository is shown', () => {
-  const tests = testsOf(state(), view('available', { tests: [flakyLogin, brokenInvoice], truncated: true }))
+  const tests = testsOf(state(), view('available', { tests: [trackedLogin, trackedInvoice], truncated: { unhealthy: true, dormant: false, quarantined: false } }))
   assert.deepEqual([tests.isLoaded, tests.note], [true, 'Not all tests are shown.'])
   assert.deepEqual(tests.rows.map((t) => [t.key, t.canQuarantine, t.canFix]), [
     ['test:acme/api:test_login_timeout', true, true],
@@ -375,9 +380,18 @@ for (const [availability, note] of [
   })
 }
 
+test('quarantines that could not be read are told of, with the tests that were', () => {
+  const inPlan = testsOf(state(), view('available', { tests: [trackedLogin], quarantineProblem: { code: 'write-role-required', detail: null } }))
+  assert.deepEqual([inPlan.note, inPlan.rows[0].canQuarantine], [describeRefusal({ code: 'write-role-required', detail: null }), true])
+  const notInPlan = testsOf(state(), view('available', { tests: [trackedLogin], quarantineProblem: { code: 'quarantine-not-in-plan', detail: 'Plan.' } }))
+  assert.deepEqual([notInPlan.note, notInPlan.rows[0].canQuarantine, notInPlan.rows[0].canFix], ["Test Engine quarantine is not part of this organisation's Mergify plan.", false, true])
+})
+
 test("a 402 also hides Quarantine on that repository's failed rows, and on no other's", () => {
   const canQuarantine = (repository: RepositoryRef) => shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }] }), view('quarantine-not-in-plan', { repository })).pullRequests[0].tests[0].canQuarantine
   assert.deepEqual([canQuarantine(repo), canQuarantine(webRepo)], [false, true])
+  const refused = view('available', { quarantineProblem: { code: 'quarantine-not-in-plan', detail: null } })
+  assert.equal(shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }] }), refused).pullRequests[0].tests[0].canQuarantine, false)
 })
 
 test("a backlog's problem that a note already tells is not said again", () => {
