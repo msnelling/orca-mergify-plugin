@@ -23,7 +23,7 @@ export type QueueProgress = { position: number; checks: { passed: number; total:
 /** The checks GitHub has for a pull request; skipped and neutral ones count as passed. */
 export type ChecksTally = { passed: number; failed: number; running: number }
 /**
- * A pull request of one of the user's workspaces. `isFocused` when that workspace is the focused one. `title` is empty,
+ * A pull request on show, the user's or someone else's. `isFocused` when it is that of the focused workspace. `title` is empty,
  * and `updatedAt` (epoch milliseconds) and `checks` are null, while not known. `readiness` says whether an open one meets the conditions of the queue,
  * as far as Mergify tells. Only a queued one has `progress`; `reason`
  * is why Mergify says one left.
