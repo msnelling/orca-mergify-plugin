@@ -103,9 +103,9 @@ hash of its files. That makes a tag the point of no return:
 
 ### Rules that go with it
 
-- `docs`, `chore`, `refactor` and `test` commits open no release by themselves. A change of those kinds
-  that users should get, such as a new cover, rides with the next release or carries a `Release-As:`
-  footer.
+- Only `feat`, `fix`, `perf` and `revert` commits, and a breaking change of any type, open a release. A
+  change of another kind that users should get, such as a new cover, rides with the next release or carries
+  a `Release-As:` footer.
 - A pull request's title is marked breaking (`!`) when a user must act to keep what they had: a setting
   or command removed or renamed, or `engines.orca` raised.
 - The commit lint is advisory, not a required check. A required check would never report on the release

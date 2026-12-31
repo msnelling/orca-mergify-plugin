@@ -17,6 +17,8 @@ concurrency:
 
 jobs:
   release-please:
+    # A fork has no releases of its own to make.
+    if: ${{ !github.event.repository.fork }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

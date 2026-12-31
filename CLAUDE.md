@@ -25,7 +25,8 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
 ## Commands
 
 - **Tooling:** Bun for everything, never npm, npx or Node. Use its built-in commands before adding
-  a package: `bun check` and `bun lint` stand in for `tsc`, Biome and ESLint.
+  a package: `bun check` and `bun lint` stand in for `tsc`, Biome and ESLint. `.bun-version` states
+  Bun's version: CI installs that version and Renovate moves it.
 - **Fresh checkout or worktree:** first run `bun install --frozen-lockfile`. Its `prepare` script also
   writes Orca's types to `.orca/` (ignored by git) and installs the git hooks, so it needs `orca` and
   `pre-commit`.
@@ -94,8 +95,8 @@ to the Mergify API. Orca transpiles the sources when it loads them, so there is 
   - Never set `version`, edit `CHANGELOG.md` or `.release-please-manifest.json`, or push a tag by hand.
   - Never move or delete a tag. A listed version is permanent, and users with automatic updates get it 12
     hours after it is listed: a bad release is fixed by a new one.
-  - `docs`, `chore`, `refactor`, `test` and `ci` changes release nothing by themselves. To release one, or
-    to choose the version, end the squash commit's message with `Release-As: X.Y.Z`.
+  - Only `feat`, `fix`, `perf` and `revert` changes, and a breaking change of any type, open a release. To
+    release anything else, or to choose the version, end the squash commit's message with `Release-As: X.Y.Z`.
   - `orca-plugin.json` stays as `JSON.stringify` writes it with two spaces, as release-please rewrites it
     whole. `src/release.test.ts` holds it to that.
 - **Dependency updates:** Renovate (`renovate.json5`) opens them on Mondays, security fixes at once, and
