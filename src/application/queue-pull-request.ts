@@ -83,12 +83,17 @@ export function createQueueActions(deps: {
     })
   }
 
+  /** Mergify cancels a waiting request by itself, as on a push. One it no longer knows of, and that has not left the queue since, is as good as taken back. */
+  async function isCancelled({ repository, number }: PullRequestRef, requestedAt: number): Promise<boolean> {
+    const departures = await mergeQueue.departuresSince(repository, requestedAt)
+    return departures.ok && !departures.value.some((departure) => departure.number === number)
+  }
+
   function dequeue(key: string): Promise<Result<void>> {
     return ask(key, async ({ ref, standing }) => {
       const answer = await mergeQueue.dequeue(ref)
-      // Mergify cancels a waiting request by itself, as on a push. One it no longer knows of is as good as taken back.
-      const isCancelled = !answer.ok && answer.refusal.code === 'not-queued' && standing.kind === 'requested'
-      const result = isCancelled ? ok(undefined) : answer
+      const isMoot = !answer.ok && answer.refusal.code === 'not-queued' && standing.kind === 'requested' && (await isCancelled(ref, standing.at))
+      const result = isMoot ? ok(undefined) : answer
       if (result.ok) await withdrawRequest(key)
       return result
     })
