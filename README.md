@@ -68,9 +68,12 @@ Dependencies point inwards: `domain` imports nothing outside itself, and `applic
 
 ## Develop
 
+Needs [Bun](https://bun.com), the `orca` command line tool and [pre-commit](https://pre-commit.com)
+(`brew install pre-commit`).
+
 ```sh
-bun install
-orca plugin types .        # writes the Orca typings the type-check needs to .orca/types/
+bun install --frozen-lockfile    # also writes Orca's typings to .orca/types/ and installs the git hooks
+pre-commit run --all-files       # every check a commit runs, the next three among them
 bun check
 bun lint
 bun test

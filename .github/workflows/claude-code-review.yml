@@ -1,0 +1,91 @@
+name: Claude Code Review
+
+# Posts one advisory review for each push to a pull request. The rules of the review are in
+# .claude/agents/code-reviewer.md, which the action reads from the base branch.
+#
+# The action runs only when this file is identical to the one on main, so a pull request that edits it is
+# not reviewed.
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Pull requests from forks do not get the token, and those of bots are dependency updates. The action
+    # fails when a bot sets it off, such as by updating the branch of someone's pull request.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.type != 'Bot' &&
+      github.event.sender.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write # lets the action post as claude[bot]
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Note the start time
+        id: start
+        run: echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Review
+        id: review
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The default permission mode denies what the allow list does not name. The action would otherwise use
+          # auto mode, which can let more through, and its token can write to the repository.
+          # A subagent still running in the background is lost when the run ends, and the review with it.
+          claude_args: |
+            --model opus
+            --permission-mode default
+            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review ${{ github.event.pull_request.number }} --comment --body-file review.md),Read,Write,Grep,Glob"
+            --disallowedTools "Agent,Task,SendMessage,ScheduleWakeup,Monitor,Workflow"
+          prompt: |
+            Review pull request #${{ github.event.pull_request.number }} of ${{ github.repository }}.
+
+            Read `.claude/agents/code-reviewer.md` and follow it. Do the work yourself in this session, as
+            subagents are not available.
+
+            - The head of the pull request is checked out, except that `CLAUDE.md` and `.claude/` are those of
+              the base branch. Judge changes to them by the diff.
+            - Get the change with `gh pr diff ${{ github.event.pull_request.number }}`, and its description with
+              `gh pr view ${{ github.event.pull_request.number }} --json title,body`.
+            - Run one command at a time, with no pipes or redirection: anything else is refused. Nothing is
+              installed, so do not try to run the checks.
+
+            Write the review to `review.md` with the `Write` tool, then post it with
+            `gh pr review ${{ github.event.pull_request.number }} --comment --body-file review.md`.
+            Always post one, whether or not you found anything. Never use `--approve` or `--request-changes`.
+
+      # The action succeeds even if Claude ended without posting. It reports no conclusion when it skipped
+      # itself because this file differs from the one on main.
+      - name: Check that the review was posted
+        if: steps.review.outputs.conclusion != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STARTED: ${{ steps.start.outputs.time }}
+        run: |
+          set -euo pipefail
+          count=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" |
+            jq --arg started "$STARTED" \
+              'flatten | map(select(.user.login == "claude[bot]" and .submitted_at >= $started)) | length')
+          if [ "$count" -eq 0 ]; then
+            echo "::error::Claude finished without posting a review."
+            exit 1
+          fi

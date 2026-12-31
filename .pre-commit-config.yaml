@@ -1,0 +1,54 @@
+# `bun install` puts these hooks in place, through the `prepare` script in package.json.
+# Run them all by hand with `pre-commit run --all-files`.
+default_install_hook_types: [pre-commit, commit-msg]
+
+repos:
+  - repo: local
+    hooks:
+      - id: lockfile
+        name: Lockfile matches package.json
+        entry: bun install --frozen-lockfile --ignore-scripts
+        language: system
+        stages: [pre-commit]
+        files: ^(package\.json|bun\.lock)$
+        pass_filenames: false
+
+      # The checks from here on run on every commit. They take about a second, and pre-commit does not count a
+      # deleted file as changed, so a `files` pattern would let a commit through that removes a module in use.
+      - id: lint
+        name: Lint
+        entry: bun lint
+        language: system
+        stages: [pre-commit]
+        always_run: true
+        pass_filenames: false
+
+      - id: type-check
+        name: Type-check
+        entry: bun check
+        language: system
+        stages: [pre-commit]
+        always_run: true
+        pass_filenames: false
+
+      - id: tests
+        name: Tests
+        entry: bun test
+        language: system
+        stages: [pre-commit]
+        always_run: true
+        pass_filenames: false
+
+      - id: manifest
+        name: Plugin manifest
+        entry: orca plugin validate .
+        language: system
+        stages: [pre-commit]
+        always_run: true
+        pass_filenames: false
+
+      - id: commit-msg
+        name: Commit message
+        entry: bunx commitlint --edit
+        language: system
+        stages: [commit-msg]
