@@ -1,9 +1,10 @@
 import { composeBrief, type TestEvidence } from '../domain/fix-brief.ts'
-import { canDispatch, type FixDispatch, type FixTarget, fixTargetKey, fixWorkspaceName } from '../domain/fix-dispatch.ts'
+import { canDispatch, type FixDispatch, type FixTarget, fixTargetKey, fixWorkspaceName, hasMerged, targetRepository } from '../domain/fix-dispatch.ts'
 import { type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import type { TestFacts } from '../domain/test-facts.ts'
 import { trackedTests } from '../domain/tracked-test.ts'
 import {
+  type Clock,
   type FixAgentLauncher,
   type LocalProject,
   ok,
@@ -22,6 +23,9 @@ export type FixDispatcher = {
 }
 
 type FixProject = { project: LocalProject; defaultBranch: string }
+type Target<Kind extends FixTarget['kind']> = Extract<FixTarget, { kind: Kind }>
+/** A target with what Mergify knows of it, which is nothing of a check: asked for once, however often it is wanted. */
+type Subject = { target: Target<'check'> } | { target: Target<'test'>; evidence: () => Promise<TestEvidence> }
 
 const NO_FACTS: TestFacts = { profile: null, changes: [], failures: [] }
 const UNKNOWN: Omit<TestEvidence, 'facts'> = { health: null, impact: null, since: null, places: [] }
@@ -32,11 +36,12 @@ export function createFixDispatcher(deps: {
   workspaces: Workspaces
   locator: PullRequestLocator
   store: TrackingStore
+  clock: Clock
   /** Read at each dispatch, so that it follows the settings as they are then. */
   preferences: () => Promise<{ agent: string; asDraft: boolean }>
   refresh: () => Promise<void>
 }): FixDispatcher {
-  const { testHealth, launcher, workspaces, locator, store, refresh } = deps
+  const { testHealth, launcher, workspaces, locator, store, clock, refresh } = deps
   /** The targets being dispatched at: the store knows of a dispatch only once its workspace exists. */
   const inFlight = new Set<string>()
 
@@ -58,7 +63,7 @@ export function createFixDispatcher(deps: {
   }
 
   /** What Mergify knows about a test; the brief does without whatever it will not say. */
-  async function evidenceFor({ repository, testName, testId }: Extract<FixTarget, { kind: 'test' }>): Promise<TestEvidence> {
+  async function evidenceFor({ repository, testName, testId }: Target<'test'>): Promise<TestEvidence> {
     const factsOf = async (id: string | undefined) => (id === undefined ? null : testHealth.facts(repository, id))
     // Without an id, the one with that name tells which test it is.
     const early = testId === null ? null : factsOf(testId)
@@ -70,19 +75,39 @@ export function createFixDispatcher(deps: {
     return { health, impact, since, places, facts: facts?.ok ? facts.value : NO_FACTS }
   }
 
-  async function launchAt(key: string, target: FixTarget, projectId: string | null): Promise<Result<FixDispatch>> {
-    const found = await findProject(target.kind === 'test' ? target.repository : target.pullRequest.repository, projectId)
+  function subjectOf(target: FixTarget): Subject {
+    if (target.kind === 'check') return { target }
+    let asked: Promise<TestEvidence> | undefined
+    return {
+      target,
+      evidence: () => {
+        asked ??= evidenceFor(target)
+        return asked
+      }
+    }
+  }
+
+  /** Only a fix that merged is judged by when its target last failed, so only then is Mergify asked. */
+  async function lastFailureAfter(previous: FixDispatch | undefined, subject: Subject): Promise<number | null> {
+    if (!('evidence' in subject) || !previous || !hasMerged(previous)) return null
+    return (await subject.evidence()).facts.profile?.lastFailureAt ?? null
+  }
+
+  async function launchAt(key: string, subject: Subject, projectId: string | null): Promise<Result<FixDispatch>> {
+    const { target } = subject
+    const found = await findProject(targetRepository(target), projectId)
     if (!found.ok) return found
     const { project, defaultBranch } = found.value
     if (defaultBranch === '') return refuse('no-default-branch')
     const { agent, asDraft } = await deps.preferences()
     const delivery = { defaultBranch, asDraft }
-    const brief = composeBrief(target.kind === 'test' ? { ...delivery, target, test: await evidenceFor(target) } : { ...delivery, target })
+    const brief = composeBrief('evidence' in subject ? { ...delivery, target: subject.target, test: await subject.evidence() } : { ...delivery, target: subject.target })
     const launched = await launcher.launch({ projectId: project.id, name: fixWorkspaceName(target), baseBranch: defaultBranch, agent, brief })
     if (!launched.ok) return launched
     const { workspaceId, branch, agentStarted } = launched.value
-    const dispatch: FixDispatch = { key, target, workspaceId, branch, agentStarted, workspaceSeen: false }
-    await store.update((latest) => ({ ...latest, dispatches: [...latest.dispatches, dispatch] }))
+    const dispatch: FixDispatch = { key, target, workspaceId, branch, agentStarted, workspace: 'awaited', at: clock.now(), pullRequest: null }
+    // In place of the attempt it follows, if there was one.
+    await store.update((latest) => ({ ...latest, dispatches: [...latest.dispatches.filter((earlier) => earlier.key !== key), dispatch] }))
     await refresh()
     return ok(dispatch)
   }
@@ -94,8 +119,11 @@ export function createFixDispatcher(deps: {
       // Claimed before the first await, so that a second press cannot pass the check as well.
       inFlight.add(key)
       try {
-        if (!canDispatch((await store.load()).dispatches, target)) return refuse('duplicate-dispatch')
-        return await launchAt(key, target, projectId)
+        const { dispatches } = await store.load()
+        const subject = subjectOf(target)
+        const lastFailureAt = await lastFailureAfter(dispatches.find((dispatch) => dispatch.key === key), subject)
+        if (!canDispatch(dispatches, target, lastFailureAt)) return refuse('duplicate-dispatch')
+        return await launchAt(key, subject, projectId)
       } finally {
         inFlight.delete(key)
       }

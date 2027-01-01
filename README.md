@@ -22,6 +22,8 @@ work on flaky tests.
   to fix it.
 - **Tests:** see how many of a repository's tests are broken, flaky, quarantined, dormant and healthy, and what
   is known of each. Quarantine one, lift its quarantine or start an agent to fix it.
+- **Fixes:** each test remembers the agent sent at it: when, which pull request it opened and whether the test
+  has failed since that merged. Another agent is offered only once the fix was abandoned or did not hold.
 
 Nothing is quarantined, no quarantine lifted and no agent started, until you press for it.
 

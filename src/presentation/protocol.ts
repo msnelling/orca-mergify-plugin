@@ -1,12 +1,21 @@
 // The panel <-> worker contract, declared once: the panel's page and worker.ts both read it.
 import type { BatchStage } from '../domain/queue.ts'
 import type { PluginSettings } from '../application/settings.ts'
+import type { FixStage } from '../domain/fix-dispatch.ts'
 import type { Health } from '../domain/test-health.ts'
 import type { TestState } from '../domain/tracked-test.ts'
 
 export type ActionResult = { ok: true } | { ok: false; message: string }
-/** `agentStarted` is false when Orca made the workspace but could not start the agent in it. */
-export type FixState = { workspaceId: string; agentStarted: boolean } | null
+/**
+ * An attempt to fix what failed, null when there was none. `workspaceId` is null once its workspace is gone. `at` is when the
+ * agent was sent, null when that was not recorded, and `mergedAt` when its pull request merged: both in epoch milliseconds.
+ */
+export type FixState = {
+  stage: FixStage
+  workspaceId: string | null
+  at: number | null
+  pullRequest: { key: string; number: number; url: string; mergedAt: number | null } | null
+} | null
 /** A test that failed on a pull request. */
 export type TestRow = {
   key: string
@@ -17,6 +26,7 @@ export type TestRow = {
   impact: 'low' | 'medium' | 'high' | null
   quarantined: boolean
   canQuarantine: boolean
+  /** Whether an agent may be sent: the first, or another once the attempt before it is over without success. */
   canFix: boolean
   fix: FixState
 }
@@ -33,6 +43,7 @@ export type QuarantineRow = { byHand: boolean; at: number; reason: string; endsW
 export type FactsRow = {
   failureRate: number | null
   lastFailureAt: number | null
+  lastSuccessAt: number | null
   since: { key: string; number: number; title: string; url: string } | null
   changes: { at: number; health: Health }[]
   failure: { type: string; message: string; count: number } | null

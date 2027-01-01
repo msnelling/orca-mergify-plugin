@@ -1,6 +1,7 @@
 // Snapshots for the panel's tests.
 import { DEFAULT_SETTINGS } from '../application/settings.ts'
-import type { BatchRow, ConnectAttempt, PullRequestRow, QueuePlace, RepositoryView, Snapshot, TestRow, TestsSection, TrackedTestRow, WatchedSummary } from './protocol.ts'
+import type { FixStage } from '../domain/fix-dispatch.ts'
+import type { BatchRow, ConnectAttempt, FixState, PullRequestRow, QueuePlace, RepositoryView, Snapshot, TestRow, TestsSection, TrackedTestRow, WatchedSummary } from './protocol.ts'
 
 export const NOW = 1_798_625_520_000
 const MINUTE = 60_000
@@ -54,6 +55,12 @@ export const test1: TestRow = {
 }
 
 const DAY = 24 * 60 * MINUTE
+/** The pull request of an agent, which merged two days ago unless told otherwise. */
+export const fixPullRequest = { key: 'acme/api#431', number: 431, url: urlOf(431), mergedAt: NOW - 2 * DAY }
+/** An attempt of three days ago whose workspace is still there, and which has no pull request unless one is given. */
+export function fix(stage: FixStage, over: Partial<NonNullable<FixState>> = {}): NonNullable<FixState> {
+  return { stage, workspaceId: 'identity:ws-fix', at: NOW - 3 * DAY, pullRequest: null, ...over }
+}
 /** A flaky test of the repository, that nothing has been done about and nobody has asked about yet. */
 export function tracked(testId: string, shortName: string, file: string | null, over: Partial<TrackedTestRow> = {}): TrackedTestRow {
   const testName = file === null ? shortName : `tests/${file} > ${shortName}`
@@ -68,7 +75,7 @@ const heldRow = { state: 'quarantined', canQuarantine: false, canLift: true } as
 export const knownTest = tracked('t-4', 'opens the details of that row', 'audit-log.spec.ts', {
   group: 'Audit-log row activation', impact: 'low', since: NOW - 9 * 60 * MINUTE, places: ['Nightly, e2e-flaky-detection'],
   facts: {
-    failureRate: 0.006, lastFailureAt: NOW - 9 * 60 * MINUTE, since: { key: 'acme/api#580', number: 580, title: 'Regenerate the release notes', url: urlOf(580) },
+    failureRate: 0.006, lastFailureAt: NOW - 9 * 60 * MINUTE, lastSuccessAt: NOW - 20 * MINUTE, since: { key: 'acme/api#580', number: 580, title: 'Regenerate the release notes', url: urlOf(580) },
     changes: [{ at: NOW - 71 * DAY, health: 'healthy' }, { at: NOW - 9 * 60 * MINUTE, health: 'flaky' }],
     failure: { type: 'Error', message: 'expect(locator).toHaveText(expected) failed\nExpected: "d2"\nReceived: "d1"', count: 1 }, otherFailures: 0
   }
@@ -81,7 +88,7 @@ export const tests: TrackedTestRow[] = [
   tracked('t-5', 'retries a failed webhook', 'webhook.test.ts', { ...heldRow, health: 'healthy', impact: null, since: null, canFix: false, quarantines: [{ byHand: true, at: NOW - 11 * DAY, reason: 'Times out', endsWhenHealthy: false, covers: null }] }),
   tracked('t-1', 'totals include the late fee', 'invoice-totals.test.ts', { health: 'broken', since: NOW - 2 * DAY }),
   quarantinedTest,
-  tracked('t-3', 'paginates past the last page', 'export.spec.ts', { canFix: false, fix: { workspaceId: 'identity:ws-fix', agentStarted: true } }),
+  tracked('t-3', 'paginates past the last page', 'export.spec.ts', { canFix: false, fix: fix('working', { at: NOW - 3 * 60 * MINUTE }) }),
   knownTest,
   tracked('t-6', 'imports a legacy report', 'legacy-import.test.ts', { health: 'dormant', impact: null, since: NOW - 21 * DAY, canQuarantine: false, canFix: false })
 ]

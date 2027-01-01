@@ -56,19 +56,19 @@ const failure = (over: Partial<TestFailure> = {}): TestFailure => ({ exceptionTy
 const factsOf = (over: Partial<TestFacts> = {}) => rowOf({ facts: new Map([['t-1', { profile: null, changes: [], failures: [], ...over }]]) }).facts
 
 test('the facts name the pull request of the latest change, and the latest failure', () => {
-  const profile = { failureRate: 0.006, successRate: 0.994, lastFailureAt: AT, lastSuccessAt: null, file: null, functionName: null, framework: null, frameworkVersion: null, language: null }
+  const profile = { failureRate: 0.006, successRate: 0.994, lastFailureAt: AT, lastSuccessAt: AT + 1, file: null, functionName: null, framework: null, frameworkVersion: null, language: null }
   const changes = [
     { at: 1, health: 'flaky' as const, exceptionType: null, pullRequest: { number: 512, title: 'Older' } },
     { at: AT, health: 'broken' as const, exceptionType: 'Error', pullRequest: { number: 580, title: 'Regenerate the release notes' } }
   ]
   assert.deepEqual(factsOf({ profile, changes, failures: [failure({ exceptionType: 'Old', lastAt: 1 }), failure({ count: 3 })] }), {
-    failureRate: 0.006, lastFailureAt: AT, since: { key: 'acme/api#580', number: 580, title: 'Regenerate the release notes', url: 'https://github.com/acme/api/pull/580' },
+    failureRate: 0.006, lastFailureAt: AT, lastSuccessAt: AT + 1, since: { key: 'acme/api#580', number: 580, title: 'Regenerate the release notes', url: 'https://github.com/acme/api/pull/580' },
     changes: [{ at: 1, health: 'flaky' }, { at: AT, health: 'broken' }], failure: { type: 'Error', message: 'Expected: "d2"', count: 3 }, otherFailures: 1
   })
 })
 
 test('facts that Mergify does not tell are null; those that could not be read are told as such', () => {
-  assert.deepEqual(factsOf(), { failureRate: null, lastFailureAt: null, since: null, changes: [], failure: null, otherFailures: 0 })
+  assert.deepEqual(factsOf(), { failureRate: null, lastFailureAt: null, lastSuccessAt: null, since: null, changes: [], failure: null, otherFailures: 0 })
   assert.equal(rowOf({ facts: new Map([['t-1', 'unreadable']]) }).facts, 'unreadable')
 })
 

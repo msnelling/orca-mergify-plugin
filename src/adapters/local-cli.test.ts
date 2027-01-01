@@ -221,6 +221,42 @@ test('a pull request gh found by number, not by branch, is not the branch’s', 
     assert.deepEqual(await cli(() => answered(PR_412)).cli.pullRequest('/w', branch), ok(null))
 })
 
+const FIX_BRANCH = 'fix/flaky-test-login-timeout'
+const FIX_431 = { number: 431, state: 'MERGED', isDraft: false, headRefName: FIX_BRANCH, createdAt: '2026-12-29T09:00:00Z', mergedAt: '2026-12-30T09:00:00Z' }
+const OPENED_AT = Date.parse(FIX_431.createdAt)
+
+test('what became of a branch is asked by the name of the repository, as its checkout may be gone, and tells when it was opened and merged', async () => {
+  const x = cli(() => answered(FIX_431))
+  assert.deepEqual(await x.cli.branchPullRequest(API_REPO, FIX_BRANCH), ok({ number: 431, state: 'merged', openedAt: OPENED_AT, mergedAt: Date.parse('2026-12-30T09:00:00Z') }))
+  assert.deepEqual(x.exec.calls, [{ file: 'gh', args: ['pr', 'view', '-R', 'acme/api', '--json', 'number,state,isDraft,headRefName,createdAt,mergedAt', '--', FIX_BRANCH], options: { cwd: undefined, timeoutMs: 15_000 } }])
+})
+
+test('a branch whose pull request has not merged has no time of merging', async () => {
+  const asked = (wire: object) => cli(() => answered({ ...FIX_431, ...wire })).cli.branchPullRequest(API_REPO, FIX_BRANCH)
+  assert.deepEqual(await asked({ state: 'OPEN', mergedAt: null }), ok({ number: 431, state: 'open', openedAt: OPENED_AT, mergedAt: null }))
+  assert.deepEqual(await asked({ state: 'OPEN', isDraft: true, mergedAt: null }), ok({ number: 431, state: 'draft', openedAt: OPENED_AT, mergedAt: null }))
+  assert.deepEqual(await asked({ state: 'CLOSED', mergedAt: null }), ok({ number: 431, state: 'closed', openedAt: OPENED_AT, mergedAt: null }))
+})
+
+test('a branch without a pull request, or one gh took for a number, has none; a failure says nothing either way', async () => {
+  const asked = (script: ExecScript, branch = FIX_BRANCH) => cli(script).cli.branchPullRequest(API_REPO, branch)
+  assert.deepEqual(await asked(() => failed(1, `no pull requests found for branch "${FIX_BRANCH}"`)), ok(null))
+  assert.deepEqual(await asked(() => answered(FIX_431), '431'), ok(null))
+  assert.deepEqual(await asked(() => failed(1, 'HTTP 502')), refusedBy('gh', 'unknown'))
+  assert.deepEqual(await asked(() => answered({ number: '431' })), refusedBy('gh', 'unexpected-response'))
+})
+
+test('what became of a branch is kept until it is as old as asked for', async () => {
+  const x = cli(() => answered(FIX_431))
+  await x.cli.branchPullRequest(API_REPO, FIX_BRANCH, { maxAgeMs: 60_000 })
+  x.clock.advance(59_999)
+  await x.cli.branchPullRequest(API_REPO, FIX_BRANCH, { maxAgeMs: 60_000 })
+  assert.equal(x.exec.calls.length, 1)
+  x.clock.advance(1)
+  await x.cli.branchPullRequest(API_REPO, FIX_BRANCH, { maxAgeMs: 60_000 })
+  assert.equal(x.exec.calls.length, 2)
+})
+
 test('exit 4 is gh not logged in; a missing gh is cli-missing; a timeout is unavailable; other failures are unknown', async () => {
   assert.deepEqual(await cli(() => failed(4, 'gh auth login')).cli.pullRequest('/w', 'b'), refusedBy('gh', 'cli-not-logged-in'))
   assert.deepEqual(await cli(throwing(new ProgramMissingError())).cli.pullRequest('/w', 'b'), refusedBy('gh', 'cli-missing'))

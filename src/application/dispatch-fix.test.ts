@@ -4,7 +4,7 @@ import { testReading } from '../domain/fixtures.ts'
 import type { FixTarget } from '../domain/fix-dispatch.ts'
 import type { TestFacts } from '../domain/test-facts.ts'
 import { createFixDispatcher } from './dispatch-fix.ts'
-import { fakeLauncher, fakeLocator, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
+import { fakeClock, fakeLauncher, fakeLocator, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
 import { EMPTY_TRACKING, type FixAgentLauncher, type LaunchedFix, type LocalProject, ok, type Result, refuse, type TestHealth, type TrackingState } from './ports.ts'
 import { dispatchLogin, project, ref409, repo } from './watch-harness.ts'
 
@@ -15,6 +15,7 @@ const checkLint: FixTarget = { kind: 'check', pullRequest: ref409, checkName: 'b
 const launched: LaunchedFix = { workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true }
 
 const at = Date.parse('2026-12-31T02:25:46Z')
+const SENT_AT = at + 3_600_000
 const loginReading = testReading({ since: at })
 const loginFacts: TestFacts = {
   profile: { failureRate: 0.082, successRate: 0.918, lastFailureAt: at, lastSuccessAt: at, file: null, functionName: null, framework: null, frameworkVersion: null, language: null },
@@ -73,6 +74,7 @@ function make(over: Overrides = {}) {
     workspaces,
     locator,
     store,
+    clock: fakeClock(SENT_AT),
     preferences: async () => ({ agent: 'claude', asDraft: over.asDraft ?? false }),
     refresh: async () => {
       refreshes += 1
@@ -88,7 +90,7 @@ test('a backlog test is fixed in the first local project of its repository, from
   const sent = m.sent()
   assert.deepEqual({ ...sent, brief: undefined }, { projectId: 'p-api', name: 'fix-flaky-test-login-timeout', baseBranch: 'main', agent: 'claude', brief: undefined })
   for (const part of ['test_login_timeout', 'Now: flaky, high impact', 'TimeoutError', 'CI, unit', '8.2%', 'Since: 2026-12-31T02:25:46.000Z', '#405']) assert.ok(sent.brief.includes(part), part)
-  const record = { key: 'test:acme/api:test_login_timeout', target: testLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true, workspaceSeen: false }
+  const record = { key: 'test:acme/api:test_login_timeout', target: testLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true, workspace: 'awaited', at: SENT_AT, pullRequest: null }
   assert.deepEqual(r, ok(record))
   assert.deepEqual(m.store.current().dispatches, [record])
   assert.equal(m.refreshes(), 1)
@@ -124,6 +126,34 @@ test('a second dispatch at the same target is refused without launching', async 
   const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] } })
   assert.deepEqual(await m.fix.dispatch(testLogin, null), refuse('duplicate-dispatch'))
   assert.equal(m.launcher.calls.length, 0)
+})
+
+test('another agent is sent in place of an attempt that was abandoned, which is then forgotten', async () => {
+  const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [{ ...dispatchLogin, workspaceId: 'identity:ws-old', workspace: 'gone' }] } })
+  assert.equal((await m.fix.dispatch(testLogin, null)).ok, true)
+  assert.deepEqual(m.store.current().dispatches.map(({ workspaceId, workspace, at: sentAt }) => [workspaceId, workspace, sentAt]), [['identity:ws-fix', 'awaited', SENT_AT]])
+})
+
+for (const [mergedAt, allowed] of [[at - 1, true], [at, false]] as const) {
+  test(`after a fix merged, another agent is ${allowed ? 'sent once the test has failed since' : 'refused while the test has not failed since'}`, async () => {
+    const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [{ ...dispatchLogin, pullRequest: { number: 431, state: 'merged', mergedAt } }] } })
+    const result = await m.fix.dispatch(testLogin, null)
+    assert.deepEqual(allowed ? result.ok : result, allowed ? true : refuse('duplicate-dispatch'))
+    assert.equal(m.launcher.calls.length, allowed ? 1 : 0)
+    // What Mergify knows of the test is read once, for the decision and for the brief.
+    assert.equal(m.testHealth.calls.filter(({ method }) => method === 'facts').length, 1)
+  })
+}
+
+test('when Mergify will not tell of the test, a merged fix is not said to have failed', async () => {
+  const m = make({ facts: refuse('unavailable'), tracking: { ...EMPTY_TRACKING, dispatches: [{ ...dispatchLogin, pullRequest: { number: 431, state: 'merged', mergedAt: at - 1 } }] } })
+  assert.deepEqual(await m.fix.dispatch(testLogin, null), refuse('duplicate-dispatch'))
+})
+
+test('Mergify is not asked about a test whose attempt is still under way', async () => {
+  const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] } })
+  await m.fix.dispatch(testLogin, null)
+  assert.equal(m.testHealth.calls.length, 0)
 })
 
 test('two presses at once launch one workspace', async () => {

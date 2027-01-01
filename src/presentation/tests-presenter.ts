@@ -53,6 +53,7 @@ function factsRow(repository: RepositoryRef, facts: TestFacts): FactsRow {
   return {
     failureRate: profile?.failureRate ?? null,
     lastFailureAt: profile?.lastFailureAt ?? null,
+    lastSuccessAt: profile?.lastSuccessAt ?? null,
     since: cause && ref && { key: pullRequestKey(ref), number: cause.number, title: cause.title, url: pullRequestUrl(ref) },
     changes: changes.map(({ at, health }) => ({ at, health })),
     failure: failure && { type: failure.exceptionType, message: firstLines(failure.message), count: failure.count },

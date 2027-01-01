@@ -5,7 +5,7 @@ import type { QueueStanding } from '../../domain/queue.ts'
 import { mountOrca, unavailable } from './mount.ts'
 import { createTrackingStore } from './tracking-store.ts'
 
-/** Every standing kind, both fix targets and every nullable field both ways. */
+/** Every standing kind, both fix targets, every state of a fix and every nullable field both ways. */
 function everyShape(): TrackingState {
   const base = stored409LeftWithFlakyLogin.pullRequests['acme/api#409']
   if (!base) throw new Error('the fixture has no #409')
@@ -23,7 +23,9 @@ function everyShape(): TrackingState {
     lastSeenAt: { 'acme/api': 1 },
     dispatches: [
       dispatchLogin,
-      { ...dispatchLogin, key: 'check', branch: null, target: { kind: 'check', pullRequest: ref412, checkName: 'ci' } }
+      { ...dispatchLogin, key: 'check', branch: null, at: null, workspace: 'awaited', target: { kind: 'check', pullRequest: ref412, checkName: 'ci' } },
+      { ...dispatchLogin, key: 'merged', workspace: 'gone', pullRequest: { number: 431, state: 'merged', mergedAt: 2 } },
+      { ...dispatchLogin, key: 'open', pullRequest: { number: 432, state: 'open', mergedAt: null } }
     ]
   }
 }
@@ -57,6 +59,14 @@ test('what an earlier version stored still loads, its missing facts unknown', as
   assert.deepEqual(loaded, { ...stored409Left, pullRequests: { 'acme/api#409': { ...row, title: '', updatedAt: null, checks: null, base: null } } })
 })
 
+test('a fix that an earlier version stored still loads: its workspace as it was seen, and nothing known of when or of a pull request', async () => {
+  const { workspace, at, pullRequest, ...older } = dispatchLogin
+  const dispatches = [{ ...older, workspaceSeen: true }, { ...older, key: 'unseen', workspaceSeen: false }]
+  const m = await mountOrca({ storage: { tracking: { ...EMPTY_TRACKING, dispatches } as never } })
+  const loaded = await createTrackingStore(m.orca).load()
+  assert.deepEqual(loaded.dispatches, [{ ...older, workspace: 'listed', at: null, pullRequest: null }, { ...older, key: 'unseen', workspace: 'awaited', at: null, pullRequest: null }])
+})
+
 test('nothing stored is the empty state', async () => {
   assert.deepEqual(await createTrackingStore((await mountOrca({})).orca).load(), EMPTY_TRACKING)
 })
@@ -74,7 +84,9 @@ for (const bad of [
   { pullRequests: { 'acme/api#409': { ...row409, standing: { kind: 'queued', entry: { number: 409 } } } }, lastSeenAt: {}, dispatches: [] },
   { pullRequests: { 'acme/api#409': { ...row409, checks: { passed: 1 } } }, lastSeenAt: {}, dispatches: [] },
   { pullRequests: {}, lastSeenAt: {}, dispatches: [{ ...dispatchLogin, target: { kind: 'toString' } }] },
-  { pullRequests: {}, lastSeenAt: {}, dispatches: [{ ...dispatchLogin, workspaceSeen: 'no' }] }
+  { pullRequests: {}, lastSeenAt: {}, dispatches: [{ ...dispatchLogin, workspace: 'no' }] },
+  { pullRequests: {}, lastSeenAt: {}, dispatches: [(({ workspace, ...rest }) => rest)(dispatchLogin)] },
+  { pullRequests: {}, lastSeenAt: {}, dispatches: [{ ...dispatchLogin, pullRequest: { number: 431, state: 'exploded', mergedAt: null } }] }
 ])
   test(`stored ${JSON.stringify(bad).slice(0, 120)} is discarded for the empty state`, async () => {
     const m = await mountOrca({ storage: { tracking: bad as never } })

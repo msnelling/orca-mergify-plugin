@@ -17,6 +17,7 @@ import { createConnection } from './application/connection.ts'
 import { createCurrentRepository } from './application/current-repository.ts'
 import { createPullRequestDiscovery } from './application/discover-pull-requests.ts'
 import { createFixDispatcher } from './application/dispatch-fix.ts'
+import { createFixLookout } from './application/follow-fixes.ts'
 import { type Clock, type Notifier, ok, type Result, refuse } from './application/ports.ts'
 import { createPullRequestOpener } from './application/open-pull-request.ts'
 import { createQueueActions } from './application/queue-pull-request.ts'
@@ -69,6 +70,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
       shown: () => current.held()?.repository ?? null,
       includesOthers: async () => (await settings.read()).showPullRequestsFrom === 'everyone'
     }),
+    lookout: createFixLookout({ locator: cli }),
     store,
     notifier: announcer,
     clock,
@@ -111,6 +113,7 @@ export function wire(orca: OrcaWorkerApi, edge: Edge): void {
     workspaces,
     locator: cli,
     store,
+    clock,
     preferences: async () => {
       const { fixAgent, fixPullRequestsAs } = await settings.read()
       return { agent: fixAgent, asDraft: fixPullRequestsAs === 'draft' }

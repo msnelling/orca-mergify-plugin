@@ -3,7 +3,7 @@ import { rateText } from '../../domain/test-facts.ts'
 import type { Health } from '../../domain/test-health.ts'
 import { isIn, type TestFilter } from '../../domain/tracked-test.ts'
 import type { FactsRow, Figure, FixRequest, QuarantineRow, TestFigures, TestsSection, TrackedTestRow } from '../protocol.ts'
-import { agentBadge, fixControls, quarantineButton } from './fix-view.ts'
+import { agentBadge, attemptLine, fixControls, quarantineButton } from './fix-view.ts'
 import { type Html, html, type Part } from './html.ts'
 import { type IconName, icon } from './icons.ts'
 import { type PanelModel, type Press, type RequestPress, TESTS } from './model.ts'
@@ -101,7 +101,8 @@ const fact = (label: string, value: Part): Part => value !== null && value !== '
 
 function factList(model: PanelModel, { group, places }: TrackedTestRow, facts: FactsRow | null, now: number): Html {
   const since = facts?.since
-  return html`<dl>${fact('Fails', facts && failsText(facts, now))}${fact('Since', since ? opener(model, since.key, since.url, html`<i>#${since.number}</i> ${since.title}`) : null)}
+  const passedAt = facts?.lastSuccessAt ?? null
+  return html`<dl>${fact('Fails', facts && failsText(facts, now))}${fact('Last passed', passedAt === null ? null : ago(passedAt, now))}${fact('Since', since ? opener(model, since.key, since.url, html`<i>#${since.number}</i> ${since.title}`) : null)}
     ${fact('In', group)}${fact('Runs in', placesText(places))}</dl>`
 }
 
@@ -150,7 +151,7 @@ function testRow(model: PanelModel, row: TrackedTestRow, active: TestFilter | nu
   return html`<li id="${subject}"><details${facts === null && html` data-opens="${JSON.stringify(reading)}"`}>
     <summary class="row test">${icon(...HEALTH_ICON[health ?? 'dormant'])}<span class="grow"><span class="name" title="${testName}">${shortName}</span>${about !== '' && html`<span class="name fine">${file === null ? capitalised(about) : about}</span>`}</span>
       ${standing(row, active)}${icon('chevron-right', 'chevron')}</summary>
-    <div class="details">${quarantines.map((quarantine) => quarantineLine(quarantine, isNamed, now))}${factList(model, row, facts === 'unreadable' ? null : facts, now)}${details(model, row, reading, now)}
+    <div class="details">${fix && attemptLine(model, fix, now)}${quarantines.map((quarantine) => quarantineLine(quarantine, isNamed, now))}${factList(model, row, facts === 'unreadable' ? null : facts, now)}${details(model, row, reading, now)}
       ${controls.some(Boolean) && html`<div class="choices">${controls}</div>`}</div></details>${refusalAt(model, subject)}</li>`
 }
 

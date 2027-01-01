@@ -10,6 +10,7 @@ import { EMPTY_TRACKING, ok, refuse, type TestHealth, type TrackingState } from 
 import { createTestBacklog } from './test-backlog.ts'
 import { dispatchLogin, flakyLogin, repo, webRepo } from './watch-harness.ts'
 
+const flakyLoginTarget = { kind: 'test', repository: repo, testName: flakyLogin.name, testId: flakyLogin.testId } as const
 const broken = testReading({ testId: 't-invoice', name: 'test_invoice_totals', health: 'broken' })
 const dormant = testReading({ testId: 't-import', name: 'test_import', health: 'dormant' })
 const list = (...readings: TestReading[]) => ok({ readings, truncated: false })
@@ -153,6 +154,14 @@ test('the reason names the branch of an agent already dispatched at that test', 
   assert.equal(m.callsTo('quarantine')[0]?.args[2], 'Quarantined from the Mergify plugin for Orca; a fix is in progress on fix/flaky-test-login-timeout.')
 })
 
+for (const [what, over] of [['merged', { pullRequest: { number: 431, state: 'merged', mergedAt: 5 } }], ['was given up', { workspace: 'gone' }]] as const) {
+  test(`the reason does not name the branch of a fix that ${what}`, async () => {
+    const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [{ ...dispatchLogin, ...over }] } })
+    await m.backlog.quarantine(repo, 'test_login_timeout')
+    assert.equal(m.callsTo('quarantine')[0]?.args[2], 'Quarantined from the Mergify plugin for Orca.')
+  })
+}
+
 test('lifting removes every quarantine of the test, reads the tests again and refreshes', async () => {
   const m = make({ unhealthy: list(testReading({ state: 'quarantined' })), quarantines: quarantinesOf(quarantined(), quarantined({ id: 'q-2', job: 'e2e' }), quarantined({ id: 'q-old', branch: 'release' }), quarantined({ id: 'q-9', testId: 't-9' })) })
   await m.backlog.select(repo)
@@ -206,6 +215,25 @@ test('reading the tests again reads the facts again of those that were asked for
   await m.backlog.select(repo)
   assert.deepEqual([...(m.backlog.current()?.facts ?? [])], [['t-login', factsAt(2)]])
   assert.deepEqual(m.callsTo('facts').map(({ args }) => args[1]), ['t-login', 't-invoice', 't-login'])
+})
+
+const mergedLogin = { ...dispatchLogin, pullRequest: { number: 431, state: 'merged', mergedAt: 5 } } as const
+
+test('the facts of a listed test whose fix merged are read with the list, as they tell whether it has failed since', async () => {
+  const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [mergedLogin] }, unhealthy: list(testReading(), broken), verdicts: ok([flakyLogin]) })
+  m.testHealth.facts = async () => ok(factsAt(1))
+  await m.backlog.select(repo)
+  assert.deepEqual([...(m.backlog.current()?.facts ?? [])], [['t-login', factsAt(1)]])
+  await m.backlog.select(repo)
+  assert.deepEqual(m.callsTo('facts').map(({ args }) => args[1]), ['t-login', 't-login'])
+})
+
+test('no facts are read for a fix that has not merged, nor for one of another repository or of a test that is not listed', async () => {
+  const elsewhere = { ...mergedLogin, key: 'web', target: { ...flakyLoginTarget, repository: webRepo } }
+  const unlisted = { ...mergedLogin, key: 'unlisted', target: { ...flakyLoginTarget, testName: 'test_gone' } }
+  const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin, elsewhere, unlisted] }, unhealthy: list(testReading(), broken), verdicts: ok([flakyLogin]) })
+  await m.backlog.select(repo)
+  assert.equal(m.callsTo('facts').length, 0)
 })
 
 for (const leave of ['select', 'reset'] as const) {

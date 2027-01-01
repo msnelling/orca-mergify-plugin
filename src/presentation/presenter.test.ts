@@ -10,6 +10,7 @@ import { dispatchLogin, flakyLogin, merge405, readingOf, ref409, ref412, ref418,
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import type { FixDispatch } from '../domain/fix-dispatch.ts'
 import { type ChecksProgress, parseRepositoryKey, type PullRequestState, pullRequestKey, type QueueMerge, type QueueStanding, type RepositoryRef } from '../domain/queue.ts'
+import type { TestFacts } from '../domain/test-facts.ts'
 import type { TestAvailability, TestVerdict } from '../domain/test-health.ts'
 import { describeRefusal, present, presentNotice, presentStatusBar, toActionResult } from './presenter.ts'
 import type { PullRequestRow, RepositoryView, Snapshot } from './protocol.ts'
@@ -210,14 +211,58 @@ test('a failed row whose tests are not learnt yet lists none, and offers no Fix 
   assert.deepEqual([left.tests, left.failedChecks.map((c) => c.canFix)], [[], [false]])
 })
 
-test('a target with an agent at work shows the workspace instead of the Fix offer', () => {
-  const [t] = shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }], dispatches: [dispatchLogin] })).pullRequests[0].tests
-  assert.deepEqual([t.key, t.canFix, t.fix], ['test:acme/api:test_login_timeout', false, { workspaceId: 'identity:ws-fix', agentStarted: true }])
+const failedLogin = { ...left409, failedTests: [flakyLogin] }
+const fixOf = (dispatch: FixDispatch, backlog: BacklogView | null = null) => shown(state({ rows: [failedLogin], dispatches: [dispatch] }), backlog).pullRequests[0].tests[0]
+const mergedFix: FixDispatch = { ...dispatchLogin, workspace: 'gone', pullRequest: { number: 431, state: 'merged', mergedAt: 5000 } }
+const failedAt = (lastFailureAt: number | null): TestFacts => ({
+  profile: { failureRate: 0.1, successRate: 0.9, lastFailureAt, lastSuccessAt: null, file: null, functionName: null, framework: null, frameworkVersion: null, language: null },
+  changes: [],
+  failures: []
+})
+
+test('a target with an agent at work shows the attempt in place of the Fix offer', () => {
+  const t = fixOf(dispatchLogin)
+  assert.deepEqual([t.key, t.canFix, t.fix], ['test:acme/api:test_login_timeout', false, { stage: 'working', workspaceId: 'identity:ws-fix', at: dispatchLogin.at, pullRequest: null }])
 })
 
 test('a workspace whose agent did not start is not passed off as an agent at work', () => {
-  const [t] = shown(state({ rows: [{ ...left409, failedTests: [flakyLogin] }], dispatches: [{ ...dispatchLogin, agentStarted: false }] })).pullRequests[0].tests
-  assert.equal(t.fix?.agentStarted, false)
+  assert.equal(fixOf({ ...dispatchLogin, agentStarted: false }).fix?.stage, 'not-started')
+})
+
+test('an attempt tells of its pull request, and no longer of a workspace that is gone', () => {
+  const t = fixOf({ ...dispatchLogin, workspace: 'gone', pullRequest: { number: 431, state: 'open', mergedAt: null } })
+  assert.deepEqual([t.canFix, t.fix], [false, { stage: 'open', workspaceId: null, at: dispatchLogin.at, pullRequest: { key: 'acme/api#431', number: 431, url: 'https://github.com/acme/api/pull/431', mergedAt: null } }])
+})
+
+test('another agent is offered once the attempt was given up, with what became of it', () => {
+  const t = fixOf({ ...dispatchLogin, workspace: 'gone' })
+  assert.deepEqual([t.canFix, t.fix?.stage], [true, 'abandoned'])
+})
+
+test('no other agent is offered for what is not offered a fix, though the attempt at it was given up', () => {
+  const broken = { ...flakyLogin, health: 'broken' as const }
+  const [t] = shown(state({ rows: [{ ...left409, failedTests: [broken] }], dispatches: [{ ...dispatchLogin, workspace: 'gone' }] })).pullRequests[0].tests
+  assert.deepEqual([t.canFix, t.fix?.stage], [false, 'abandoned'])
+})
+
+test('a fix that merged is judged by when its test last failed, as the facts held for the repository tell', () => {
+  const held = (facts: BacklogView['facts']) => view('available', { facts })
+  const judged = (backlog: BacklogView | null) => {
+    const { canFix, fix } = fixOf(mergedFix, backlog)
+    return [fix?.stage, canFix]
+  }
+  assert.deepEqual(judged(held(new Map([['t-login', failedAt(5001)]]))), ['failed-again', true])
+  assert.deepEqual(judged(held(new Map([['t-login', failedAt(5000)]]))), ['merged', false])
+  assert.deepEqual(judged(held(new Map([['t-login', failedAt(null)]]))), ['merged', false])
+  assert.deepEqual(judged(held(new Map([['t-login', 'unreadable']]))), ['merged', false])
+  assert.deepEqual(judged(null), ['merged', false])
+  assert.deepEqual(judged({ ...held(new Map([['t-login', failedAt(5001)]])), repository: webRepo }), ['merged', false])
+})
+
+test('in the list of tests too, another agent is offered once the test has failed after its fix merged', () => {
+  const rows = (lastFailureAt: number) => testsOf(state({ dispatches: [mergedFix] }), view('available', { tests: [trackedLogin], facts: new Map([['t-login', failedAt(lastFailureAt)]]) })).rows
+  assert.deepEqual(rows(5001).map(({ canFix, fix }) => [canFix, fix?.stage]), [[true, 'failed-again']])
+  assert.deepEqual(rows(4000).map(({ canFix, fix }) => [canFix, fix?.stage]), [[false, 'merged']])
 })
 
 test('only the focused repository is shown, under its name', () => {
@@ -523,7 +568,7 @@ test("every refusal code has its own sentence, and Mergify's detail follows when
   for (const s of sentences) assert.ok(s.length > 0 && s.endsWith('.'))
   assert.equal(describeRefusal({ code: 'not-queueable', detail: 'The pull request is closed.' }), 'Mergify cannot queue this pull request. The pull request is closed.')
   assert.deepEqual(toActionResult(ok(1)), { ok: true })
-  assert.deepEqual(toActionResult(refuse('duplicate-dispatch')), { ok: false, message: 'An agent is already working on this.' })
+  assert.deepEqual(toActionResult(refuse('duplicate-dispatch')), { ok: false, message: 'This has already been sent to an agent.' })
 })
 
 test('a refusal from a command line tool names the tool', () => {

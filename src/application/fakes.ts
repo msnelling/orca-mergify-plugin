@@ -102,6 +102,7 @@ export function fakeLocator() {
     pullRequest: async () => ok(null),
     pullRequestByNumber: async () => ok(null),
     openPullRequests: async () => ok([]),
+    branchPullRequest: async () => ok(null),
     forget: () => {}
   })
 }

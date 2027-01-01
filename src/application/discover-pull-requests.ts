@@ -16,7 +16,8 @@ export type Discovery = {
   /** The other open ones of the repository on show, which is told by key, with how they were last known to stand. Null unless they are to be shown. */
   others: { repository: string; rows: Rows } | null
   repositories: LocalRepositories
-  listedWorkspaces: ReadonlySet<string>
+  /** By id, the branch each listed workspace is on. */
+  listedWorkspaces: ReadonlyMap<string, string | null>
   /** What GitHub says of a pull request now; its last known state when there is no such pull request. */
   freshState(row: TrackedPullRequest): Promise<FreshState>
 }
@@ -201,7 +202,7 @@ export function createPullRequestDiscovery({ locator, workspaces, shown: reposit
         rows,
         others: listedOthers && { ...listedOthers, rows: rowsWhere(listedOthers.rows, (_, key) => !(key in rows)) },
         repositories,
-        listedWorkspaces: new Set(local.map(({ id }) => id)),
+        listedWorkspaces: new Map(local.map(({ id, branch }) => [id, branch])),
         freshState: async (row) => {
           if (isOutOfReach(row.ref)) return isAnyUnknown ? null : 'out-of-reach'
           return freshState(row, report)

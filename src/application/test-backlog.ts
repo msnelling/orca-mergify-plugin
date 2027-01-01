@@ -1,4 +1,4 @@
-import { type FixDispatch, fixTargetKey, hasEnded } from '../domain/fix-dispatch.ts'
+import { type FixDispatch, fixStage, fixTargetKey, hasEnded, hasMerged, isUnderWay } from '../domain/fix-dispatch.ts'
 import { type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import type { TestFacts } from '../domain/test-facts.ts'
 import { isHealthyTest, quarantineReason, type TestAvailability } from '../domain/test-health.ts'
@@ -89,11 +89,18 @@ export function createTestBacklog(deps: {
     return true
   }
 
-  /** Those that were asked for before; of a test that is no longer listed they are forgotten. */
+  /** The listed tests whose fix merged: when they last failed tells whether it has held. */
+  async function testsWithMergedFix(repository: RepositoryRef): Promise<string[]> {
+    const mended = new Set((await dispatchesAt(repository)).flatMap(({ dispatch, testName }) => (hasMerged(dispatch) ? [testName] : [])))
+    return (view?.tests ?? []).flatMap(({ name, testId }) => (mended.has(name) ? [testId] : []))
+  }
+
+  /** Those that were asked for before, and those of tests whose fix merged; of a test that is no longer listed they are forgotten. */
   async function readFactsAgain(repository: RepositoryRef): Promise<void> {
     const listed = new Set(view?.tests.map(({ testId }) => testId))
     for (const testId of facts.keys()) if (!listed.has(testId)) facts.delete(testId)
-    await Promise.all([...facts.keys()].map((testId) => readFacts(repository, testId)))
+    const wanted = new Set([...facts.keys(), ...(await testsWithMergedFix(repository))])
+    await Promise.all([...wanted].map((testId) => readFacts(repository, testId)))
   }
 
   async function readFacts(repository: RepositoryRef, testId: string): Promise<void> {
@@ -117,12 +124,17 @@ export function createTestBacklog(deps: {
     return selected !== null && repositoryKey(selected.repository) === repositoryKey(repository)
   }
 
-  /** Ends the dispatches at tests of this repository that are healthy again. Answers whether any did. */
-  async function endHealthyDispatches(repository: RepositoryRef): Promise<boolean> {
-    const own = (await store.load()).dispatches.flatMap((dispatch) => {
+  /** The attempts at tests of this repository, each with the name of its test. */
+  async function dispatchesAt(repository: RepositoryRef): Promise<{ dispatch: FixDispatch; testName: string }[]> {
+    return (await store.load()).dispatches.flatMap((dispatch) => {
       const { target } = dispatch
       return target.kind === 'test' && repositoryKey(target.repository) === repositoryKey(repository) ? [{ dispatch, testName: target.testName }] : []
     })
+  }
+
+  /** Ends the dispatches at tests of this repository that are healthy again. Answers whether any did. */
+  async function endHealthyDispatches(repository: RepositoryRef): Promise<boolean> {
+    const own = await dispatchesAt(repository)
     if (own.length === 0) return false
     const verdicts = await testHealth.verdicts(repository, own.map(({ testName }) => testName))
     if (!verdicts.ok) return false
@@ -132,9 +144,11 @@ export function createTestBacklog(deps: {
     return true
   }
 
-  async function dispatchAt(repository: RepositoryRef, testName: string): Promise<FixDispatch | undefined> {
+  /** The branch on which a fix for the test is still to come. */
+  async function fixBranchOf(repository: RepositoryRef, testName: string): Promise<string | null> {
     const key = fixTargetKey({ kind: 'test', repository, testName, testId: null })
-    return (await store.load()).dispatches.find((dispatch) => dispatch.key === key)
+    const dispatch = (await store.load()).dispatches.find((one) => one.key === key)
+    return dispatch && isUnderWay(fixStage(dispatch, null)) ? dispatch.branch : null
   }
 
   return {
@@ -148,8 +162,7 @@ export function createTestBacklog(deps: {
     },
     current: () => view,
     quarantine: async (repository, testName) => {
-      const branch = (await dispatchAt(repository, testName))?.branch ?? null
-      const result = await testHealth.quarantine(repository, testName, quarantineReason(branch))
+      const result = await testHealth.quarantine(repository, testName, quarantineReason(await fixBranchOf(repository, testName)))
       await readBack(repository)
       return result
     },

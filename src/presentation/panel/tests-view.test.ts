@@ -4,7 +4,7 @@ import type { FactsRow, TestFigures, TestsSection, TrackedTestRow } from '../pro
 import { count, draw, drawView, plain } from './draw-panel.ts'
 import type { PanelModel } from './model.ts'
 
-const { NOW, knownTest, quarantinedTest, testsLoaded } = fixtures
+const { NOW, fix: fixAt, fixPullRequest, knownTest, quarantinedTest, testsLoaded } = fixtures
 const DAY = 86_400_000
 const show = (tests: Partial<TestsSection> = {}, over: Partial<PanelModel> = {}) => drawView({ ...fixtures.emptyView, tests: { ...testsLoaded, ...tests } }, { tab: 'tests', ...over })
 /** One test by itself, under the figures. */
@@ -71,7 +71,7 @@ test('a row tells the test, its file, since when, and its impact', () => {
 
 test('on the right stands what matters most: the agent, then the state, then the impact', () => {
   const asideOf = (over: Partial<TrackedTestRow>, model?: Partial<PanelModel>) => only({ ...knownTest, ...over }, model).text.split(' | ')[2]
-  const fix = { workspaceId: 'identity:ws-fix', agentStarted: true }
+  const fix = fixAt('working')
   assert.deepEqual(
     [asideOf({ state: 'quarantined', fix }), asideOf({ state: 'quarantined' }), asideOf({ state: 'partly-quarantined' }), asideOf({ state: 'partly-quarantined' }, QUARANTINED), asideOf({ state: 'skipped' }), asideOf({ state: 'quarantined' }, QUARANTINED)],
     ['Agent working', 'Quarantined', 'Partly quarantined', 'Partly quarantined', 'Skipped', 'Low impact']
@@ -79,15 +79,60 @@ test('on the right stands what matters most: the agent, then the state, then the
   assert.ok(show({}, QUARANTINED).text.includes('retries a failed webhook | webhook.test.ts | Healthy again'))
 })
 
+const open431 = { ...fixPullRequest, mergedAt: null }
+const attempted = (fix: NonNullable<TrackedTestRow['fix']>, canFix = false) => only({ ...knownTest, canFix, fix })
+/** What an open row says of the attempt, which stands before the facts. */
+const attemptOf = (fix: NonNullable<TrackedTestRow['fix']>) => attempted(fix).text.split(' | Fails | ')[0].split(' | ').slice(3).join(' | ')
+
+test('a fix is told by how far it has come', () => {
+  const badgeOf = (fix: NonNullable<TrackedTestRow['fix']>) => attempted(fix).text.split(' | ')[2]
+  assert.deepEqual(
+    [fixAt('working'), fixAt('not-started'), fixAt('open', { pullRequest: open431 }), fixAt('merged', { pullRequest: fixPullRequest }), fixAt('failed-again', { pullRequest: fixPullRequest }), fixAt('abandoned')].map(badgeOf),
+    ['Agent working', 'Agent did not start', 'Fix open', 'Fix merged', 'Fix did not hold', 'Fix abandoned']
+  )
+})
+
+test('while a fix may still succeed, the open row says when it was sent and what would have another agent sent, in place of the button', () => {
+  assert.equal(attemptOf(fixAt('working')), 'Sent to an agent 3d ago. Another can be sent if its workspace is removed before it opens a pull request.')
+  assert.equal(attemptOf(fixAt('not-started')), 'Sent to an agent 3d ago. Start it in its workspace, or clear this attempt to send another.')
+  assert.equal(attemptOf(fixAt('open', { pullRequest: open431 })), 'Sent to an agent 3d ago, which opened | #431 | . Another can be sent if that is closed unmerged, or the test fails after it merges.')
+  assert.equal(attemptOf(fixAt('merged', { pullRequest: fixPullRequest })), 'Sent to an agent 3d ago, which opened | #431 | , merged 2d ago. Another can be sent if the test fails again.')
+  for (const fix of [fixAt('working'), fixAt('not-started'), fixAt('open', { pullRequest: open431 }), fixAt('merged', { pullRequest: fixPullRequest })]) {
+    assert.deepEqual(attempted(fix).labels.filter((label) => /agent|again/i.test(label)), [])
+  }
+})
+
+test('a fix that is over without success says what became of it, and another agent can be sent', () => {
+  assert.equal(attemptOf(fixAt('failed-again', { pullRequest: fixPullRequest })), 'Sent to an agent 3d ago, which opened | #431 | , merged 2d ago.')
+  assert.equal(attemptOf(fixAt('abandoned', { pullRequest: open431 })), 'Sent to an agent 3d ago, which opened | #431 | , closed unmerged.')
+  assert.equal(attemptOf(fixAt('abandoned', { workspaceId: null })), 'Sent to an agent 3d ago. Its workspace was removed before it opened a pull request.')
+  const again = attempted(fixAt('abandoned', { workspaceId: null }), true)
+  assert.deepEqual(again.labels.slice(-3), ['Send again', 'Clear', 'Quarantine'])
+  assert.deepEqual(again.buttons.find(({ label }) => label === 'Send again')?.press, {
+    do: 'request', name: 'fix.dispatch', input: { kind: 'test', repository: 'acme/api', testName: knownTest.testName, testId: 't-4', projectId: null }, subject: `tests ${knownTest.key}`
+  })
+})
+
+test('times that were not recorded are left out of what is said of a fix', () => {
+  assert.equal(attemptOf(fixAt('merged', { at: null, pullRequest: open431 })), 'Sent to an agent, which opened | #431 | , merged. Another can be sent if the test fails again.')
+})
+
+test('the pull request of a fix opens, and its workspace does while it is there', () => {
+  const merged = attempted(fixAt('merged', { pullRequest: fixPullRequest }))
+  assert.deepEqual(merged.buttons.filter(({ look }) => look === 'open').map(({ press }) => press)[0], { do: 'open', pullRequest: 'acme/api#431', url: 'https://github.com/acme/api/pull/431' })
+  assert.ok(merged.labels.includes('Open its workspace'))
+  assert.ok(!attempted(fixAt('merged', { pullRequest: fixPullRequest, workspaceId: null })).labels.includes('Open its workspace'))
+})
+
 test('an open row tells how often it fails, since what, where, its history and its latest error', () => {
   assert.equal(only(knownTest).text, [
-    'opens the details of that row', 'audit-log.spec.ts, flaky for 9h', 'Low impact', 'Fails', '0.6% of runs, last 9h ago', 'Since', '#580', 'Regenerate the release notes', 'In', 'Audit-log row activation',
+    'opens the details of that row', 'audit-log.spec.ts, flaky for 9h', 'Low impact', 'Fails', '0.6% of runs, last 9h ago', 'Last passed', '20m ago', 'Since', '#580', 'Regenerate the release notes', 'In', 'Audit-log row activation',
     'Runs in', 'Nightly, e2e-flaky-detection', 'Healthy from 20 Oct, flaky from 30 Dec', '20 Oct', 'today', 'Error', 'once', 'expect(locator).toHaveText(expected) failed Expected: "d2" Received: "d1"', 'Fix with agent', 'Quarantine'
   ].join(' | '))
 })
 
 test('what is not known of a test is left out', () => {
-  const { text } = withFacts({ failureRate: null, lastFailureAt: null, since: null, changes: [], failure: null })
+  const { text } = withFacts({ failureRate: null, lastFailureAt: null, lastSuccessAt: null, since: null, changes: [], failure: null })
   assert.equal(text, 'opens the details of that row | audit-log.spec.ts, flaky for 9h | Low impact | In | Audit-log row activation | Runs in | Nightly, e2e-flaky-detection | Fix with agent | Quarantine')
   assert.ok(withFacts({ failureRate: null }).text.includes('Fails | Last 9h ago'))
 })
@@ -118,8 +163,7 @@ test('a quarantine says by whom, since when, why, how it ends and what it covers
   assert.ok(only(quarantinedTest).text.includes('By Mergify, 12d ago: "Flaky". Ends when the test is healthy. |'))
   const byHand = { byHand: true, at: NOW - 11 * DAY, reason: '', endsWhenHealthy: false, covers: 'Nightly, e2e' }
   assert.ok(only({ ...quarantinedTest, quarantines: [byMergify, byHand] }).text.includes('is healthy. | By hand, 11d ago. Stays until lifted. Covers Nightly, e2e. |'))
-  const fix = { workspaceId: 'identity:ws-fix', agentStarted: true }
-  assert.ok(only({ ...quarantinedTest, canFix: false, fix }).text.includes('Agent working | Quarantined by Mergify, 12d ago'))
+  assert.match(only({ ...quarantinedTest, canFix: false, fix: fixAt('working') }).text, /Agent working \| Sent to an agent 3d ago\. [^|]+ \| Quarantined by Mergify, 12d ago/)
 })
 
 test('a quarantine can be lifted, and says that it is being', () => {

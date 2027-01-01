@@ -1,6 +1,6 @@
 // The merge queue of one repository, laid out as Orca's own pull request sidebar is.
 import type { CheckRow, ChecksTally, FixRequest, MergedRow, PullRequestRow, RepositoryView, TestRow, WatchedSummary } from '../protocol.ts'
-import { agentBadge, fixControls, quarantineButton } from './fix-view.ts'
+import { agentBadge, attemptLine, fixControls, quarantineButton } from './fix-view.ts'
 import { type Html, html, type Part } from './html.ts'
 import { icon } from './icons.ts'
 import { queueLine, type Shown } from './line-view.ts'
@@ -19,7 +19,7 @@ const dismiss = (key: string): Press => ({ do: 'request', name: 'departure.dismi
  * A failed test, opened to what can be done about it. `pullRequest` tells apart the rows of one test: two pull requests can fail
  * on it.
  */
-function testItem(model: PanelModel, row: TestRow, pullRequest: string, projectId: string | null): Html {
+function testItem({ model, now }: Shown, row: TestRow, pullRequest: string, projectId: string | null): Html {
   const { key, repository, testName, testId, health, impact, quarantined, canQuarantine, canFix, fix } = row
   const subject = `${pullRequest} ${key}`
   const request: FixRequest = { kind: 'test', repository, testName, testId, projectId }
@@ -34,7 +34,7 @@ function testItem(model: PanelModel, row: TestRow, pullRequest: string, projectI
     <span class="grow name" title="${testName}">${testName}</span>${doing ?? html`<span class="fact">${verdict}</span>`}`
   if (!controls.some(Boolean)) return html`<li id="${subject}"><div class="row">${summary}</div></li>`
   return html`<li id="${subject}"><details open><summary class="row">${summary}${icon('chevron-right', 'chevron')}</summary>
-    ${doing !== null && html`<p class="fine verdict">${verdict}${quarantined && fix !== null && ', quarantined'}</p>`}<div class="actions">${controls}</div></details>${refusalAt(model, subject)}</li>`
+    ${doing !== null && html`<p class="fine verdict">${verdict}${quarantined && fix !== null && ', quarantined'}</p>`}${fix && attemptLine(model, fix, now)}<div class="actions">${controls}</div></details>${refusalAt(model, subject)}</li>`
 }
 
 function checkItem(model: PanelModel, { key, name, canFix, fix }: CheckRow, pullRequest: string, projectId: string | null): Html {
@@ -109,7 +109,7 @@ function card({ model, now }: Shown, row: PullRequestRow): Html {
       ${mainAction(model, row, canFix)}${refusalAt(model, key)}
     </div>
     ${checks && checks.passed + checks.failed + checks.running > 0 && tally(checks)}
-    ${tests.length + listed.length > 0 && html`<ul>${tests.map((test) => testItem(model, test, key, projectId))}${listed.map((check) => checkItem(model, check, key, projectId))}</ul>`}
+    ${tests.length + listed.length > 0 && html`<ul>${tests.map((test) => testItem({ model, now }, test, key, projectId))}${listed.map((check) => checkItem(model, check, key, projectId))}</ul>`}
   </section>`
 }
 
