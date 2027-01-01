@@ -54,9 +54,11 @@ const isRepository = shape<WireRepository>({
   defaultBranchRef: optional(nullable(shape<{ name: string }>({ name: isString })))
 })
 
+const isWireState = oneOf<WirePullRequest['state']>({ OPEN: true, MERGED: true, CLOSED: true })
+
 const isPullRequest = shape<WirePullRequest>({
   number: isNumber,
-  state: oneOf<WirePullRequest['state']>({ OPEN: true, MERGED: true, CLOSED: true }),
+  state: isWireState,
   isDraft: isBoolean,
   headRefName: isString,
   url: isString,
@@ -69,7 +71,7 @@ const isPullRequestList = arrayOf(isPullRequest)
 
 const isBranchPullRequest = shape<WireBranchPullRequest>({
   number: isNumber,
-  state: oneOf<WirePullRequest['state']>({ OPEN: true, MERGED: true, CLOSED: true }),
+  state: isWireState,
   isDraft: isBoolean,
   headRefName: isString,
   createdAt: optional(isString),
@@ -150,6 +152,11 @@ const toBranchPullRequest = (json: unknown): (BranchPullRequest & { headBranch: 
   isBranchPullRequest(json) ? { number: json.number, state: stateOf(json), openedAt: timeOf(json.createdAt), mergedAt: timeOf(json.mergedAt), headBranch: json.headRefName } : null
 const toPullRequests = (json: unknown) => (isPullRequestList(json) ? json.map(located) : null)
 
+/** gh reads `123` or `#123` as a pull request number, so its answer may be about another branch than the one asked for. */
+function ofBranch<T extends { headBranch: string }>(answer: Result<T | null>, branch: string): Result<T | null> {
+  return answer.ok && answer.value && answer.value.headBranch !== branch ? ok(null) : answer
+}
+
 /** Runs at most `limit` tasks at once, the others in the order they came. */
 function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
   let running = 0
@@ -228,17 +235,14 @@ export function createLocalCli({ execFile, clock }: { execFile: ExecFile; clock:
   async function pullRequestOf(path: string, branch: string): Promise<Result<LocatedPullRequest | null>> {
     // `--` keeps a branch that looks like a flag from being read as one.
     const ran = await askWithChecks((fields) => ['pr', 'view', '--json', fields, '--', branch], path)
-    const answer = read(ran, toPullRequest, NO_PULL_REQUEST)
-    // gh reads `123` or `#123` as a pull request number, so the answer may be about another branch.
-    return answer.ok && answer.value && answer.value.headBranch !== branch ? ok(null) : answer
+    return ofBranch(read(ran, toPullRequest, NO_PULL_REQUEST), branch)
   }
 
   async function branchPullRequestOf(repository: string, branch: string): Promise<Result<BranchPullRequest | null>> {
-    const answer = read(await gh(['pr', 'view', '-R', repository, '--json', BRANCH_FIELDS, '--', branch]), toBranchPullRequest, NO_PULL_REQUEST)
+    const answer = ofBranch(read(await gh(['pr', 'view', '-R', repository, '--json', BRANCH_FIELDS, '--', branch]), toBranchPullRequest, NO_PULL_REQUEST), branch)
     if (!answer.ok || answer.value === null) return answer
-    const { headBranch, ...pullRequest } = answer.value
-    // As for a checked-out branch: gh reads a number as a pull request.
-    return ok(headBranch === branch ? pullRequest : null)
+    const { headBranch: _, ...pullRequest } = answer.value
+    return ok(pullRequest)
   }
 
   return {

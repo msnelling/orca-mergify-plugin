@@ -1,4 +1,4 @@
-import { type FixDispatch, fixStage, fixTargetKey, hasEnded, hasMerged, isUnderWay } from '../domain/fix-dispatch.ts'
+import { attemptAt, type FixDispatch, fixStage, hasEnded, hasMerged, isUnderWay } from '../domain/fix-dispatch.ts'
 import { type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import type { TestFacts } from '../domain/test-facts.ts'
 import { isHealthyTest, quarantineReason, type TestAvailability } from '../domain/test-health.ts'
@@ -146,8 +146,7 @@ export function createTestBacklog(deps: {
 
   /** The branch on which a fix for the test is still to come. */
   async function fixBranchOf(repository: RepositoryRef, testName: string): Promise<string | null> {
-    const key = fixTargetKey({ kind: 'test', repository, testName, testId: null })
-    const dispatch = (await store.load()).dispatches.find((one) => one.key === key)
+    const dispatch = attemptAt((await store.load()).dispatches, { kind: 'test', repository, testName, testId: null })
     return dispatch && isUnderWay(fixStage(dispatch, null)) ? dispatch.branch : null
   }
 

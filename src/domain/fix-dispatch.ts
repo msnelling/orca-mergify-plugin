@@ -3,6 +3,7 @@ import { type PullRequestRef, type PullRequestState, pullRequestKey, type Reposi
 export type FixTarget =
   | { kind: 'test'; repository: RepositoryRef; testName: string; testId: string | null }
   | { kind: 'check'; pullRequest: PullRequestRef; checkName: string }
+export type FixTargetOf<Kind extends FixTarget['kind']> = Extract<FixTarget, { kind: Kind }>
 /** What has become of the branch an agent worked on. `mergedAt` is in epoch milliseconds, and null unless it merged. */
 export type FixPullRequest = { number: number; state: PullRequestState; mergedAt: number | null }
 /** The pull request of a branch as GitHub tells of it; `openedAt` is in epoch milliseconds, and null when it does not say. */
@@ -64,10 +65,13 @@ export function isUnderWay(stage: FixStage): boolean {
   return stage === 'working' || stage === 'not-started' || stage === 'open'
 }
 
-/** One agent at a target, until its attempt is over without success. `lastFailureAt` is as for `fixStage`. */
-export function canDispatch(attempts: readonly FixDispatch[], target: FixTarget, lastFailureAt: number | null): boolean {
+export function attemptAt(attempts: readonly FixDispatch[], target: FixTarget): FixDispatch | undefined {
   const key = fixTargetKey(target)
-  const previous = attempts.find((d) => d.key === key)
+  return attempts.find((attempt) => attempt.key === key)
+}
+
+/** One agent at a target, until the attempt before it is over without success. `lastFailureAt` is as for `fixStage`. */
+export function canDispatch(previous: FixDispatch | undefined, lastFailureAt: number | null): boolean {
   return previous === undefined || mayRetry(fixStage(previous, lastFailureAt))
 }
 
@@ -97,7 +101,7 @@ export function sighted(dispatch: FixDispatch, { workspaceListed, branch, pullRe
  * second agent is sent by mistake. Nothing tells when a check is mended, so one at a check lasts only as long as its
  * workspace or an open pull request.
  */
-export function hasEnded(dispatch: FixDispatch, { testHealthy = false }: { testHealthy?: boolean }): boolean {
+export function hasEnded(dispatch: FixDispatch, { testHealthy = false }: { testHealthy?: boolean } = {}): boolean {
   if (dispatch.target.kind === 'test') return testHealthy
   return dispatch.workspace === 'gone' && fixStage(dispatch, null) !== 'open'
 }

@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import * as fixtures from '../fixtures.ts'
-import type { FactsRow, TestFigures, TestsSection, TrackedTestRow } from '../protocol.ts'
+import type { FactsRow, FixAttempt, TestFigures, TestsSection, TrackedTestRow } from '../protocol.ts'
 import { count, draw, drawView, plain } from './draw-panel.ts'
 import type { PanelModel } from './model.ts'
 
@@ -79,13 +79,14 @@ test('on the right stands what matters most: the agent, then the state, then the
   assert.ok(show({}, QUARANTINED).text.includes('retries a failed webhook | webhook.test.ts | Healthy again'))
 })
 
-const open431 = { ...fixPullRequest, mergedAt: null }
-const attempted = (fix: NonNullable<TrackedTestRow['fix']>, canFix = false) => only({ ...knownTest, canFix, fix })
+const open431 = { ...fixPullRequest, state: 'open', mergedAt: null } as const
+const closed431 = { ...open431, state: 'closed' } as const
+const attempted = (fix: FixAttempt, canFix = false) => only({ ...knownTest, canFix, fix })
 /** What an open row says of the attempt, which stands before the facts. */
-const attemptOf = (fix: NonNullable<TrackedTestRow['fix']>) => attempted(fix).text.split(' | Fails | ')[0].split(' | ').slice(3).join(' | ')
+const attemptOf = (fix: FixAttempt) => attempted(fix).text.split(' | Fails | ')[0].split(' | ').slice(3).join(' | ')
 
 test('a fix is told by how far it has come', () => {
-  const badgeOf = (fix: NonNullable<TrackedTestRow['fix']>) => attempted(fix).text.split(' | ')[2]
+  const badgeOf = (fix: FixAttempt) => attempted(fix).text.split(' | ')[2]
   assert.deepEqual(
     [fixAt('working'), fixAt('not-started'), fixAt('open', { pullRequest: open431 }), fixAt('merged', { pullRequest: fixPullRequest }), fixAt('failed-again', { pullRequest: fixPullRequest }), fixAt('abandoned')].map(badgeOf),
     ['Agent working', 'Agent did not start', 'Fix open', 'Fix merged', 'Fix did not hold', 'Fix abandoned']
@@ -104,7 +105,7 @@ test('while a fix may still succeed, the open row says when it was sent and what
 
 test('a fix that is over without success says what became of it, and another agent can be sent', () => {
   assert.equal(attemptOf(fixAt('failed-again', { pullRequest: fixPullRequest })), 'Sent to an agent 3d ago, which opened | #431 | , merged 2d ago.')
-  assert.equal(attemptOf(fixAt('abandoned', { pullRequest: open431 })), 'Sent to an agent 3d ago, which opened | #431 | , closed unmerged.')
+  assert.equal(attemptOf(fixAt('abandoned', { pullRequest: closed431 })), 'Sent to an agent 3d ago, which opened | #431 | , closed unmerged.')
   assert.equal(attemptOf(fixAt('abandoned', { workspaceId: null })), 'Sent to an agent 3d ago. Its workspace was removed before it opened a pull request.')
   const again = attempted(fixAt('abandoned', { workspaceId: null }), true)
   assert.deepEqual(again.labels.slice(-3), ['Send again', 'Clear', 'Quarantine'])
@@ -114,7 +115,7 @@ test('a fix that is over without success says what became of it, and another age
 })
 
 test('times that were not recorded are left out of what is said of a fix', () => {
-  assert.equal(attemptOf(fixAt('merged', { at: null, pullRequest: open431 })), 'Sent to an agent, which opened | #431 | , merged. Another can be sent if the test fails again.')
+  assert.equal(attemptOf(fixAt('merged', { at: null, pullRequest: { ...fixPullRequest, mergedAt: null } })), 'Sent to an agent, which opened | #431 | , merged. Another can be sent if the test fails again.')
 })
 
 test('the pull request of a fix opens, and its workspace does while it is there', () => {

@@ -1,5 +1,5 @@
 // The panel <-> worker contract, declared once: the panel's page and worker.ts both read it.
-import type { BatchStage } from '../domain/queue.ts'
+import type { BatchStage, PullRequestState } from '../domain/queue.ts'
 import type { PluginSettings } from '../application/settings.ts'
 import type { FixStage } from '../domain/fix-dispatch.ts'
 import type { Health } from '../domain/test-health.ts'
@@ -7,15 +7,17 @@ import type { TestState } from '../domain/tracked-test.ts'
 
 export type ActionResult = { ok: true } | { ok: false; message: string }
 /**
- * An attempt to fix what failed, null when there was none. `workspaceId` is null once its workspace is gone. `at` is when the
- * agent was sent, null when that was not recorded, and `mergedAt` when its pull request merged: both in epoch milliseconds.
+ * An attempt to fix what failed. `workspaceId` is null once its workspace is gone. `at` is when the agent was sent, null when
+ * that was not recorded, and `mergedAt` when its pull request merged, null unless it did: both in epoch milliseconds.
  */
-export type FixState = {
+export type FixAttempt = {
   stage: FixStage
   workspaceId: string | null
   at: number | null
-  pullRequest: { key: string; number: number; url: string; mergedAt: number | null } | null
-} | null
+  pullRequest: { key: string; number: number; url: string; state: PullRequestState; mergedAt: number | null } | null
+}
+/** Null when no agent was sent. */
+export type FixState = FixAttempt | null
 /** A test that failed on a pull request. */
 export type TestRow = {
   key: string

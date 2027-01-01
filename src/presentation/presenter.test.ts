@@ -231,7 +231,7 @@ test('a workspace whose agent did not start is not passed off as an agent at wor
 
 test('an attempt tells of its pull request, and no longer of a workspace that is gone', () => {
   const t = fixOf({ ...dispatchLogin, workspace: 'gone', pullRequest: { number: 431, state: 'open', mergedAt: null } })
-  assert.deepEqual([t.canFix, t.fix], [false, { stage: 'open', workspaceId: null, at: dispatchLogin.at, pullRequest: { key: 'acme/api#431', number: 431, url: 'https://github.com/acme/api/pull/431', mergedAt: null } }])
+  assert.deepEqual([t.canFix, t.fix], [false, { stage: 'open', workspaceId: null, at: dispatchLogin.at, pullRequest: { key: 'acme/api#431', number: 431, url: 'https://github.com/acme/api/pull/431', state: 'open', mergedAt: null } }])
 })
 
 test('another agent is offered once the attempt was given up, with what became of it', () => {

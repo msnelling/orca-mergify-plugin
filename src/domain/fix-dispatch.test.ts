@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 
-import { attemptKey, canDispatch, type FixDispatch, type FixPullRequest, type FixTarget, fixStage, fixTargetKey, fixWorkspaceName, hasEnded, hasMerged, isUnderWay, mayRetry, ownPullRequest, sighted, testSlug } from './fix-dispatch.ts'
+import { attemptAt, attemptKey, canDispatch, type FixDispatch, type FixPullRequest, type FixTarget, fixStage, fixTargetKey, fixWorkspaceName, hasEnded, hasMerged, isUnderWay, mayRetry, ownPullRequest, sighted, testSlug } from './fix-dispatch.ts'
 
 const repo = { owner: 'acme', name: 'api' }
 const t = { kind: 'test', repository: repo, testName: 'test_login_timeout', testId: 't-1' } as const
@@ -66,19 +66,24 @@ test('an attempt is under way until its pull request merges or it is over', () =
   assert.deepEqual((['working', 'not-started', 'open', 'merged', 'failed-again', 'abandoned'] as const).filter(isUnderWay), ['working', 'not-started', 'open'])
 })
 
+test('the attempt at a target is the one under its key', () => {
+  assert.deepEqual(attemptAt([d(c), d(t)], t), d(t))
+  assert.deepEqual(attemptAt([d(t)], { ...t, testId: null }), d(t))
+  assert.equal(attemptAt([d(t)], c), undefined)
+  assert.equal(attemptAt([d(t)], { ...t, repository: { owner: 'acme', name: 'web' } }), undefined)
+})
+
 test('no second agent at a target while the attempt at it may still succeed', () => {
-  assert.equal(canDispatch([], t, null), true)
-  assert.equal(canDispatch([d(t)], t, null), false)
-  assert.equal(canDispatch([d(t)], c, null), true)
-  assert.equal(canDispatch([d(t)], { ...t, repository: { owner: 'acme', name: 'web' } }, null), true)
-  assert.equal(canDispatch([d(t, { pullRequest: open })], t, null), false)
-  assert.equal(canDispatch([d(t, { pullRequest: merged })], t, 4000), false)
+  assert.equal(canDispatch(undefined, null), true)
+  assert.equal(canDispatch(d(t), null), false)
+  assert.equal(canDispatch(d(t, { pullRequest: open }), null), false)
+  assert.equal(canDispatch(d(t, { pullRequest: merged }), 4000), false)
 })
 
 test('another agent may be sent once the attempt was abandoned, or the test failed after its fix merged', () => {
-  assert.equal(canDispatch([d(t, { workspace: 'gone' })], t, null), true)
-  assert.equal(canDispatch([d(t, { pullRequest: closed })], t, null), true)
-  assert.equal(canDispatch([d(t, { pullRequest: merged })], t, 6000), true)
+  assert.equal(canDispatch(d(t, { workspace: 'gone' }), null), true)
+  assert.equal(canDispatch(d(t, { pullRequest: closed }), null), true)
+  assert.equal(canDispatch(d(t, { pullRequest: merged }), 6000), true)
 })
 
 test('the pull request of a branch is the attempt’s own unless it was opened before the agent was sent', () => {
@@ -121,18 +126,18 @@ test('a workspace that is gone stays gone, though another is listed under its id
 
 test('an attempt at a test is remembered until Mergify calls the test healthy, whatever became of its workspace', () => {
   assert.equal(hasEnded(d(t), { testHealthy: false }), false)
-  assert.equal(hasEnded(d(t, { workspace: 'gone' }), {}), false)
+  assert.equal(hasEnded(d(t, { workspace: 'gone' })), false)
   assert.equal(hasEnded(d(t, { workspace: 'gone', pullRequest: merged }), { testHealthy: false }), false)
   assert.equal(hasEnded(d(t), { testHealthy: true }), true)
 })
 
 test('nothing tells when a check is mended, so an attempt at one ends when neither its workspace nor an open pull request is left', () => {
-  assert.equal(hasEnded(d(c), {}), false)
-  assert.equal(hasEnded(d(c, { workspace: 'gone', pullRequest: open }), {}), false)
-  assert.equal(hasEnded(d(c, { workspace: 'gone' }), {}), true)
-  assert.equal(hasEnded(d(c, { workspace: 'gone', pullRequest: merged }), {}), true)
-  assert.equal(hasEnded(d(c, { workspace: 'gone', pullRequest: closed }), {}), true)
-  assert.equal(hasEnded(d(c, { pullRequest: merged }), {}), false)
+  assert.equal(hasEnded(d(c)), false)
+  assert.equal(hasEnded(d(c, { workspace: 'gone', pullRequest: open })), false)
+  assert.equal(hasEnded(d(c, { workspace: 'gone' })), true)
+  assert.equal(hasEnded(d(c, { workspace: 'gone', pullRequest: merged })), true)
+  assert.equal(hasEnded(d(c, { workspace: 'gone', pullRequest: closed })), true)
+  assert.equal(hasEnded(d(c, { pullRequest: merged })), false)
 })
 
 test('slugs are lower-case, hyphenated, at most 40 characters, never empty', () => {

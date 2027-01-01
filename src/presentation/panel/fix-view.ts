@@ -1,12 +1,11 @@
 // What can be done about what failed: on a pull request's card, and in the list of tests.
 import type { FixStage } from '../../domain/fix-dispatch.ts'
-import type { FixRequest, FixState } from '../protocol.ts'
+import type { FixAttempt, FixRequest, FixState } from '../protocol.ts'
 import { type Html, html, type Part } from './html.ts'
 import type { PanelModel } from './model.ts'
 import { ago, badge, button, opener } from './parts.ts'
 
 export type Failure = { key: string; subject: string; canFix: boolean; fix: FixState; request: FixRequest }
-type Attempt = NonNullable<FixState>
 
 const STAGE_BADGE: Record<FixStage, Html> = {
   working: badge('good', 'Agent working'),
@@ -17,7 +16,7 @@ const STAGE_BADGE: Record<FixStage, Html> = {
   abandoned: badge('warn', 'Fix abandoned')
 }
 
-/** What would have another agent sent, while none can be. Empty once one can, as the badge and what is said before it tell why. */
+/** Of a test: what would have another agent sent, while none can be. Empty once one can, as the badge and what is said before it tell why. */
 const STAGE_NOTE: Record<FixStage, string> = {
   working: 'Another can be sent if its workspace is removed before it opens a pull request.',
   'not-started': 'Start it in its workspace, or clear this attempt to send another.',
@@ -42,21 +41,20 @@ export function agentBadge(fix: FixState): Html | null {
   return fix && STAGE_BADGE[fix.stage]
 }
 
-/** What became of the pull request the agent opened, after its number. */
-function fateOf({ stage, pullRequest }: Attempt, now: number): string {
-  if (stage === 'open') return ''
-  if (stage === 'abandoned') return ', closed unmerged'
-  const mergedAt = pullRequest?.mergedAt ?? null
+/** What became of the pull request the agent opened, after its number; nothing while it is open. */
+function fateOf({ state, mergedAt }: NonNullable<FixAttempt['pullRequest']>, now: number): string {
+  if (state === 'closed') return ', closed unmerged'
+  if (state !== 'merged') return ''
   return mergedAt === null ? ', merged' : `, merged ${ago(mergedAt, now)}`
 }
 
 /** When the agent was sent and what came of it, then the note of its stage: it stands where the offer of a fix would. */
-export function attemptLine(model: PanelModel, fix: Attempt, now: number): Html {
+export function attemptLine(model: PanelModel, fix: FixAttempt, now: number): Html {
   const { stage, at, pullRequest } = fix
   const sent = `Sent to an agent${at === null ? '' : ` ${ago(at, now)}`}`
   const note = STAGE_NOTE[stage]
   if (pullRequest === null) return html`<p class="quiet attempt">${sent}. ${stage === 'abandoned' ? 'Its workspace was removed before it opened a pull request.' : note}</p>`
-  return html`<p class="quiet attempt">${sent}, which opened ${opener(model, pullRequest.key, pullRequest.url, html`<i>#${pullRequest.number}</i>`)}${fateOf(fix, now)}.${note !== '' && ` ${note}`}</p>`
+  return html`<p class="quiet attempt">${sent}, which opened ${opener(model, pullRequest.key, pullRequest.url, html`<i>#${pullRequest.number}</i>`)}${fateOf(pullRequest, now)}.${note !== '' && ` ${note}`}</p>`
 }
 
 export function quarantineButton(model: PanelModel, repository: string, testName: string, subject: string): Html {

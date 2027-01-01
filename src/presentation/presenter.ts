@@ -16,10 +16,10 @@ import { flatten } from '../domain/text.ts'
 import { mayFix, type TrackedTest } from '../domain/tracked-test.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import { pullRequestOf } from '../application/workspace-pull-request.ts'
-import { type FixDispatch, type FixStage, type FixTarget, fixStage, fixTargetKey, mayRetry, targetRepository } from '../domain/fix-dispatch.ts'
+import { attemptAt, canDispatch, type FixDispatch, type FixTarget, fixStage, fixTargetKey, targetRepository } from '../domain/fix-dispatch.ts'
 import { type PullRequestPhase, phaseOf, pullRequestKey, pullRequestUrl, type QueueBatch, type QueueEntry, type QueueMerge, type QueuePlace as Place, type QueueStanding, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { offersCheckFix, offersFix, offersQuarantine, type TestVerdict } from '../domain/test-health.ts'
-import type { ActionResult, BatchRow, CheckRow, ConnectAttempt, ConnectFailure, FixState, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection, WatchedSummary } from './protocol.ts'
+import type { ActionResult, BatchRow, CheckRow, ConnectAttempt, ConnectFailure, FixAttempt, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection, WatchedSummary } from './protocol.ts'
 import { type FixOffer, figuresOf, lacksQuarantine, trackedTestRow } from './tests-presenter.ts'
 import { cut } from './text.ts'
 
@@ -138,23 +138,22 @@ function reasonOf(reason: string | null): string | null {
   return flatten(reason ?? '') || null
 }
 
-function fixState({ target, workspaceId, workspace, at, pullRequest }: FixDispatch, stage: FixStage): FixState {
+function fixAttempt(dispatch: FixDispatch, lastFailureAt: number | null): FixAttempt {
+  const { target, workspaceId, workspace, at, pullRequest } = dispatch
   const ref = pullRequest && { repository: targetRepository(target), number: pullRequest.number }
   return {
-    stage,
+    stage: fixStage(dispatch, lastFailureAt),
     workspaceId: workspace === 'gone' ? null : workspaceId,
     at,
-    pullRequest: pullRequest && ref && { key: pullRequestKey(ref), number: pullRequest.number, url: pullRequestUrl(ref), mergedAt: pullRequest.mergedAt }
+    pullRequest: pullRequest && ref && { key: pullRequestKey(ref), url: pullRequestUrl(ref), ...pullRequest }
   }
 }
 
 /** Nothing tells when a check last failed, nor a test that Mergify gave no id. */
 function fixOffer(target: FixTarget, offered: boolean, { dispatches, lastFailureAt }: Offers): FixOffer {
-  const key = fixTargetKey(target)
-  const dispatch = dispatches.find((d) => d.key === key)
-  if (!dispatch) return { key, canFix: offered, fix: null }
-  const stage = fixStage(dispatch, target.kind === 'test' && target.testId !== null ? lastFailureAt(target.testId) : null)
-  return { key, canFix: offered && mayRetry(stage), fix: fixState(dispatch, stage) }
+  const dispatch = attemptAt(dispatches, target)
+  const failedAt = target.kind === 'test' && target.testId !== null ? lastFailureAt(target.testId) : null
+  return { key: fixTargetKey(target), canFix: offered && canDispatch(dispatch, failedAt), fix: dispatch ? fixAttempt(dispatch, failedAt) : null }
 }
 
 /** A test that failed on a pull request. */

@@ -236,7 +236,7 @@ function applyRefresh(loaded: TrackingState, latest: TrackingState, results: Ref
     tracking: {
       pullRequests,
       lastSeenAt: { ...latest.lastSeenAt, ...Object.fromEntries(departuresApplied) },
-      dispatches: latest.dispatches.map(asSighted).filter((dispatch) => !hasEnded(dispatch, {}))
+      dispatches: latest.dispatches.map(asSighted).filter((dispatch) => !hasEnded(dispatch))
     },
     notices
   }

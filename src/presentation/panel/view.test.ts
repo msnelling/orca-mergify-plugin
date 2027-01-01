@@ -205,7 +205,7 @@ test('a failed test whose fix is over without success can be sent to another age
 })
 
 test('a failed check tells how far its fix has come', () => {
-  const check = { ...lint, fix: fixtures.fix('open', { pullRequest: fixtures.fixPullRequest }) }
+  const check = { ...lint, fix: fixtures.fix('open', { pullRequest: { ...fixtures.fixPullRequest, state: 'open', mergedAt: null } }) }
   assert.match(left({ tests: [], failedChecks: [check] }).text, /build \/ lint \| Fix open \| Open its workspace \| Clear/)
 })
 

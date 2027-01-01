@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { EMPTY_TRACKING, type PullRequestFacts, type TrackedPullRequest, type TrackingState, type TrackingStore } from '../../application/ports.ts'
-import type { FixDispatch, FixPullRequest, FixTarget, FixWorkspace } from '../../domain/fix-dispatch.ts'
+import type { FixDispatch, FixPullRequest, FixTarget, FixTargetOf as Target, FixWorkspace } from '../../domain/fix-dispatch.ts'
 import type { ChecksProgress, ChecksTally, PullRequestRef, PullRequestState, QueueEntry, QueueReadiness, QueueStanding, RepositoryRef } from '../../domain/queue.ts'
 import type { TestVerdict } from '../../domain/test-health.ts'
 import { arrayOf, byKind, isBoolean, isHealth, isImpact, isNumber, isString, literal, nullable, oneOf, optional, recordOf, shape } from '../guards.ts'
@@ -129,7 +129,6 @@ const isStoredPullRequest = shape<StoredPullRequest>({
   checks: optional(nullable(shape<ChecksTally>({ passed: isNumber, failed: isNumber, running: isNumber })))
 })
 
-type Target<K extends FixTarget['kind']> = Extract<FixTarget, { kind: K }>
 const isTarget = byKind<FixTarget>({
   test: shape<Target<'test'>>({ kind: literal('test'), repository: isRepository, testName: isString, testId: nullable(isString) }),
   check: shape<Target<'check'>>({ kind: literal('check'), pullRequest: isPullRequestRef, checkName: isString })

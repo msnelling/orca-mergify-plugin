@@ -1,7 +1,7 @@
 // Snapshots for the panel's tests.
 import { DEFAULT_SETTINGS } from '../application/settings.ts'
 import type { FixStage } from '../domain/fix-dispatch.ts'
-import type { BatchRow, ConnectAttempt, FixState, PullRequestRow, QueuePlace, RepositoryView, Snapshot, TestRow, TestsSection, TrackedTestRow, WatchedSummary } from './protocol.ts'
+import type { BatchRow, ConnectAttempt, FixAttempt, PullRequestRow, QueuePlace, RepositoryView, Snapshot, TestRow, TestsSection, TrackedTestRow, WatchedSummary } from './protocol.ts'
 
 export const NOW = 1_798_625_520_000
 const MINUTE = 60_000
@@ -56,9 +56,9 @@ export const test1: TestRow = {
 
 const DAY = 24 * 60 * MINUTE
 /** The pull request of an agent, which merged two days ago unless told otherwise. */
-export const fixPullRequest = { key: 'acme/api#431', number: 431, url: urlOf(431), mergedAt: NOW - 2 * DAY }
+export const fixPullRequest = { key: 'acme/api#431', number: 431, url: urlOf(431), state: 'merged', mergedAt: NOW - 2 * DAY } as const
 /** An attempt of three days ago whose workspace is still there, and which has no pull request unless one is given. */
-export function fix(stage: FixStage, over: Partial<NonNullable<FixState>> = {}): NonNullable<FixState> {
+export function fix(stage: FixStage, over: Partial<FixAttempt> = {}): FixAttempt {
   return { stage, workspaceId: 'identity:ws-fix', at: NOW - 3 * DAY, pullRequest: null, ...over }
 }
 /** A flaky test of the repository, that nothing has been done about and nobody has asked about yet. */
