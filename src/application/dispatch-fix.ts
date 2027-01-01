@@ -23,8 +23,22 @@ export type FixDispatcher = {
 }
 
 type FixProject = { project: LocalProject; defaultBranch: string }
+/** `facts` is null when Mergify lists no such test, and refused when it would not say. */
+type Evidence = Omit<TestEvidence, 'facts'> & { facts: Result<TestFacts> | null }
 const NO_FACTS: TestFacts = { profile: null, changes: [], failures: [] }
 const UNKNOWN: Omit<TestEvidence, 'facts'> = { health: null, impact: null, since: null, places: [] }
+
+/** The brief does without whatever Mergify will not say. */
+function briefed({ facts, ...evidence }: Evidence): TestEvidence {
+  return { ...evidence, facts: facts?.ok ? facts.value : NO_FACTS }
+}
+
+/** Null when there is no such test; a profile that could not be read refuses, as it may hide a later failure. */
+function lastFailureOf({ facts }: Evidence): Result<number | null> {
+  if (facts === null) return ok(null)
+  if (!facts.ok) return facts
+  return facts.value.profile ? ok(facts.value.profile.lastFailureAt) : refuse('unavailable')
+}
 
 export function createFixDispatcher(deps: {
   testHealth: TestHealth
@@ -58,8 +72,8 @@ export function createFixDispatcher(deps: {
     return refused ?? refuse('no-project')
   }
 
-  /** What Mergify knows about a test; the brief does without whatever it will not say. */
-  async function evidenceFor({ repository, testName, testId }: FixTargetOf<'test'>): Promise<TestEvidence> {
+  /** What Mergify knows about a test. */
+  async function evidenceFor({ repository, testName, testId }: FixTargetOf<'test'>): Promise<Evidence> {
     const factsOf = async (id: string | undefined) => (id === undefined ? null : testHealth.facts(repository, id))
     // Without an id, the one with that name tells which test it is.
     const early = testId === null ? null : factsOf(testId)
@@ -68,18 +82,18 @@ export function createFixDispatcher(deps: {
     const known = tests.find((test) => test.testId === testId) ?? tests[0]
     const facts = await (early ?? factsOf(known?.testId))
     const { health, impact, since, places } = known ?? UNKNOWN
-    return { health, impact, since, places, facts: facts?.ok ? facts.value : NO_FACTS }
+    return { health, impact, since, places, facts: facts ?? (listed.ok ? null : listed) }
   }
 
   /** `known` is what Mergify knows of the test, when that was read already. */
-  async function launchAt(key: string, target: FixTarget, projectId: string | null, known: TestEvidence | null): Promise<Result<FixDispatch>> {
+  async function launchAt(key: string, target: FixTarget, projectId: string | null, known: Evidence | null): Promise<Result<FixDispatch>> {
     const found = await findProject(targetRepository(target), projectId)
     if (!found.ok) return found
     const { project, defaultBranch } = found.value
     if (defaultBranch === '') return refuse('no-default-branch')
     const { agent, asDraft } = await deps.preferences()
     const delivery = { defaultBranch, asDraft }
-    const brief = composeBrief(target.kind === 'test' ? { ...delivery, target, test: known ?? (await evidenceFor(target)) } : { ...delivery, target })
+    const brief = composeBrief(target.kind === 'test' ? { ...delivery, target, test: briefed(known ?? (await evidenceFor(target))) } : { ...delivery, target })
     const launched = await launcher.launch({ projectId: project.id, name: fixWorkspaceName(target), baseBranch: defaultBranch, agent, brief })
     if (!launched.ok) return launched
     const { workspaceId, branch, agentStarted } = launched.value
@@ -101,7 +115,9 @@ export function createFixDispatcher(deps: {
         const previous = attemptAt(dispatches, target)
         // Only a fix that merged is judged by when its test last failed, so only then is Mergify asked before the decision.
         const known = target.kind === 'test' && previous && hasMerged(previous) ? await evidenceFor(target) : null
-        if (!canDispatch(previous, known?.facts.profile?.lastFailureAt ?? null)) return refuse('duplicate-dispatch')
+        const lastFailure = known ? lastFailureOf(known) : ok(null)
+        if (!lastFailure.ok) return lastFailure
+        if (!canDispatch(previous, lastFailure.value)) return refuse('duplicate-dispatch')
         return await launchAt(key, target, projectId, known)
       } finally {
         inFlight.delete(key)

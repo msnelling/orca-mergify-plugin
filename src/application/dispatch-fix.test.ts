@@ -145,10 +145,19 @@ for (const [mergedAt, allowed] of [[at - 1, true], [at, false]] as const) {
   })
 }
 
-test('when Mergify will not tell of the test, a merged fix is not said to have failed', async () => {
-  const m = make({ facts: refuse('unavailable'), tracking: { ...EMPTY_TRACKING, dispatches: [{ ...dispatchLogin, pullRequest: { number: 431, state: 'merged', mergedAt: at - 1 } }] } })
-  assert.deepEqual(await m.fix.dispatch(testLogin, null), refuse('duplicate-dispatch'))
-})
+const mergedLogin: TrackingState = { ...EMPTY_TRACKING, dispatches: [{ ...dispatchLogin, pullRequest: { number: 431, state: 'merged', mergedAt: at - 1 } }] }
+
+for (const [unread, over, testId, refusal] of [
+  ['the facts of the test', { facts: refuse('rate-limited', null, 5000) }, 't-login', refuse('rate-limited', null, 5000)],
+  ['when it last failed', { facts: ok({ ...loginFacts, profile: null }) }, 't-login', refuse('unavailable')],
+  ['which test it is', { tests: refuse('unavailable') }, null, refuse('unavailable')]
+] as const) {
+  test(`after a fix merged, Mergify not telling ${unread} is the reason nothing is sent`, async () => {
+    const m = make({ ...over, tracking: mergedLogin })
+    assert.deepEqual(await m.fix.dispatch({ ...testLogin, testId } as FixTarget, null), refusal)
+    assert.equal(m.launcher.calls.length, 0)
+  })
+}
 
 test('Mergify is not asked about a test whose attempt is still under way', async () => {
   const m = make({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] } })
