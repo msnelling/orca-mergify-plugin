@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { EMPTY_TRACKING, type PullRequestFacts, type TrackedPullRequest, type TrackingState, type TrackingStore } from '../../application/ports.ts'
-import type { FixDispatch, FixTarget } from '../../domain/fix-dispatch.ts'
+import type { FixDispatch, FixPullRequest, FixTarget, FixTargetOf as Target, FixWorkspace } from '../../domain/fix-dispatch.ts'
 import type { ChecksProgress, ChecksTally, PullRequestRef, PullRequestState, QueueEntry, QueueReadiness, QueueStanding, RepositoryRef } from '../../domain/queue.ts'
 import type { TestVerdict } from '../../domain/test-health.ts'
 import { arrayOf, byKind, isBoolean, isHealth, isImpact, isNumber, isString, literal, nullable, oneOf, optional, recordOf, shape } from '../guards.ts'
@@ -62,14 +62,22 @@ export function createTrackingStore(orca: OrcaWorkerApi): TrackingStore {
 /** What earlier versions did not store. */
 type LaterFields = PullRequestFacts & Pick<TrackedPullRequest, 'readiness'>
 type StoredPullRequest = Omit<TrackedPullRequest, keyof LaterFields> & Partial<LaterFields>
-type StoredState = Omit<TrackingState, 'pullRequests'> & { pullRequests: Record<string, StoredPullRequest> }
+/** Before fixes were followed, all that was stored of a workspace was whether it had been seen. */
+type FollowedFields = Pick<FixDispatch, 'workspace' | 'at' | 'pullRequest'>
+type StoredDispatch = Omit<FixDispatch, keyof FollowedFields> & Partial<FollowedFields> & { workspaceSeen?: boolean }
+type StoredState = Omit<TrackingState, 'pullRequests' | 'dispatches'> & { pullRequests: Record<string, StoredPullRequest>; dispatches: StoredDispatch[] }
 
 const UNKNOWN: LaterFields = { title: '', updatedAt: null, checks: null, base: null, readiness: null }
 
-function toTracking(stored: StoredState): TrackingState {
-  return { ...stored, pullRequests: Object.fromEntries(Object.entries(stored.pullRequests).map(([key, row]) => [key, { ...UNKNOWN, ...row }])) }
+function toDispatch({ workspaceSeen, ...stored }: StoredDispatch): FixDispatch {
+  return { workspace: workspaceSeen ? 'listed' : 'awaited', at: null, pullRequest: null, ...stored }
 }
 
+function toTracking(stored: StoredState): TrackingState {
+  return { ...stored, pullRequests: Object.fromEntries(Object.entries(stored.pullRequests).map(([key, row]) => [key, { ...UNKNOWN, ...row }])), dispatches: stored.dispatches.map(toDispatch) }
+}
+
+const isPullRequestState = oneOf<PullRequestState>({ open: true, draft: true, merged: true, closed: true })
 const isRepository = shape<RepositoryRef>({ owner: isString, name: isString })
 const isPullRequestRef = shape<PullRequestRef>({ repository: isRepository, number: isNumber })
 
@@ -111,7 +119,7 @@ const isStoredPullRequest = shape<StoredPullRequest>({
   projectId: nullable(isString),
   branch: isString,
   url: isString,
-  state: oneOf<PullRequestState>({ open: true, draft: true, merged: true, closed: true }),
+  state: isPullRequestState,
   standing: isStanding,
   failedTests: nullable(arrayOf(isVerdict)),
   title: optional(isString),
@@ -121,23 +129,29 @@ const isStoredPullRequest = shape<StoredPullRequest>({
   checks: optional(nullable(shape<ChecksTally>({ passed: isNumber, failed: isNumber, running: isNumber })))
 })
 
-type Target<K extends FixTarget['kind']> = Extract<FixTarget, { kind: K }>
 const isTarget = byKind<FixTarget>({
   test: shape<Target<'test'>>({ kind: literal('test'), repository: isRepository, testName: isString, testId: nullable(isString) }),
   check: shape<Target<'check'>>({ kind: literal('check'), pullRequest: isPullRequestRef, checkName: isString })
 })
 
-const isDispatch = shape<FixDispatch>({
+const isDispatchShape = shape<StoredDispatch>({
   key: isString,
   target: isTarget,
   workspaceId: isString,
   branch: nullable(isString),
   agentStarted: isBoolean,
-  workspaceSeen: isBoolean
+  workspaceSeen: optional(isBoolean),
+  workspace: optional(oneOf<FixWorkspace>({ awaited: true, listed: true, gone: true })),
+  at: optional(nullable(isNumber)),
+  pullRequest: optional(
+    nullable(shape<FixPullRequest>({ number: isNumber, state: isPullRequestState, mergedAt: nullable(isNumber) }))
+  )
 })
+/** Either version says what is known of the workspace. */
+const isStoredDispatch = (value: unknown): value is StoredDispatch => isDispatchShape(value) && (value.workspace !== undefined || value.workspaceSeen !== undefined)
 
 const isStoredState = shape<StoredState>({
   pullRequests: recordOf(isStoredPullRequest),
   lastSeenAt: recordOf(isNumber),
-  dispatches: arrayOf(isDispatch)
+  dispatches: arrayOf(isStoredDispatch)
 })

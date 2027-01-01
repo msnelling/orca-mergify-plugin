@@ -1,4 +1,4 @@
-import type { FixDispatch } from '../domain/fix-dispatch.ts'
+import type { BranchPullRequest, FixDispatch } from '../domain/fix-dispatch.ts'
 import type { ChecksTally, DepartureEvent, PullRequestRef, PullRequestState, QueueMerge, QueuePause, FormingBatch, QueueBatch, QueuePlace, QueueReadiness, QueueRow, RepositoryRef } from '../domain/queue.ts'
 import type { TestFacts } from '../domain/test-facts.ts'
 import type { Health, TestVerdict } from '../domain/test-health.ts'
@@ -104,6 +104,8 @@ export interface PullRequestLocator {
   pullRequestByNumber(pullRequest: PullRequestRef, options?: { maxAgeMs?: number }): Promise<Result<LocatedPullRequest | null>>
   /** As fresh as for `pullRequest`; of very many, only the newest. Those of others leave out what Mergify opens to test a batch. */
   openPullRequests(repository: RepositoryRef, options: { from: PullRequestAuthors; maxAgeMs?: number }): Promise<Result<LocatedPullRequest[]>>
+  /** What has become of a branch, asked of the repository by name, as its checkout may be gone: null when it has no pull request. As fresh as for `pullRequest`. */
+  branchPullRequest(repository: RepositoryRef, branch: string, options?: { maxAgeMs?: number }): Promise<Result<BranchPullRequest | null>>
   forget(): void
 }
 export interface Workspaces {

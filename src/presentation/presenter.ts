@@ -16,10 +16,10 @@ import { flatten } from '../domain/text.ts'
 import { mayFix, type TrackedTest } from '../domain/tracked-test.ts'
 import type { RepositoryStatus, WatchedRepository, WatchState } from '../application/watch-queue.ts'
 import { pullRequestOf } from '../application/workspace-pull-request.ts'
-import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
-import { type PullRequestPhase, phaseOf, pullRequestKey, type QueueBatch, type QueueEntry, type QueueMerge, type QueuePlace as Place, type QueueStanding, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
+import { attemptAt, canDispatch, type FixDispatch, type FixTarget, fixStage, fixTargetKey, targetRepository } from '../domain/fix-dispatch.ts'
+import { type PullRequestPhase, phaseOf, pullRequestKey, pullRequestUrl, type QueueBatch, type QueueEntry, type QueueMerge, type QueuePlace as Place, type QueueStanding, type RepositoryRef, repositoryKey } from '../domain/queue.ts'
 import { offersCheckFix, offersFix, offersQuarantine, type TestVerdict } from '../domain/test-health.ts'
-import type { ActionResult, BatchRow, CheckRow, ConnectAttempt, ConnectFailure, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection, WatchedSummary } from './protocol.ts'
+import type { ActionResult, BatchRow, CheckRow, ConnectAttempt, ConnectFailure, FixAttempt, PullRequestRow, QueuePlace, QueueProgress, RepositoryView, Snapshot, TestRow, TestsSection, WatchedSummary } from './protocol.ts'
 import { type FixOffer, figuresOf, lacksQuarantine, trackedTestRow } from './tests-presenter.ts'
 import { cut } from './text.ts'
 
@@ -41,6 +41,8 @@ type LeftRow = TrackedPullRequest & { standing: Left }
 /** What the rows that can be acted on share. */
 type Offers = {
   dispatches: readonly FixDispatch[]
+  /** When the test of this id last failed, in epoch milliseconds: null unless the facts held of it tell. */
+  lastFailureAt: (testId: string) => number | null
   /** False when the plan of the repository on show is known not to include it. */
   quarantine: boolean
 }
@@ -81,7 +83,7 @@ const SENTENCES: Record<RefusalCode, string> = {
   'no-workspace': 'No workspace is focused.',
   'no-project': 'No local project holds this repository.',
   'no-default-branch': 'The default branch of this repository is unknown.',
-  'duplicate-dispatch': 'An agent is already working on this.',
+  'duplicate-dispatch': 'This has already been sent to an agent.',
   'setup-failed': 'The workspace could not be set up.',
   'brief-too-long': 'The instructions for the agent are too long.',
   'host-unavailable': 'Orca did not answer.',
@@ -136,10 +138,22 @@ function reasonOf(reason: string | null): string | null {
   return flatten(reason ?? '') || null
 }
 
-function fixOffer(target: FixTarget, offered: boolean, { dispatches }: Offers): FixOffer {
-  const key = fixTargetKey(target)
-  const dispatch = dispatches.find((d) => d.key === key)
-  return { key, canFix: offered && !dispatch, fix: dispatch ? { workspaceId: dispatch.workspaceId, agentStarted: dispatch.agentStarted } : null }
+function fixAttempt(dispatch: FixDispatch, lastFailureAt: number | null): FixAttempt {
+  const { target, workspaceId, workspace, at, pullRequest } = dispatch
+  const ref = pullRequest && { repository: targetRepository(target), number: pullRequest.number }
+  return {
+    stage: fixStage(dispatch, lastFailureAt),
+    workspaceId: workspace === 'gone' ? null : workspaceId,
+    at,
+    pullRequest: pullRequest && ref && { key: pullRequestKey(ref), url: pullRequestUrl(ref), ...pullRequest }
+  }
+}
+
+/** Nothing tells when a check last failed, nor a test that Mergify gave no id. */
+function fixOffer(target: FixTarget, offered: boolean, { dispatches, lastFailureAt }: Offers): FixOffer {
+  const dispatch = attemptAt(dispatches, target)
+  const failedAt = target.kind === 'test' && target.testId !== null ? lastFailureAt(target.testId) : null
+  return { key: fixTargetKey(target), canFix: offered && canDispatch(dispatch, failedAt), fix: dispatch ? fixAttempt(dispatch, failedAt) : null }
 }
 
 /** A test that failed on a pull request. */
@@ -260,6 +274,11 @@ function backlogNote(backlog: BacklogView, status: RepositoryStatus | null, note
   return isTold(problem, status) || notes.includes(note) ? null : note
 }
 
+function lastFailureIn(backlog: BacklogView | null, testId: string): number | null {
+  const facts = backlog?.facts.get(testId)
+  return facts === undefined || facts === 'unreadable' ? null : (facts.profile?.lastFailureAt ?? null)
+}
+
 function testsSection(backlog: BacklogView | null, status: RepositoryStatus | null, notes: readonly string[], offers: Offers): TestsSection {
   if (!backlog) return { isLoaded: false, note: null, figures: null, rows: [] }
   const { repository, availability, problem, tests } = backlog
@@ -301,7 +320,7 @@ function repositoryView({ watch, backlog, merged }: PresenterInput, { repository
   const hasQueue = status !== 'no-queue'
   const rows = rowsOf(watch.tracking.pullRequests, current)
   const held = isOf(backlog?.repository, current) ? backlog : null
-  const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: held === null || !lacksQuarantine(held) }
+  const offers: Offers = { dispatches: watch.tracking.dispatches, lastFailureAt: (testId) => lastFailureIn(held, testId), quarantine: held === null || !lacksQuarantine(held) }
   // Without a queue nothing is in it, whatever was last heard; what has left it still wants an answer.
   const pullRequests = pullRequestRows(hasQueue ? rows : rows.filter(hasLeft), pullRequestOf(workspace, rows), offers)
   return {
@@ -323,8 +342,8 @@ function shownOf(current: CurrentRepository): Shown {
 
 /** The other repositories with a queue, or that may have one, as Mergify does not answer: they are heard of though they are not on show. */
 function watchedBeside(watch: WatchState, current: Shown): WatchedSummary[] {
-  // Whether the plan includes quarantine is known of the repository on show only.
-  const offers: Offers = { dispatches: watch.tracking.dispatches, quarantine: true }
+  // Whether the plan includes quarantine, and what is known of a test, is held of the repository on show only.
+  const offers: Offers = { dispatches: watch.tracking.dispatches, lastFailureAt: () => null, quarantine: true }
   return watch.repositories
     .filter(({ ref, status }) => (status === 'ok' || status === 'failing') && !isOf(ref, current))
     .map(({ ref, status, queue }) => ({ name: repositoryKey(ref), reading: status === 'ok' ? 'latest' : queue ? 'outdated' : 'none', ...queueOf(watch, ref), pullRequests: pullRequestRows(rowsOf(watch.tracking.pullRequests, ref), undefined, offers) }))

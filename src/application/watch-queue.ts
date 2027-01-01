@@ -1,4 +1,4 @@
-import { hasEnded } from '../domain/fix-dispatch.ts'
+import { attemptKey, type FixDispatch, hasEnded, sighted } from '../domain/fix-dispatch.ts'
 import {
   awaitsDeparture,
   type Departures,
@@ -15,6 +15,7 @@ import {
   repositoryKey
 } from '../domain/queue.ts'
 import type { TestVerdict } from '../domain/test-health.ts'
+import type { FixLookout, FixSightings } from './follow-fixes.ts'
 import { type Discovery, type FreshState, type LocalRepositories, type PullRequestDiscovery, type Rows, rowsWhere } from './discover-pull-requests.ts'
 import {
   type Clock,
@@ -97,7 +98,7 @@ type Resolution = {
   /** By repository key, why its departures could not be read. */
   departureRefusals: Map<string, Refusal>
 }
-type RefreshResults = Resolution & { listedWorkspaces: ReadonlySet<string> }
+type RefreshResults = Resolution & { sightings: FixSightings }
 /** By repository key. */
 type Repositories = Map<string, WatchedRepository>
 
@@ -226,14 +227,16 @@ function applyRefresh(loaded: TrackingState, latest: TrackingState, results: Ref
   }
   // A departure that was not applied has to be read again, so its repository's last-seen time stays put.
   const departuresApplied = Object.entries(results.departuresReadTo).filter(([repository]) => !changedMeanwhile.has(repository))
-  const isListed = (workspaceId: string) => results.listedWorkspaces.has(workspaceId)
+  /** What was sighted of an attempt is not told of one recorded meanwhile in its place. */
+  const asSighted = (dispatch: FixDispatch) => {
+    const sighting = results.sightings.get(attemptKey(dispatch))
+    return sighting ? sighted(dispatch, sighting) : dispatch
+  }
   return {
     tracking: {
       pullRequests,
       lastSeenAt: { ...latest.lastSeenAt, ...Object.fromEntries(departuresApplied) },
-      dispatches: latest.dispatches
-        .filter((dispatch) => !hasEnded(dispatch, { workspaceListed: isListed(dispatch.workspaceId) }))
-        .map((dispatch) => ({ ...dispatch, workspaceSeen: dispatch.workspaceSeen || isListed(dispatch.workspaceId) }))
+      dispatches: latest.dispatches.map(asSighted).filter((dispatch) => !hasEnded(dispatch))
     },
     notices
   }
@@ -249,13 +252,14 @@ export function createQueueWatch(deps: {
   mergeQueue: MergeQueue
   testHealth: TestHealth
   discovery: PullRequestDiscovery
+  lookout: FixLookout
   store: TrackingStore
   notifier: Notifier
   clock: Clock
   intervals: () => Promise<PollIntervals>
   credentialRejected: () => Promise<void>
 }): QueueWatch {
-  const { credentials, mergeQueue, testHealth, discovery, store, notifier, clock } = deps
+  const { credentials, mergeQueue, testHealth, discovery, lookout, store, notifier, clock } = deps
   const listeners = new Set<(state: WatchState) => void>()
   let current = DISCONNECTED
   /** The repositories of the last completed refresh, and the token it asked with: they outlast a state without them, for when that token is back. `others` is as discovered, with how they were found to stand. */
@@ -460,6 +464,7 @@ export function createQueueWatch(deps: {
     const wanted = others && others.repository !== held.others?.repository ? new Set([...named, others.repository]) : named
     const { readings, asked } = await readQueues(covered, (key) => branchesToRead(key, located, rows, others?.rows ?? {}), previous, wanted, problems)
     const resolution = await resolveStandings(rows, others?.rows ?? {}, readings, freshState, loaded.lastSeenAt, problems)
+    const sightings = await lookout.look(loaded.dispatches, listedWorkspaces, (refusal) => record(refusal, problems))
     // Another account's results. A reset that follows this check is queued behind the update below.
     const stored = await credentials.token()
     if (!stored.ok) return stored
@@ -468,7 +473,7 @@ export function createQueueWatch(deps: {
     if (tokenRefusal) return tokenRefusal
     let notices: Notice[] = []
     const tracking = await store.update((latest) => {
-      const applied = applyRefresh(loaded, latest, { ...resolution, listedWorkspaces })
+      const applied = applyRefresh(loaded, latest, { ...resolution, sightings })
       notices = applied.notices
       return applied.tracking
     })

@@ -1,8 +1,10 @@
 import { assert, test } from 'orca/testing'
 
+import type { FixDispatch } from '../domain/fix-dispatch.ts'
 import { type DepartureEvent, type QueueStanding, repositoryKey } from '../domain/queue.ts'
 import { EMPTY_TRACKING, type LocalWorkspace, ok, type QueueReading, type Result, refuse } from './ports.ts'
 import {
+  dispatchCi,
   dispatchLogin,
   entry412,
   flakyLogin,
@@ -468,31 +470,40 @@ test('a pull request back in the queue no longer lists the tests of its last dep
   assert.deepEqual(h.watch.state().tracking.pullRequests['acme/api#409']?.failedTests, [])
 })
 
-test('a dispatch whose workspace Orca does not list yet lasts; once listed it is marked, and ends when it is listed no more', async () => {
-  const unseen = { ...dispatchLogin, workspaceSeen: false }
-  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [unseen] } })
+test('an attempt whose workspace Orca does not list yet is awaited; once listed it is marked, and when it is listed no more it is gone but remembered', async () => {
+  const awaited: FixDispatch = { ...dispatchLogin, workspace: 'awaited' }
+  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [awaited] } })
   await h.watch.refresh()
-  assert.deepEqual(h.store.current().dispatches, [unseen])
+  assert.deepEqual(h.store.current().dispatches, [awaited])
   const { local } = h.workspaces
-  h.workspaces.local = async () => ok([ws412, { ...ws418, id: unseen.workspaceId }])
+  h.workspaces.local = async () => ok([ws412, { ...ws418, id: awaited.workspaceId }])
   await h.watch.refresh()
   assert.deepEqual(h.store.current().dispatches, [dispatchLogin])
   h.workspaces.local = local
   await h.watch.refresh()
-  assert.deepEqual(h.store.current().dispatches, [])
+  assert.deepEqual(h.store.current().dispatches, [{ ...dispatchLogin, workspace: 'gone' }])
+  assert.deepEqual(h.watch.state().tracking.dispatches, [{ ...dispatchLogin, workspace: 'gone' }])
 })
 
-test('a dispatch ends when its workspace is no longer listed', async () => {
-  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] } }) // identity:ws-fix is not in the list
+test('what became of the branch of an attempt is held with it, whether or not its workspace is left', async () => {
+  const opened = { number: 431, state: 'open', mergedAt: null, openedAt: null } as const
+  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] }, fixPullRequests: { 'fix/flaky-test-login-timeout': opened } }) // identity:ws-fix is not in the list
   await h.watch.refresh()
-  assert.deepEqual(h.store.current().dispatches, [])
+  assert.deepEqual(h.store.current().dispatches, [{ ...dispatchLogin, workspace: 'gone', pullRequest: { number: 431, state: 'open', mergedAt: null } }])
 })
 
-test('a dispatch lasts while its workspace is listed', async () => {
-  const dispatch = { ...dispatchLogin, workspaceId: ws412.id }
-  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatch] } })
+test('an attempt at a check ends when its workspace is gone and no pull request of its branch is open', async () => {
+  const listed = { ...dispatchCi, workspaceId: ws412.id }
+  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchCi, listed] } }) // identity:ws-fix is not in the list
   await h.watch.refresh()
-  assert.deepEqual(h.store.current().dispatches, [dispatch])
+  assert.deepEqual(h.store.current().dispatches, [listed])
+})
+
+test('an attempt whose branch cannot be asked about stays as it was, and the reason is a problem', async () => {
+  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchCi] }, locatorRefusal: 'cli-not-logged-in' })
+  await h.watch.refresh()
+  assert.deepEqual(h.store.current().dispatches, [dispatchCi])
+  assert.deepEqual(h.watch.state().problems, [{ code: 'cli-not-logged-in', detail: null }])
 })
 
 test('markSeen marks the left rows of the repository seen, saves, and tells subscribers; it reads nothing remote', async () => {
@@ -649,16 +660,36 @@ test('a row removed while a refresh runs stays removed', async () => {
   assert.equal(h.store.current().pullRequests['acme/api#409'], undefined)
 })
 
-test('a dispatch recorded while a refresh runs survives it, and one the refresh found ended is still removed', async () => {
-  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchLogin] } }) // identity:ws-fix is not in the list
+test('a dispatch recorded while a refresh runs survives it as it was recorded, and one the refresh found ended is still removed', async () => {
+  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [dispatchCi] } }) // identity:ws-fix is not in the list
   const read = held(h)
   const refresh = h.watch.refresh()
   await read.started
-  const again = { ...dispatchLogin, workspaceId: ws412.id }
+  const again: FixDispatch = { ...dispatchCi, workspaceId: 'identity:ws-again', workspace: 'awaited' }
   await h.store.update((latest) => ({ ...latest, dispatches: [...latest.dispatches, again] }))
   read.release(emptyQueue)
   await refresh
   assert.deepEqual(h.store.current().dispatches, [again])
+})
+
+test('another agent sent while a refresh runs is not taken for the attempt before it, though Orca gave its workspace the same id', async () => {
+  const before: FixDispatch = { ...dispatchLogin, pullRequest: { number: 431, state: 'merged', mergedAt: 1 } }
+  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [before] } })
+  const read = held(h)
+  const refresh = h.watch.refresh()
+  await read.started
+  const again: FixDispatch = { ...dispatchLogin, at: h.clock.now(), workspace: 'awaited' }
+  await h.store.update((latest) => ({ ...latest, dispatches: [again] }))
+  read.release(emptyQueue)
+  await refresh
+  assert.deepEqual(h.store.current().dispatches, [again])
+})
+
+test('the branch of an attempt that Orca did not tell at first is learnt from the list of workspaces', async () => {
+  const unknown: FixDispatch = { ...dispatchLogin, workspaceId: ws412.id, branch: null, workspace: 'awaited' }
+  const h = harness({ tracking: { ...EMPTY_TRACKING, dispatches: [unknown] } })
+  await h.watch.refresh()
+  assert.deepEqual(h.store.current().dispatches, [{ ...unknown, branch: ws412.branch, workspace: 'listed' }])
 })
 
 test('a dispatch whose workspace was created after the refresh listed them survives it', async () => {
@@ -666,7 +697,7 @@ test('a dispatch whose workspace was created after the refresh listed them survi
   const read = held(h)
   const refresh = h.watch.refresh()
   await read.started
-  const dispatch = { ...dispatchLogin, workspaceSeen: false }
+  const dispatch: FixDispatch = { ...dispatchLogin, workspace: 'awaited' }
   await h.store.update((latest) => ({ ...latest, dispatches: [dispatch] }))
   read.release(emptyQueue)
   await refresh

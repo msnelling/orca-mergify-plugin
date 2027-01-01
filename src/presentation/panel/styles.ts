@@ -125,6 +125,8 @@ ul:has(> .batch) + ul, ul:has(> .batch) + .row { border-top: 1px solid var(--lin
 .fill.bad { background: var(--bad); }
 
 .verdict { padding: 0 12px 6px 34px; }
+/* On a card it stands by itself; in the list of tests, among the details. */
+details > .attempt { padding: 0 12px 8px 34px; font-size: 12px; }
 summary { cursor: pointer; list-style: none; }
 summary::-webkit-details-marker { display: none; }
 .chevron { color: var(--quiet); transition: transform 0.15s; }
@@ -152,7 +154,7 @@ details[open] > .row.test .name { white-space: normal; overflow-wrap: anywhere; 
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; margin: 0; }
 dt { color: var(--quiet); }
 dd { display: flex; margin: 0; overflow-wrap: anywhere; }
-dd button.open { white-space: nowrap; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+dd button.open, .attempt button.open { white-space: nowrap; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .history { display: flex; gap: 2px; height: 6px; }
 .history span { flex: var(--share) 1 0; min-width: 6px; border-radius: 2px; background: var(--quiet); }
 .history .healthy { background: var(--merge); }

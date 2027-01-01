@@ -1,7 +1,8 @@
-import { type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
+import { type BranchPullRequest, type FixDispatch, type FixTarget, fixTargetKey } from '../domain/fix-dispatch.ts'
 import type { DepartureEvent, PullRequestState, QueueEntry, QueueMerge, QueueStanding, RepositoryRef } from '../domain/queue.ts'
 import type { TestVerdict } from '../domain/test-health.ts'
 import { createPullRequestDiscovery } from './discover-pull-requests.ts'
+import { createFixLookout } from './follow-fixes.ts'
 import { fakeClock, fakeCredentials, fakeLocator, fakeMergeQueue, fakeNotifier, fakeStore, fakeTestHealth, fakeWorkspaces } from './fakes.ts'
 import { EMPTY_TRACKING, type LocalProject, type LocalWorkspace, type LocatedPullRequest, ok, type PollIntervals, type QueueReading, type RefusalCode, type Result, refuse, type TrackedPullRequest, type TrackingState } from './ports.ts'
 import { createQueueWatch } from './watch-queue.ts'
@@ -57,8 +58,12 @@ export const leave409: DepartureEvent = { number: 409, at: 1_699_999_990_000, me
 export const flakyLogin: TestVerdict = { testId: 't-login', name: 'test_login_timeout', health: 'flaky', impact: 'high', quarantined: false }
 
 const fixLogin: FixTarget = { kind: 'test', repository: repo, testName: flakyLogin.name, testId: flakyLogin.testId }
+const fixCi: FixTarget = { kind: 'check', pullRequest: ref412, checkName: 'ci' }
 /** Its workspace is in none of the lists above, but was once. */
-export const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target: fixLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true, workspaceSeen: true }
+export const dispatchLogin: FixDispatch = { key: fixTargetKey(fixLogin), target: fixLogin, workspaceId: 'identity:ws-fix', branch: 'fix/flaky-test-login-timeout', agentStarted: true, workspace: 'listed', at: 1_699_990_000_000, pullRequest: null }
+
+/** At a check, which nothing but its workspace and its pull request tell of. */
+export const dispatchCi: FixDispatch = { ...dispatchLogin, key: fixTargetKey(fixCi), target: fixCi, branch: 'fix/flaky-ci' }
 
 const left409 = left(409, 'fix/login-timeout', 'ci / test')
 const left412 = left(412, 'fix/cache-eviction', 'ci')
@@ -90,6 +95,8 @@ type Overrides = {
   locatorRefusal?: RefusalCode
   /** Per branch; null is a branch without a pull request. */
   pullRequests?: Record<string, LocatedPullRequest | null>
+  /** Per branch an agent worked on, the pull request it has; none by default. */
+  fixPullRequests?: Record<string, BranchPullRequest>
   /** The open pull requests of the user, checked out or not. */
   mine?: LocatedPullRequest[]
   /** The open pull requests of others, which are listed only when these are given; looked at on each listing. */
@@ -141,6 +148,7 @@ export function harness(over: Overrides = {}) {
     const state = options?.maxAgeMs === 0 ? over.freshState?.[branch] : undefined
     return ok(found && state ? { ...found, state } : found)
   }
+  locator.branchPullRequest = async (_, branch) => (over.locatorRefusal ? refuse(over.locatorRefusal) : ok(over.fixPullRequests?.[branch] ?? null))
   locator.openPullRequests = async (_, { from }) => (over.locatorRefusal ? refuse(over.locatorRefusal) : ok((from === 'me' ? over.mine : over.others) ?? []))
   mergeQueue.read = async () => over.read ?? ok(readingOf())
   mergeQueue.departuresSince = async () => over.departures ?? ok([])
@@ -152,6 +160,7 @@ export function harness(over: Overrides = {}) {
     mergeQueue,
     testHealth,
     discovery: createPullRequestDiscovery({ locator, workspaces, shown: () => over.shown ?? null, includesOthers: async () => over.others !== undefined }),
+    lookout: createFixLookout({ locator }),
     store,
     notifier,
     clock,

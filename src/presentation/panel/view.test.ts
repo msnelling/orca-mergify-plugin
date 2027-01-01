@@ -191,9 +191,22 @@ test('a check an agent can be sent for offers one; one the reason names is not s
 })
 
 test('an agent at work, or one that did not start, is said, with its workspace to open; the name of the test always shows', () => {
-  const withFix = (agentStarted: boolean) => left({ tests: [{ ...fixtures.test1, canFix: false, canQuarantine: false, quarantined: true, fix: { workspaceId: 'identity:ws-fix', agentStarted } }] })
-  assert.match(withFix(true).text, /test_login_timeout \| Agent working \| Flaky, high impact, quarantined \| Open its workspace \| Clear/)
-  assert.ok(withFix(false).text.includes('Agent did not start'))
+  const withFix = (stage: 'working' | 'not-started') => left({ tests: [{ ...fixtures.test1, canFix: false, canQuarantine: false, quarantined: true, fix: fixtures.fix(stage) }] })
+  assert.match(withFix('working').text, /test_login_timeout \| Agent working \| Flaky, high impact, quarantined \| Sent to an agent 3d ago\. [^|]+ \| Open its workspace \| Clear/)
+  assert.ok(withFix('not-started').text.includes('Agent did not start'))
+})
+
+test('a failed test whose fix is over without success can be sent to another agent, by the project of its pull request', () => {
+  const again = left({ tests: [{ ...fixtures.test1, canQuarantine: false, fix: fixtures.fix('abandoned', { workspaceId: null }) }] })
+  assert.match(again.text, /test_login_timeout \| Fix abandoned \| Flaky, high impact \| Sent to an agent 3d ago\. Its workspace was removed before it opened a pull request\. \| Send again \| Clear/)
+  assert.deepEqual(again.buttons.find(({ label }) => label === 'Send again')?.press, {
+    do: 'request', name: 'fix.dispatch', input: { kind: 'test', repository: 'acme/api', testName: 'test_login_timeout', testId: 't-1', projectId: 'p-api' }, subject: `acme/api#409 ${fixtures.test1.key}`
+  })
+})
+
+test('a failed check tells how far its fix has come', () => {
+  const check = { ...lint, fix: fixtures.fix('open', { pullRequest: { ...fixtures.fixPullRequest, state: 'open', mergedAt: null } }) }
+  assert.match(left({ tests: [], failedChecks: [check] }).text, /build \/ lint \| Fix open \| Open its workspace \| Clear/)
 })
 
 test('two pull requests that failed on one test each have a row of their own, and a refusal shows at one', () => {

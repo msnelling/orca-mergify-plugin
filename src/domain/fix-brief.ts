@@ -1,4 +1,4 @@
-import type { FixTarget } from './fix-dispatch.ts'
+import type { FixTargetOf as Target } from './fix-dispatch.ts'
 import { type RepositoryRef, repositoryKey } from './queue.ts'
 import { type HealthChange, latestChange, rateText, type TestFacts, type TestFailure } from './test-facts.ts'
 import type { Health, Impact } from './test-health.ts'
@@ -10,7 +10,6 @@ import { placeText, type TestPlace } from './tracked-test.ts'
 export const BRIEF_LIMIT = 4096
 /** `since` is when it entered its health, in epoch milliseconds. */
 export type TestEvidence = { health: Health | null; impact: Impact | null; since: number | null; places: readonly TestPlace[]; facts: TestFacts }
-type Target<Kind extends FixTarget['kind']> = Extract<FixTarget, { kind: Kind }>
 /** Where the agent starts from, and whether it is to open its pull request as a draft. */
 type Delivery = { defaultBranch: string; asDraft: boolean }
 /** Mergify knows nothing of a check. */

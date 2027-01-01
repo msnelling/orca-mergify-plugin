@@ -9,6 +9,7 @@ import {
   type TokenImporter,
   USER_TOKEN
 } from '../application/ports.ts'
+import type { BranchPullRequest } from '../domain/fix-dispatch.ts'
 import { type ChecksTally, type PullRequestState, parseRepositoryKey, repositoryKey } from '../domain/queue.ts'
 import { arrayOf, isBoolean, isNumber, isString, nullable, oneOf, optional, parseJson, shape } from './guards.ts'
 import type { ExecFile } from './node-exec.ts'
@@ -20,6 +21,7 @@ const GH_NOT_LOGGED_IN_EXIT = 4
 const TOKEN_ARGS = ['auth', 'token', '--api-url', 'https://api.mergify.com']
 const REPOSITORY_ARGS = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
 const PULL_REQUEST_FIELDS = 'number,state,isDraft,headRefName,url,title,updatedAt,baseRefName'
+const BRANCH_FIELDS = 'number,state,isDraft,headRefName,createdAt,mergedAt'
 /** `search` is in GitHub's syntax, and sorted so that the limit cuts off the oldest. A list with checks takes gh up to a tenth of a second for each pull request. */
 const LISTS: Record<PullRequestAuthors, { limit: number; search: string }> = {
   me: { limit: 100, search: 'author:@me sort:created-desc' },
@@ -42,6 +44,7 @@ type WirePullRequest = {
   updatedAt?: string
   baseRefName?: string
 }
+type WireBranchPullRequest = Pick<WirePullRequest, 'number' | 'state' | 'isDraft' | 'headRefName'> & { createdAt?: string; mergedAt?: string | null }
 type WireCheckRun = { name: string; workflowName?: string | null; status: string; conclusion?: string | null; startedAt?: string | null }
 type WireCommitStatus = { context: string; state: string; startedAt?: string | null }
 type WireCheck = WireCheckRun | WireCommitStatus
@@ -51,9 +54,11 @@ const isRepository = shape<WireRepository>({
   defaultBranchRef: optional(nullable(shape<{ name: string }>({ name: isString })))
 })
 
+const isWireState = oneOf<WirePullRequest['state']>({ OPEN: true, MERGED: true, CLOSED: true })
+
 const isPullRequest = shape<WirePullRequest>({
   number: isNumber,
-  state: oneOf<WirePullRequest['state']>({ OPEN: true, MERGED: true, CLOSED: true }),
+  state: isWireState,
   isDraft: isBoolean,
   headRefName: isString,
   url: isString,
@@ -63,6 +68,15 @@ const isPullRequest = shape<WirePullRequest>({
 })
 
 const isPullRequestList = arrayOf(isPullRequest)
+
+const isBranchPullRequest = shape<WireBranchPullRequest>({
+  number: isNumber,
+  state: isWireState,
+  isDraft: isBoolean,
+  headRefName: isString,
+  createdAt: optional(isString),
+  mergedAt: optional(nullable(isString))
+})
 
 const isCheckRun = shape<WireCheckRun>({
   name: isString,
@@ -84,7 +98,7 @@ function toRepository(json: unknown): LocatedRepository | null {
   return repository && { repository, defaultBranch: json.defaultBranchRef?.name ?? '' }
 }
 
-function stateOf({ state, isDraft }: WirePullRequest): PullRequestState {
+function stateOf({ state, isDraft }: Pick<WirePullRequest, 'state' | 'isDraft'>): PullRequestState {
   if (state === 'MERGED') return 'merged'
   if (state === 'CLOSED') return 'closed'
   return isDraft ? 'draft' : 'open'
@@ -133,7 +147,15 @@ function located(json: WirePullRequest): LocatedPullRequest {
 }
 
 const toPullRequest = (json: unknown) => (isPullRequest(json) ? located(json) : null)
+/** With its branch, by which to tell that it is the one asked for. */
+const toBranchPullRequest = (json: unknown): (BranchPullRequest & { headBranch: string }) | null =>
+  isBranchPullRequest(json) ? { number: json.number, state: stateOf(json), openedAt: timeOf(json.createdAt), mergedAt: timeOf(json.mergedAt), headBranch: json.headRefName } : null
 const toPullRequests = (json: unknown) => (isPullRequestList(json) ? json.map(located) : null)
+
+/** gh reads `123` or `#123` as a pull request number, so its answer may be about another branch than the one asked for. */
+function ofBranch<T extends { headBranch: string }>(answer: Result<T | null>, branch: string): Result<T | null> {
+  return answer.ok && answer.value && answer.value.headBranch !== branch ? ok(null) : answer
+}
 
 /** Runs at most `limit` tasks at once, the others in the order they came. */
 function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
@@ -213,9 +235,14 @@ export function createLocalCli({ execFile, clock }: { execFile: ExecFile; clock:
   async function pullRequestOf(path: string, branch: string): Promise<Result<LocatedPullRequest | null>> {
     // `--` keeps a branch that looks like a flag from being read as one.
     const ran = await askWithChecks((fields) => ['pr', 'view', '--json', fields, '--', branch], path)
-    const answer = read(ran, toPullRequest, NO_PULL_REQUEST)
-    // gh reads `123` or `#123` as a pull request number, so the answer may be about another branch.
-    return answer.ok && answer.value && answer.value.headBranch !== branch ? ok(null) : answer
+    return ofBranch(read(ran, toPullRequest, NO_PULL_REQUEST), branch)
+  }
+
+  async function branchPullRequestOf(repository: string, branch: string): Promise<Result<BranchPullRequest | null>> {
+    const answer = ofBranch(read(await gh(['pr', 'view', '-R', repository, '--json', BRANCH_FIELDS, '--', branch]), toBranchPullRequest, NO_PULL_REQUEST), branch)
+    if (!answer.ok || answer.value === null) return answer
+    const { headBranch: _, ...pullRequest } = answer.value
+    return ok(pullRequest)
   }
 
   return {
@@ -223,6 +250,7 @@ export function createLocalCli({ execFile, clock }: { execFile: ExecFile; clock:
     pullRequest: (path, branch, options) => cached(JSON.stringify([path, branch]), options?.maxAgeMs ?? Infinity, () => pullRequestOf(path, branch)),
     pullRequestByNumber: ({ repository, number }, options) => cached(JSON.stringify(['number', repositoryKey(repository), number]), options?.maxAgeMs ?? Infinity, () => numbered(repositoryKey(repository), number)),
     openPullRequests: (repository, { from, maxAgeMs = Infinity }) => cached(JSON.stringify(['open', repositoryKey(repository), from]), maxAgeMs, () => openPullRequestsOf(repositoryKey(repository), from)),
+    branchPullRequest: (repository, branch, options) => cached(JSON.stringify(['branch', repositoryKey(repository), branch]), options?.maxAgeMs ?? Infinity, () => branchPullRequestOf(repositoryKey(repository), branch)),
     forget: () => {
       answers = new Map()
       canReadChecks = true
